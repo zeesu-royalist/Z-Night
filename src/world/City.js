@@ -1,0 +1,253 @@
+import * as THREE from 'three';
+import { SpatialBVH } from '../systems/SpatialBVH.js';
+import { createModernDoor } from './DoorBuilder.js';
+
+/**
+ * City
+ * Integrates the abandoned-city 3D model into the world with:
+ * - Frozen static world matrices (eliminates redundant per-frame matrix updates)
+ * - Dual Flat Typed-Array Spatial BVHs (O(log N) ground raycasting, collision, and camera occlusion)
+ * - Preserved PBR materials/textures with anisotropic filtering
+ */
+export class City {
+  /**
+   * @param {THREE.Scene} scene
+   * @param {object} gltf - Loaded city GLTF
+   * @param {number} [maxAnisotropy=4]
+   */
+  constructor(scene, gltf, maxAnisotropy = 4) {
+    this.scene = scene;
+    this.model = gltf.scene;
+    this.maxAnisotropy = maxAnisotropy;
+
+    this.boundingBox = new THREE.Box3();
+    this.groundBVH = null;
+    this.obstacleBVH = null;
+
+    // Reusable hit struct (zero per-frame allocations)
+    this._hit = { distance: 0, x: 0, y: 0, z: 0, nx: 0, ny: 1, nz: 0 };
+
+    // Street spawn right outside the Safe House building entrance on main E-W avenue
+    this.spawnCoords = { x: -0.8, z: 3.35 };
+    this.returnCoords = { x: -0.8, z: 2.16 }; // Flush against blue building facade on sidewalk
+    this.returnTriggerRadius = 1.25;
+    this.returnMarker = null;
+
+    this.init();
+  }
+
+  init() {
+    this.model.name = 'CityEnvironment';
+    this.model.updateMatrixWorld(true);
+    this.boundingBox.setFromObject(this.model);
+
+    const groundMeshes = [];
+    const obstacleMeshes = [];
+    let meshCount = 0;
+
+    this.model.traverse((child) => {
+      // Freeze static city transforms to skip per-frame matrix recomputations
+      child.matrixAutoUpdate = false;
+      child.updateMatrix();
+
+      if (!child.isMesh) return;
+
+      meshCount++;
+      const mesh = child;
+      const name = (mesh.name + ' ' + (mesh.parent?.name || '')).toLowerCase();
+      const isGround =
+        name.includes('street') ||
+        name.includes('road') ||
+        name.includes('pavement') ||
+        name.includes('sidewalk') ||
+        name.includes('concrete') ||
+        name.includes('curb') ||
+        name.includes('parking') ||
+        name.includes('yard') ||
+        name.includes('ground') ||
+        name.includes('asphalt');
+
+      if (isGround) {
+        mesh.castShadow = false;
+        mesh.receiveShadow = true;
+        groundMeshes.push(mesh);
+      } else {
+        mesh.castShadow = true;
+        mesh.receiveShadow = true;
+        obstacleMeshes.push(mesh);
+      }
+
+      if (mesh.material) {
+        const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+        for (let i = 0; i < mats.length; i++) {
+          const mat = mats[i];
+          mat.depthWrite = true;
+          if (mat.map && mat.map.anisotropy < this.maxAnisotropy) {
+            mat.map.anisotropy = this.maxAnisotropy;
+          }
+        }
+      }
+    });
+
+    // Build O(log N) flat BVH acceleration structures once at startup
+    const t0 = performance.now();
+    this.groundBVH = new SpatialBVH(groundMeshes);
+    this.obstacleBVH = new SpatialBVH(obstacleMeshes);
+    const buildMs = (performance.now() - t0).toFixed(1);
+
+    console.log(
+      `[City] Static matrices frozen | Meshes: ${meshCount} (${groundMeshes.length} ground, ${obstacleMeshes.length} obstacles) | BVH built in ${buildMs}ms`
+    );
+
+    this._createSafeHouseReturnMarker();
+    this.scene.add(this.model);
+  }
+
+  _createSafeHouseReturnMarker() {
+    const ry = this.getGroundHeight(this.returnCoords.x, this.returnCoords.z + 0.35, 60);
+    const door = createModernDoor({
+      width: 0.64,
+      height: 1.18,
+      isInteriorExit: false
+    });
+    door.position.set(this.returnCoords.x, ry !== null ? ry : 5.97, this.returnCoords.z);
+    door.rotation.y = 0; // Face +Z directly toward street & sidewalk
+    door.traverse((n) => { n.matrixAutoUpdate = false; n.updateMatrix(); });
+    this.returnMarker = door;
+    this.scene.add(door);
+  }
+
+  setActive(active) {
+    this.model.visible = active;
+    if (this.returnMarker) this.returnMarker.visible = active;
+  }
+
+  isNearSafeHouseReturn(heroPos) {
+    const dx = heroPos.x - this.returnCoords.x;
+    const dz = heroPos.z - this.returnCoords.z;
+    return dx * dx + dz * dz <= this.returnTriggerRadius * this.returnTriggerRadius;
+  }
+
+  /**
+   * O(log N) BVH raycast down to find ground elevation at (x, z).
+   * @param {number} x
+   * @param {number} z
+   * @param {number} [referenceY=58]
+   * @returns {number|null}
+   */
+  getGroundHeight(x, z, referenceY = 58) {
+    if (!this.groundBVH) return null;
+    const hit = this.groundBVH.raycast(x, referenceY, z, 0, -1, 0, 0, 120, this._hit);
+    return hit ? this._hit.y : null;
+  }
+
+  /**
+   * Get verified open-street spawn coordinates.
+   * @returns {THREE.Vector3}
+   */
+  getStreetSpawnPoint() {
+    const groundY = this.getGroundHeight(this.spawnCoords.x, this.spawnCoords.z, 60);
+    return new THREE.Vector3(
+      this.spawnCoords.x,
+      groundY !== null ? groundY : 6.18,
+      this.spawnCoords.z
+    );
+  }
+
+  /**
+   * O(log N) BVH waist-height raycast wall-sliding collision.
+   * @param {THREE.Vector3} currentPos
+   * @param {THREE.Vector3} moveDelta
+   * @param {number} [radius=0.42]
+   * @returns {THREE.Vector3}
+   */
+  resolveHorizontalCollision(currentPos, moveDelta, radius = 0.22) {
+    const moveLen = Math.hypot(moveDelta.x, moveDelta.z);
+    if (moveLen < 1e-5) return moveDelta;
+
+    if (this.obstacleBVH) {
+      const dx = moveDelta.x / moveLen;
+      const dz = moveDelta.z / moveLen;
+      const hit = this.obstacleBVH.raycast(
+        currentPos.x,
+        currentPos.y + 0.45,
+        currentPos.z,
+        dx,
+        0,
+        dz,
+        0,
+        radius + moveLen,
+        this._hit
+      );
+
+      if (hit) {
+        let nx = this._hit.nx;
+        let nz = this._hit.nz;
+        const nLen = Math.hypot(nx, nz);
+        if (nLen > 1e-5) {
+          nx /= nLen;
+          nz /= nLen;
+          const dot = moveDelta.x * nx + moveDelta.z * nz;
+          if (dot < 0) {
+            moveDelta.x -= nx * dot;
+            moveDelta.z -= nz * dot;
+          }
+        } else {
+          moveDelta.set(0, 0, 0);
+        }
+      }
+    }
+
+    // Clamp within outer city boundaries
+    const nextX = currentPos.x + moveDelta.x;
+    const nextZ = currentPos.z + moveDelta.z;
+    if (nextX < this.boundingBox.min.x + 4 || nextX > this.boundingBox.max.x - 4) {
+      moveDelta.x = 0;
+    }
+    if (nextZ < this.boundingBox.min.z + 4 || nextZ > this.boundingBox.max.z - 4) {
+      moveDelta.z = 0;
+    }
+
+    return moveDelta;
+  }
+
+  /**
+   * O(log N) BVH camera occlusion check between pivot and desired camera position.
+   * @param {THREE.Vector3} origin
+   * @param {THREE.Vector3} direction
+   * @param {number} maxDistance
+   * @returns {number}
+   */
+  getCameraSafeDistance(origin, direction, maxDistance) {
+    if (!this.obstacleBVH) return maxDistance;
+
+    const hit = this.obstacleBVH.raycast(
+      origin.x,
+      origin.y,
+      origin.z,
+      direction.x,
+      direction.y,
+      direction.z,
+      0.15,
+      maxDistance,
+      this._hit
+    );
+
+    return hit ? Math.max(0.5, this._hit.distance - 0.22) : maxDistance;
+  }
+
+  /**
+   * Dispose BVHs and scene attachment.
+   */
+  dispose() {
+    this.scene.remove(this.model);
+    if (this.groundBVH) {
+      this.groundBVH.dispose();
+      this.groundBVH = null;
+    }
+    if (this.obstacleBVH) {
+      this.obstacleBVH.dispose();
+      this.obstacleBVH = null;
+    }
+  }
+}

@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
+    <title>Z-NIGHT | 3D Survival Game</title>
+    <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🧟</text></svg>" />
+    <script type="module" crossorigin src="/assets/index-3qS9TFAS.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-CnefTCDu.css">
+  </head>
+  <body>
+    <!-- 3D WebGL Canvas -->
+    <canvas id="game-canvas"></canvas>
+
+    <!-- UI Overlay Layer -->
+    <div id="ui-root">
+      <!-- Title Badge -->
+      <div class="game-badge">
+        <h1 class="game-title">Z-<span>NIGHT</span></h1>
+        <span class="game-subtitle">Phase 1 // 3D Survival Foundation</span>
+      </div>
+
+      <!-- Debug & Stats HUD -->
+      <div id="debug-panel" class="debug-panel">
+        <div class="debug-header">
+          <span class="debug-title">Engine Metrics</span>
+          <span class="debug-badge">3RD PERSON</span>
+        </div>
+        <div class="debug-row">
+          <span>FPS:</span>
+          <span id="fps-value" class="debug-value">60</span>
+        </div>
+        <div class="debug-row">
+          <span>State:</span>
+          <span id="hero-state-value" class="debug-value">IDLE</span>
+        </div>
+        <div class="debug-row">
+          <span>Draw Calls:</span>
+          <span id="calls-value" class="debug-value">-</span>
+        </div>
+        <div class="debug-row">
+          <span>Triangles:</span>
+          <span id="triangles-value" class="debug-value">-</span>
+        </div>
+        <div class="debug-controls">
+          <div><kbd>W</kbd> Forward &bull; <kbd>S</kbd> Reverse / Turn</div>
+          <div><kbd>A / D</kbd> Steer Left / Right</div>
+          <div><kbd>Shift</kbd> Sprint &bull; <kbd>E</kbd> Drive / Exit Car</div>
+          <div><kbd>Space</kbd> Handbrake &bull; <kbd>Mouse</kbd> Look</div>
+          <div><kbd>Scroll</kbd> Zoom &bull; <kbd>F</kbd> Toggle HUD</div>
+        </div>
+      </div>
+
+      <!-- Vehicle / Door Interaction Prompt -->
+      <div id="vehicle-prompt" class="vehicle-prompt hidden">
+        <span id="vehicle-prompt-text"></span>
+      </div>
+
+      <!-- Zone Fade Transition Overlay -->
+      <div id="zone-fade" class="zone-fade"></div>
+
+      <!-- Bottom Status Pill -->
+      <div class="bottom-bar">
+        <div class="bottom-pill">
+          <div class="dot"></div>
+          <span id="bottom-status-text">Initializing Engine...</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- Immersive Loading Screen -->
+    <div id="loading-screen">
+      <div class="loading-container">
+        <h1 class="loading-title">Z-<span>NIGHT</span></h1>
+        <div class="loading-subtitle">Loading Abandoned City &amp; Survivor</div>
+        <div class="progress-track">
+          <div id="progress-bar" class="progress-bar"></div>
+        </div>
+        <div class="loading-meta">
+          <span id="loading-status" class="loading-status">Connecting asset pipeline...</span>
+          <span id="loading-pct" class="loading-pct">0%</span>
+        </div>
+      </div>
+    </div>
+
+  </body>
+</html>
