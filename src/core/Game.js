@@ -7,6 +7,8 @@ import { City } from '../world/City.js';
 import { SafeHouse } from '../world/SafeHouse.js';
 import { CarManager } from '../world/CarManager.js';
 import { FoodManager } from '../world/FoodManager.js';
+import { CorpseManager } from '../world/CorpseManager.js';
+import { ZombieManager } from '../world/ZombieManager.js';
 import { Hero } from '../player/Hero.js';
 import { AssetLoader } from '../systems/AssetLoader.js';
 import { DayNightCycle } from '../systems/DayNightCycle.js';
@@ -48,7 +50,13 @@ export class Game {
       foodValue: document.getElementById('food-value'),
       foodBar: document.getElementById('food-bar'),
       rationsBadge: document.getElementById('rations-badge'),
-      foodToast: document.getElementById('food-toast')
+      foodToast: document.getElementById('food-toast'),
+      healthValue: document.getElementById('health-value'),
+      healthBar: document.getElementById('health-bar'),
+      damageVignette: document.getElementById('damage-vignette'),
+      gameoverOverlay: document.getElementById('gameover-overlay'),
+      gameoverStats: document.getElementById('gameover-stats'),
+      respawnBtn: document.getElementById('respawn-btn')
     };
 
     // Subsystems
@@ -65,9 +73,15 @@ export class Game {
     this.safeHouse = null;
     this.carManager = null;
     this.foodManager = null;
+    this.corpseManager = null;
+    this.zombieManager = null;
     this.hero = null;
     this.activeZone = 'home'; // Start game inside SafeHouse home
     this.isTransitioning = false;
+    this.health = 100;
+    this.maxHealth = 100;
+    this.isDead = false;
+    this._damageFlashTimer = null;
 
     // Loop & timing
     this.lastTime = 0;
@@ -90,7 +104,8 @@ export class Game {
       phase: '',
       nightBadge: '',
       food: -1,
-      rations: -1
+      rations: -1,
+      health: -1
     };
 
     // Bind methods
@@ -184,6 +199,36 @@ export class Game {
         url: '/models/foods/russian_food_2000s__food_asset_pack.glb',
         weight: 1,
         label: 'Survival Food Rations'
+      },
+      {
+        key: 'corpse_hl2',
+        url: '/models/dead%20body/corpse_hl2.glb',
+        weight: 1,
+        label: 'City Atmospheric Props'
+      },
+      {
+        key: 'corpse_mummy',
+        url: '/models/dead%20body/corpse_mummy.glb',
+        weight: 1,
+        label: 'City Atmospheric Props'
+      },
+      {
+        key: 'corpse_zombie',
+        url: '/models/dead%20body/corpse_zombie.glb',
+        weight: 1,
+        label: 'City Atmospheric Props'
+      },
+      {
+        key: 'zombies_pack',
+        url: '/models/zombies/zombies_pack.glb',
+        weight: 2,
+        label: 'Infected Night Horde'
+      },
+      {
+        key: 'zombie_walker',
+        url: '/models/zombies/zombie_walker.glb',
+        weight: 1,
+        label: 'Infected Walker Variant'
       }
     ];
 
@@ -224,19 +269,37 @@ export class Game {
     this.foodManager.init(assets.get('foods'));
     this.foodManager.onCollect((detail) => this._onFoodCollected(detail));
 
-    // Pre-compile city, vehicle & food shaders once during load to prevent exit-door transition stutter
+    // 3c. Scatter lightweight compressed corpses across streets & beside abandoned vehicles
+    this.corpseManager = new CorpseManager(scene, this.city, this.carManager, this.renderer.maxAnisotropy);
+    this.corpseManager.init(assets);
+
+    // 3d. Pre-allocate pooled Night Zombies before shader compilation
+    this.zombieManager = new ZombieManager(scene, this.city, this.renderer.maxAnisotropy);
+    this.zombieManager.init({
+      zombies_pack: assets.get('zombies_pack'),
+      zombie_walker: assets.get('zombie_walker')
+    });
+
+    // Pre-compile city, vehicle, food, corpse & zombie shaders once during load to prevent transition stutter
     this.renderer.instance.compile(scene, this.camera.instance);
 
-    // 4. Start inside Safe House first (suspend city, cars & foods until player exits door)
+    // 4. Start inside Safe House first (suspend city, cars, foods, corpses & zombies until player exits door)
     this.city.setActive(false);
     this.carManager.setSuspended(true);
     this.foodManager.setSuspended(true);
+    this.corpseManager.setSuspended(true);
+    this.zombieManager.setSuspended(true);
     this.safeHouse.setActive(true);
     this.activeZone = 'home';
     this.sceneManager.setZone('home', this.dayNight.state);
     this.lighting.setZone('home', this.dayNight.state);
     this._updateTimeHUD(this.dayNight.state);
     this._updateFoodHUD();
+    this._updateHealthHUD();
+
+    if (this.ui.respawnBtn) {
+      this.ui.respawnBtn.addEventListener('click', () => this.respawnPlayer());
+    }
 
     // 5. Initialize SWAT Hero inside Safe House
     const heroGLTF = assets.get('hero');
@@ -272,6 +335,8 @@ export class Game {
         this.city.setActive(true);
         this.carManager.setSuspended(false);
         this.foodManager.setSuspended(false);
+        this.corpseManager.setSuspended(false);
+        if (this.zombieManager) this.zombieManager.setSuspended(false);
         this.activeZone = 'city';
         const atmo = this.dayNight.state;
         this.sceneManager.setZone('city', atmo);
@@ -291,6 +356,8 @@ export class Game {
         this.city.setActive(false);
         this.carManager.setSuspended(true);
         this.foodManager.setSuspended(true);
+        this.corpseManager.setSuspended(true);
+        if (this.zombieManager) this.zombieManager.setSuspended(true);
         this.safeHouse.setActive(true);
         this.activeZone = 'home';
         this.sceneManager.setZone('home', this.dayNight.state);
@@ -309,6 +376,7 @@ export class Game {
         }
       }
 
+      this._updateTimeHUD(this.dayNight.state);
       if (fadeEl) fadeEl.classList.remove('active');
       this.isTransitioning = false;
     }, 240);
@@ -360,8 +428,8 @@ export class Game {
       this.renderer.instance.toneMappingExposure = atmo.exposure;
     }
 
-    // 1. Update playable Hero locomotion & animations
-    if (this.hero && !this.isTransitioning) {
+    // 1. Update playable Hero locomotion & animations (paused on death overlay)
+    if (this.hero && !this.isTransitioning && !this.isDead) {
       this.hero.update(dt, this.input, this.activeZone === 'city' ? this.carManager : null);
     }
 
@@ -371,6 +439,9 @@ export class Game {
     let foodPrompt = '';
 
     if (this.activeZone === 'home') {
+      if (!this.isDead && this.health < this.maxHealth) {
+        this.health = Math.min(this.maxHealth, this.health + dt * 2.5);
+      }
       if (this.hero && this.safeHouse.isNearExit(this.hero.getPosition())) {
         doorPrompt = '<kbd>E</kbd> Exit Safe House to City';
         if (this.input.consumeKeyPress('KeyE')) {
@@ -381,7 +452,7 @@ export class Game {
         this.foodManager.update(dt, this.hero, this.input, 'home', false);
       }
       this._updatePromptHUD(null, doorPrompt, '');
-    } else {
+    } else if (!this.isDead) {
       if (this.carManager && this.hero) {
         vehicleState = this.carManager.update(dt, this.input, this.hero, this.camera);
         if (!vehicleState.inVehicle && !vehicleState.promptLabel && this.city.isNearSafeHouseReturn(this.hero.getPosition())) {
@@ -407,16 +478,35 @@ export class Game {
     const focusPos = activeCar ? activeCar.group.position : (this.hero ? this.hero.getPosition() : null);
     this.camera.update(dt, this.hero, this.input, activeWorld, activeCar);
 
-    // 4. Keep directional shadow frustum & sky dome centered
+    // 4. Stream nearby corpses, update Night Zombie horde AI & center lighting/sky
+    if (this.activeZone === 'city' && focusPos) {
+      if (this.corpseManager) this.corpseManager.update(focusPos);
+      if (this.zombieManager && !this.isDead && this.hero) {
+        this.zombieManager.update(dt, {
+          heroPos: this.hero.getPosition(),
+          heroMoving: this.hero.isMoving,
+          heroSprinting: this.hero.currentSpeed > 3.2,
+          inVehicle: Boolean(vehicleState && vehicleState.inVehicle),
+          carPos: activeCar ? activeCar.group.position : null,
+          carSpeed: activeCar ? (activeCar.speed || 0) : 0,
+          carYaw: activeCar ? (activeCar.yaw || 0) : 0,
+          carRadius: activeCar ? (activeCar.radius || 1.05) : 1.05,
+          isNight: atmo.isNight,
+          nightFactor: atmo.nightFactor,
+          onAttackHero: (dmg) => this._damageHero(dmg)
+        });
+      }
+    }
     if (focusPos) this.lighting.update(focusPos);
     this.sceneManager.updateSkyPosition(this.camera.instance.position);
 
     // 5. Render 3D Scene
     this.renderer.render(this.sceneManager.getScene(), this.camera.instance);
 
-    // 6. Update Debug UI stats, Survival Food Meter & World Clock
+    // 6. Update Debug UI stats, Health/Food Meters & World Clock
     if (atmo.dirty) this._updateTimeHUD(atmo);
     this._updateFoodHUD();
+    this._updateHealthHUD();
     this.updateStats(timestamp, vehicleState);
   }
 
@@ -495,6 +585,10 @@ export class Game {
   }
 
   _onFoodCollected(detail) {
+    if (!this.isDead && this.health < this.maxHealth) {
+      this.health = Math.min(this.maxHealth, this.health + 5);
+      this._updateHealthHUD();
+    }
     this._updateFoodHUD();
     if (!this.ui.foodToast) return;
     const text = detail.storedRation
@@ -506,6 +600,67 @@ export class Game {
     this._foodToastTimer = setTimeout(() => {
       if (this.ui.foodToast) this.ui.foodToast.classList.add('hidden');
     }, 2200);
+  }
+
+  _damageHero(amount) {
+    if (this.isDead || this.activeZone === 'home') return;
+    if (this.carManager && this.carManager.activeCar) return;
+    this.health = Math.max(0, this.health - amount);
+    this._updateHealthHUD();
+
+    if (this.ui.damageVignette) {
+      this.ui.damageVignette.classList.add('active');
+      clearTimeout(this._damageFlashTimer);
+      this._damageFlashTimer = setTimeout(() => {
+        if (this.ui.damageVignette) this.ui.damageVignette.classList.remove('active');
+      }, 240);
+    }
+
+    if (this.health <= 0) {
+      this.isDead = true;
+      if (this.zombieManager) this.zombieManager.deactivateAll();
+      if (this.ui.gameoverStats && this.dayNight) {
+        const d = this.dayNight.state.dayCount;
+        this.ui.gameoverStats.textContent = `Survived ${d} ${d === 1 ? 'Day' : 'Days'} in Z-Night`;
+      }
+      if (this.ui.gameoverOverlay) {
+        this.ui.gameoverOverlay.classList.remove('hidden');
+      }
+    }
+  }
+
+  respawnPlayer() {
+    if (!this.isDead) return;
+    this.isDead = false;
+    this.health = this.maxHealth;
+    if (this.foodManager) {
+      this.foodManager.food = Math.max(this.foodManager.food, 65);
+    }
+    if (this.carManager && this.carManager.activeCar && this.hero) {
+      this.carManager.exitActiveCar(this.hero, this.camera);
+    }
+    if (this.ui.gameoverOverlay) {
+      this.ui.gameoverOverlay.classList.add('hidden');
+    }
+    this._updateHealthHUD();
+    this._updateFoodHUD();
+    this.transitionZone('home');
+  }
+
+  _updateHealthHUD() {
+    const pct = Math.round(this.health);
+    if (this._hudCache.health === pct) return;
+    this._hudCache.health = pct;
+
+    const tier = pct < 25 ? 'critical' : (pct < 55 ? 'low' : '');
+    if (this.ui.healthValue) {
+      this.ui.healthValue.textContent = `${pct}%`;
+      this.ui.healthValue.className = `survival-value ${tier}`.trim();
+    }
+    if (this.ui.healthBar) {
+      this.ui.healthBar.style.width = `${pct}%`;
+      this.ui.healthBar.className = `survival-bar health-bar ${tier}`.trim();
+    }
   }
 
   _updateFoodHUD() {
@@ -627,6 +782,10 @@ export class Game {
         this.ui.debugPanel.classList.toggle('hidden');
       }
     }
+    // [R] Respawn inside Safe House if Overrun
+    if (event.code === 'KeyR' && this.isDead) {
+      this.respawnPlayer();
+    }
   }
 
   /**
@@ -642,6 +801,8 @@ export class Game {
     window.removeEventListener('keydown', this.onKeyDown);
 
     if (this.hero) this.hero.dispose();
+    if (this.zombieManager) this.zombieManager.dispose();
+    if (this.corpseManager) this.corpseManager.dispose();
     if (this.foodManager) this.foodManager.dispose();
     if (this.carManager) this.carManager.dispose();
     if (this.safeHouse) this.safeHouse.dispose();

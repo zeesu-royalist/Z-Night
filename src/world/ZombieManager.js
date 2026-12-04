@@ -1,0 +1,837 @@
+import * as THREE from 'three';
+import { clone as skeletonClone } from 'three/examples/jsm/utils/SkeletonUtils.js';
+
+// Pool & horde cap: zombies knocked by vehicles lie flat temporarily then revive cleanly
+const POOL_SIZE = 20;
+const MAX_ALIVE_NIGHT = 18;
+const MIN_SPAWN_RADIUS = 12.0;
+const MAX_SPAWN_RADIUS = 34.0;
+const DESPAWN_RADIUS = 48.0;
+const ZOMBIE_COLLISION_RADIUS = 0.22;
+const TARGET_HEIGHTS = [0.71, 0.69, 0.67, 0.72, 0.70];
+const MIN_CAR_RAM_SPEED = 4.6;
+const KNOCKDOWN_HOLD_SECONDS = 3.6;
+const KNOCKDOWN_RISE_SECONDS = 1.1;
+const GROUND_SAMPLE_DIST_SQ = 0.05; // Re-raycast terrain only after >= ~0.22m horizontal travel
+
+function lerpAngle(current, target, alpha) {
+  let diff = ((target - current + Math.PI) % (Math.PI * 2)) - Math.PI;
+  if (diff < -Math.PI) diff += Math.PI * 2;
+  return current + diff * alpha;
+}
+
+function createContactShadowTexture() {
+  const size = 64;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  const grad = ctx.createRadialGradient(size / 2, size / 2, 2, size / 2, size / 2, size / 2);
+  grad.addColorStop(0.0, 'rgba(0, 0, 0, 0.55)');
+  grad.addColorStop(0.55, 'rgba(0, 0, 0, 0.24)');
+  grad.addColorStop(1.0, 'rgba(0, 0, 0, 0.0)');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, size, size);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+function stripRootMotionZ(clip, bonePattern) {
+  const cloned = clip.clone();
+  for (const track of cloned.tracks) {
+    if (!bonePattern.test(track.name) || !track.name.endsWith('.position')) continue;
+    const values = track.values;
+    if (values.length < 3) continue;
+    // Pin horizontal Z travel to frame 0 so Mixamo walk stays cleanly in-place
+    const baseZ = values[2];
+    for (let i = 2; i < values.length; i += 3) {
+      values[i] = baseZ;
+    }
+  }
+  return cloned;
+}
+
+/**
+ * High-performance Pooled Night Zombie AI & Combat Manager.
+ * Uses pre-compiled archetype clones, 1 batched InstancedMesh for all contact shadows,
+ * movement-gated ground raycasting, and distance-adaptive animation LOD for steady 60 FPS.
+ */
+export class ZombieManager {
+  constructor(scene, city, maxAnisotropy = 4) {
+    this.scene = scene;
+    this.city = city;
+    this.maxAnisotropy = maxAnisotropy;
+
+    this.group = new THREE.Group();
+    this.group.name = 'ZombieHordeGroup';
+    this.scene.add(this.group);
+
+    this.pool = [];
+    this.prototypes = [];
+    this.suspended = false;
+    this.isNight = false;
+    this.spawnCooldown = 0;
+    this._frameCounter = 0;
+    this._elapsed = 0;
+    this._activeCount = 0;
+    this._tunedMaterials = new WeakSet();
+
+    // Scratch math objects reused across frames for zero GC churn
+    this._delta = new THREE.Vector3();
+    this._probe = new THREE.Vector3();
+    this._side = new THREE.Vector3();
+    this._shadowMat4 = new THREE.Matrix4();
+    this._shadowPos = new THREE.Vector3();
+    this._shadowScale = new THREE.Vector3();
+    this._identityQuat = new THREE.Quaternion();
+
+    // Single InstancedMesh batches all 20 contact shadows into 1 draw call
+    this._shadowGeo = new THREE.CircleGeometry(0.24, 12);
+    this._shadowGeo.rotateX(-Math.PI / 2);
+    this._shadowTex = createContactShadowTexture();
+    this._shadowMat = new THREE.MeshBasicMaterial({
+      map: this._shadowTex,
+      transparent: true,
+      depthWrite: false,
+      opacity: 0.72
+    });
+    this._shadowMesh = new THREE.InstancedMesh(this._shadowGeo, this._shadowMat, POOL_SIZE);
+    this._shadowMesh.name = 'ZombieContactShadows';
+    this._shadowMesh.frustumCulled = false;
+    this._shadowMesh.count = 0;
+    this.group.add(this._shadowMesh);
+  }
+
+  /**
+   * Build 5 normalized zombie archetypes (4 from zombies_pack + 1 from zombie_walker)
+   * and populate the pre-allocated object pool.
+   */
+  init(assets) {
+    const prototypes = [];
+
+    const packGltf = assets.zombies_pack;
+    if (packGltf?.scene && packGltf.animations?.length) {
+      const baseClip = packGltf.animations[0];
+      const container = packGltf.scene.getObjectByName('GLTF_SceneRootNode');
+      const packCount = container ? container.children.length : 0;
+      for (let i = 0; i < packCount; i++) {
+        const proto = this._buildPackPrototype(
+          packGltf.scene,
+          baseClip,
+          i,
+          TARGET_HEIGHTS[i % TARGET_HEIGHTS.length]
+        );
+        if (proto) prototypes.push(proto);
+      }
+    }
+
+    const walkerGltf = assets.zombie_walker;
+    if (walkerGltf?.scene && walkerGltf.animations?.length) {
+      const proto = this._buildWalkerPrototype(walkerGltf.scene, walkerGltf.animations[0], TARGET_HEIGHTS[4]);
+      if (proto) prototypes.push(proto);
+    }
+
+    this.prototypes = prototypes;
+    if (prototypes.length === 0) {
+      console.warn('ZombieManager: No zombie assets available.');
+      return;
+    }
+
+    for (let i = 0; i < POOL_SIZE; i++) {
+      const variantIndex = i % prototypes.length;
+      const entity = this._instantiatePooledZombie(prototypes[variantIndex], i, variantIndex);
+      this.pool.push(entity);
+      this.group.add(entity.root);
+    }
+  }
+
+  _buildPackPrototype(packScene, baseClip, childIndex, targetHeight) {
+    const sceneClone = skeletonClone(packScene);
+    const keepNames = new Set();
+    const container = sceneClone.getObjectByName('GLTF_SceneRootNode');
+    const targetChild = container && container.children[childIndex] ? container.children[childIndex] : null;
+    if (!targetChild || !targetChild.parent) return null;
+
+    // Remove sibling characters cleanly so each zombie evaluates only its own skeleton
+    const siblings = [...container.children];
+    for (const sib of siblings) {
+      if (sib !== targetChild) container.remove(sib);
+    }
+    targetChild.position.set(0, 0, 0);
+
+    targetChild.traverse((obj) => {
+      if (obj.name) keepNames.add(obj.name);
+      this._prepareMesh(obj);
+    });
+
+    const filteredTracks = baseClip.tracks.filter((track) => keepNames.has(track.name.split('.')[0]));
+    const clip = new THREE.AnimationClip(`walk_pack_${childIndex}`, baseClip.duration, filteredTracks);
+    return this._normalizePrototype(sceneClone, clip, targetHeight);
+  }
+
+  _buildWalkerPrototype(walkerScene, rawClip, targetHeight) {
+    const sceneClone = skeletonClone(walkerScene);
+    sceneClone.traverse((obj) => this._prepareMesh(obj));
+    const clip = stripRootMotionZ(rawClip, /hips/i);
+    return this._normalizePrototype(sceneClone, clip, targetHeight);
+  }
+
+  _prepareMesh(obj) {
+    if (!obj.isMesh) return;
+    obj.castShadow = false;
+    obj.receiveShadow = false;
+    // SkinnedMesh local bounding boxes don't track displaced bones reliably
+    obj.frustumCulled = false;
+    const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+    for (const m of mats) {
+      if (!m || this._tunedMaterials.has(m)) continue;
+      this._tunedMaterials.add(m);
+      if (m.map) m.map.anisotropy = Math.min(2, this.maxAnisotropy);
+      if (m.roughness !== undefined) m.roughness = Math.max(0.78, m.roughness);
+      if (m.metalness !== undefined) m.metalness = Math.min(0.08, m.metalness);
+      if (m.envMapIntensity !== undefined) m.envMapIntensity = 0.42;
+      if (m.color) m.color.multiplyScalar(0.76);
+    }
+  }
+
+  _normalizePrototype(rawNode, clip, targetHeight) {
+    const tempMixer = new THREE.AnimationMixer(rawNode);
+    const tempAction = tempMixer.clipAction(clip);
+    tempAction.play();
+    tempMixer.update(0.01);
+    rawNode.updateMatrixWorld(true);
+
+    const box = new THREE.Box3().setFromObject(rawNode);
+    const size = new THREE.Vector3();
+    const center = new THREE.Vector3();
+    box.getSize(size);
+    box.getCenter(center);
+
+    tempAction.stop();
+    tempMixer.uncacheRoot(rawNode);
+
+    const scale = targetHeight / Math.max(0.1, size.y);
+    return {
+      rawNode,
+      clip,
+      scale,
+      offsetX: -center.x * scale,
+      offsetY: -box.min.y * scale,
+      offsetZ: -center.z * scale
+    };
+  }
+
+  _instantiatePooledZombie(proto, index, variantIndex = 0) {
+    const root = new THREE.Group();
+    root.name = `Zombie_${index}_v${variantIndex}`;
+    root.visible = false;
+
+    const visualRoot = new THREE.Group();
+    root.add(visualRoot);
+
+    const model = skeletonClone(proto.rawNode);
+    model.scale.multiplyScalar(proto.scale);
+    model.position.set(proto.offsetX, proto.offsetY, proto.offsetZ);
+    visualRoot.add(model);
+
+    const mixer = new THREE.AnimationMixer(model);
+    const action = mixer.clipAction(proto.clip);
+    action.play();
+    action.paused = true;
+    action.time = (index * 0.37) % Math.max(0.2, proto.clip.duration);
+
+    const speedJitter = 0.88 + ((index * 37) % 100) / 310;
+    return {
+      index,
+      variantIndex,
+      root,
+      visualRoot,
+      mixer,
+      action,
+      active: false,
+      state: 'inactive',
+      pos: new THREE.Vector3(),
+      yaw: 0,
+      lastGroundX: Infinity,
+      lastGroundZ: Infinity,
+      targetGroundY: 0,
+      chaseSpeed: 1.52 * speedJitter,
+      wanderSpeed: 0.62 * speedJitter,
+      detectBias: 0.92 + ((index * 19) % 10) * 0.025,
+      attackCooldown: 0,
+      attackAnimTimer: 0,
+      stumbleTimer: 0,
+      knockdownAge: 0,
+      knockdownFactor: 0,
+      hitCooldown: 0,
+      stunVel: new THREE.Vector3(),
+      avoidSign: index % 2 === 0 ? 1 : -1,
+      avoidTimer: 0,
+      stuckTimer: 0,
+      animAccum: 0,
+      wanderAngle: (index * 1.1) % (Math.PI * 2),
+      wanderTimer: 1.5 + (index % 4),
+      scaleBlend: 1,
+      retreatTimer: 0,
+      retreatDuration: 2.6 + (index % 5) * 0.45
+    };
+  }
+
+  setSuspended(suspended) {
+    this.suspended = Boolean(suspended);
+    this.group.visible = !this.suspended;
+    if (this.suspended) this.deactivateAll();
+  }
+
+  deactivateAll() {
+    for (let i = 0; i < this.pool.length; i++) {
+      this._deactivateZombie(this.pool[i]);
+    }
+    this._activeCount = 0;
+    this._shadowMesh.count = 0;
+  }
+
+  getActiveCount() {
+    return this._activeCount;
+  }
+
+  getTotalVisibleCount() {
+    return this._activeCount;
+  }
+
+  /**
+   * Main per-frame update. Handles smooth dawn retreat, night spawning, sensory AI,
+   * distance-adaptive animation LOD, and batched shadow updates.
+   */
+  update(dt, {
+    heroPos,
+    heroMoving = false,
+    heroSprinting = false,
+    inVehicle = false,
+    carPos = null,
+    carSpeed = 0,
+    carYaw = 0,
+    carRadius = 1.05,
+    isNight = false,
+    nightFactor = 0,
+    onAttackHero = null
+  }) {
+    const justBecameNight = !this.isNight && Boolean(isNight);
+    this.isNight = Boolean(isNight);
+
+    if (this.suspended) {
+      if (this._activeCount > 0) this.deactivateAll();
+      return;
+    }
+
+    const clampedDt = Math.min(dt, 0.05);
+    this._frameCounter++;
+    this._elapsed += clampedDt;
+    const focusPos = inVehicle && carPos ? carPos : heroPos;
+
+    if (!this.isNight) {
+      if (this._activeCount > 0) {
+        this._updateDawnRetreat(clampedDt, focusPos);
+      }
+      return;
+    }
+
+    // 1. Spawn initial horde immediately on Nightfall, then top up to 14-18 active hunters
+    const desiredCount = Math.min(MAX_ALIVE_NIGHT, Math.round(14 + 4 * nightFactor));
+    if (justBecameNight) this.spawnCooldown = 0;
+    this.spawnCooldown -= clampedDt;
+    if (this.spawnCooldown <= 0 && this._activeCount < desiredCount) {
+      const batch = justBecameNight ? Math.min(8, desiredCount) : Math.min(4, desiredCount - this._activeCount);
+      const spawned = this._spawnWave(focusPos, batch);
+      this.spawnCooldown = spawned > 0 ? 0.2 : 0.5;
+    }
+
+    // 2. Hero noise/detection radius & car impact constants
+    let heroNoiseRadius = 11.5;
+    if (inVehicle) {
+      heroNoiseRadius = Math.abs(carSpeed) > 0.8 ? 35.0 : 20.0;
+    } else if (heroSprinting && heroMoving) {
+      heroNoiseRadius = 26.5;
+    } else if (heroMoving) {
+      heroNoiseRadius = 17.5;
+    }
+
+    const carBodyRadius = Math.max(0.95, carRadius * 0.92);
+    const attackReach = inVehicle ? (carBodyRadius + 0.38) : 0.60;
+    const speedMag = Math.abs(carSpeed);
+    const moveDirSign = carSpeed >= 0 ? 1 : -1;
+    const carMoveX = Math.sin(carYaw) * moveDirSign;
+    const carMoveZ = Math.cos(carYaw) * moveDirSign;
+
+    // 3. Single-pass AI, physics, separation, and shadow instancing
+    let shadowCount = 0;
+    for (let i = 0; i < this.pool.length; i++) {
+      const z = this.pool[i];
+      if (!z.active) continue;
+
+      const dx = focusPos.x - z.pos.x;
+      const dz = focusPos.z - z.pos.z;
+      const dist = Math.hypot(dx, dz);
+
+      if (dist > DESPAWN_RADIUS) {
+        this._deactivateZombie(z);
+        continue;
+      }
+
+      if (z.state === 'retreat') {
+        z.state = 'wander';
+        z.retreatTimer = 0;
+      }
+      if (z.scaleBlend < 1) {
+        z.scaleBlend = Math.min(1, z.scaleBlend + clampedDt * 1.8);
+        z.root.scale.setScalar(z.scaleBlend);
+      }
+
+      z.hitCooldown = Math.max(0, z.hitCooldown - clampedDt);
+
+      // Knocked down by high-speed bumper hit: slide, lie flat, then get back up cleanly
+      if (z.state === 'knockdown') {
+        this._updateKnockdown(z, clampedDt);
+        shadowCount = this._writeShadowInstance(shadowCount, z, dist);
+        continue;
+      }
+
+      z.attackCooldown = Math.max(0, z.attackCooldown - clampedDt);
+      z.stumbleTimer = Math.max(0, z.stumbleTimer - clampedDt);
+
+      if (inVehicle && dist <= carBodyRadius + 0.22) {
+        if (this._handleVehicleContact(z, i, dx, dz, dist, carBodyRadius, speedMag, carMoveX, carMoveZ)) {
+          shadowCount = this._writeShadowInstance(shadowCount, z, dist);
+          continue;
+        }
+      }
+
+      const sensesHero = dist <= heroNoiseRadius * z.detectBias || i < 4;
+
+      if (dist <= attackReach) {
+        z.state = 'attack';
+        z.stuckTimer = 0;
+        z.yaw = lerpAngle(z.yaw, Math.atan2(dx, dz), Math.min(1, clampedDt * 12));
+
+        if (z.attackCooldown <= 0) {
+          z.attackCooldown = inVehicle ? 1.45 : 1.25;
+          z.attackAnimTimer = 0.42;
+          if (!inVehicle && onAttackHero) onAttackHero(13, z);
+        }
+      } else if (sensesHero) {
+        z.state = 'chase';
+        const moved = this._moveTowardTarget(z, dx, dz, dist, z.chaseSpeed, clampedDt, i);
+        // Relocate zombies stuck behind distant alley walls so horde stays active near Hero
+        if (moved < z.chaseSpeed * clampedDt * 0.25 && dist > 16.0) {
+          z.stuckTimer += clampedDt;
+          if (z.stuckTimer > 3.5) {
+            this._deactivateZombie(z);
+            continue;
+          }
+        } else {
+          z.stuckTimer = 0;
+        }
+      } else {
+        z.state = 'wander';
+        z.wanderTimer -= clampedDt;
+        if (z.wanderTimer <= 0) {
+          z.wanderAngle += (Math.random() - 0.5) * 1.9;
+          z.wanderTimer = 2.0 + Math.random() * 2.5;
+        }
+        this._moveTowardTarget(z, Math.sin(z.wanderAngle), Math.cos(z.wanderAngle), 1.0, z.wanderSpeed, clampedDt, i);
+      }
+
+      // Upper-body lean: stumble flinch vs attack lunge vs chase lean
+      if (z.stumbleTimer > 0) {
+        const flinch = Math.sin((z.stumbleTimer / 0.35) * Math.PI);
+        z.visualRoot.rotation.x = -0.26 * flinch;
+        z.action.timeScale = 0.65;
+      } else if (z.attackAnimTimer > 0) {
+        z.attackAnimTimer = Math.max(0, z.attackAnimTimer - clampedDt);
+        const lungePhase = Math.sin((z.attackAnimTimer / 0.42) * Math.PI);
+        z.visualRoot.rotation.x = lungePhase * 0.42;
+        z.action.timeScale = 1.65;
+      } else {
+        z.visualRoot.rotation.x = THREE.MathUtils.lerp(
+          z.visualRoot.rotation.x,
+          z.state === 'chase' ? 0.08 : 0.0,
+          Math.min(1, clampedDt * 8)
+        );
+        z.action.timeScale = z.state === 'chase' ? 1.18 : 0.72;
+      }
+
+      this._applySeparation(z, i, clampedDt);
+      this._snapGroundHeight(z);
+
+      z.root.position.copy(z.pos);
+      z.root.rotation.y = z.yaw;
+      this._updateAnimationLOD(z, dist, clampedDt);
+      shadowCount = this._writeShadowInstance(shadowCount, z, dist);
+    }
+
+    this._shadowMesh.count = shadowCount;
+    if (shadowCount > 0) this._shadowMesh.instanceMatrix.needsUpdate = true;
+  }
+
+  _updateDawnRetreat(clampedDt, focusPos) {
+    let shadowCount = 0;
+    for (let i = 0; i < this.pool.length; i++) {
+      const z = this.pool[i];
+      if (!z.active) continue;
+
+      const dx = z.pos.x - focusPos.x;
+      const dz = z.pos.z - focusPos.z;
+      const dist = Math.hypot(dx, dz);
+
+      if (dist > DESPAWN_RADIUS) {
+        this._deactivateZombie(z);
+        continue;
+      }
+
+      z.retreatTimer += clampedDt;
+
+      if (z.state === 'knockdown') {
+        z.knockdownFactor = Math.max(0, z.knockdownFactor - clampedDt * 2.2);
+        this._applyKnockdownPose(z, 0.90);
+        z.action.paused = false;
+        if (z.knockdownFactor <= 0.05) {
+          z.state = 'retreat';
+          z.action.setEffectiveWeight(1);
+        } else {
+          this._updateAnimationLOD(z, dist, clampedDt);
+          shadowCount = this._writeShadowInstance(shadowCount, z, dist);
+          continue;
+        }
+      }
+
+      if (z.state !== 'retreat') {
+        z.state = 'retreat';
+        z.action.paused = false;
+      }
+
+      const fleeX = dist > 0.1 ? dx : Math.sin(z.yaw);
+      const fleeZ = dist > 0.1 ? dz : Math.cos(z.yaw);
+      this._moveTowardTarget(z, fleeX, fleeZ, Math.max(0.1, dist), z.chaseSpeed * 1.65, clampedDt, i);
+
+      z.visualRoot.rotation.x = THREE.MathUtils.lerp(z.visualRoot.rotation.x, 0.14, Math.min(1, clampedDt * 8));
+      z.action.timeScale = 1.6;
+      this._snapGroundHeight(z);
+      z.root.position.copy(z.pos);
+      z.root.rotation.y = z.yaw;
+      this._updateAnimationLOD(z, dist, clampedDt);
+
+      const fadeWindow = 0.9;
+      const timeRemaining = z.retreatDuration - z.retreatTimer;
+      if (timeRemaining < fadeWindow) {
+        z.scaleBlend = Math.max(0, timeRemaining / fadeWindow);
+        z.root.scale.setScalar(Math.max(0.001, z.scaleBlend));
+      } else if (z.scaleBlend < 1) {
+        z.scaleBlend = Math.min(1, z.scaleBlend + clampedDt * 2.0);
+        z.root.scale.setScalar(z.scaleBlend);
+      }
+
+      if (timeRemaining <= 0) {
+        this._deactivateZombie(z);
+      } else {
+        shadowCount = this._writeShadowInstance(shadowCount, z, dist);
+      }
+    }
+
+    this._shadowMesh.count = shadowCount;
+    if (shadowCount > 0) this._shadowMesh.instanceMatrix.needsUpdate = true;
+  }
+
+  _updateKnockdown(z, clampedDt) {
+    z.knockdownAge += clampedDt;
+
+    if (z.stunVel.lengthSq() > 0.01) {
+      this._delta.copy(z.stunVel).multiplyScalar(clampedDt);
+      z.stunVel.multiplyScalar(0.84);
+      this.city.resolveHorizontalCollision(z.pos, this._delta, ZOMBIE_COLLISION_RADIUS);
+      z.pos.add(this._delta);
+      this._snapGroundHeight(z);
+      z.root.position.copy(z.pos);
+    }
+
+    const totalKnockTime = KNOCKDOWN_HOLD_SECONDS + KNOCKDOWN_RISE_SECONDS;
+    if (z.knockdownAge < 0.38) {
+      z.knockdownFactor = Math.min(1, z.knockdownAge / 0.38);
+      z.action.timeScale = 0.25;
+      z.action.paused = false;
+    } else if (z.knockdownAge < KNOCKDOWN_HOLD_SECONDS) {
+      z.knockdownFactor = 1;
+      z.action.paused = true;
+    } else if (z.knockdownAge < totalKnockTime) {
+      const riseT = (z.knockdownAge - KNOCKDOWN_HOLD_SECONDS) / KNOCKDOWN_RISE_SECONDS;
+      const easeRise = riseT * riseT * (3 - 2 * riseT);
+      z.knockdownFactor = 1 - easeRise;
+      z.action.paused = false;
+      z.action.timeScale = 0.45 + 0.65 * easeRise;
+    } else {
+      z.state = 'chase';
+      z.knockdownFactor = 0;
+      z.hitCooldown = 0.9;
+      z.attackCooldown = 0.6;
+      z.action.paused = false;
+      z.action.setEffectiveWeight(1);
+      z.visualRoot.rotation.set(0, 0, 0);
+      z.visualRoot.position.set(0, 0, 0);
+      return;
+    }
+
+    this._applyKnockdownPose(z, 0.92);
+    // Skip skeletal evaluation entirely while zombie lies motionless flat on the asphalt
+    if (!z.action.paused) {
+      z.mixer.update(clampedDt);
+    }
+  }
+
+  _applyKnockdownPose(z, maxWeightDrop) {
+    const f = z.knockdownFactor;
+    z.action.setEffectiveWeight(1 - maxWeightDrop * f);
+    z.visualRoot.rotation.x = -1.52 * f;
+    z.visualRoot.position.y = 0.10 * f;
+    z.visualRoot.position.z = 0.26 * f;
+  }
+
+  _handleVehicleContact(z, index, dx, dz, dist, carBodyRadius, speedMag, carMoveX, carMoveZ) {
+    const len = Math.max(0.01, dist);
+    const awayX = -dx / len;
+    const awayZ = -dz / len;
+    const impactDot = awayX * carMoveX + awayZ * carMoveZ;
+
+    if (z.hitCooldown <= 0 && speedMag >= MIN_CAR_RAM_SPEED && impactDot >= 0.42) {
+      const sideSign = (index % 2 === 0 ? 1 : -1);
+      const pushX = awayX * 0.72 + (-awayZ * sideSign) * 0.68;
+      const pushZ = awayZ * 0.72 + (awayX * sideSign) * 0.68;
+      const pushLen = Math.hypot(pushX, pushZ) || 1;
+      const pushSpeed = Math.min(8.5, speedMag * 1.15);
+
+      z.stunVel.set((pushX / pushLen) * pushSpeed, 0, (pushZ / pushLen) * pushSpeed);
+      z.state = 'knockdown';
+      z.knockdownAge = 0;
+      z.knockdownFactor = 0;
+      z.attackAnimTimer = 0;
+      z.stumbleTimer = 0;
+      z.root.visible = true;
+      return true;
+    }
+
+    if (dist < carBodyRadius) {
+      const pushOut = Math.max(0.02, (carBodyRadius + 0.06) - dist);
+      this._delta.set(awayX * pushOut, 0, awayZ * pushOut);
+      this.city.resolveHorizontalCollision(z.pos, this._delta, ZOMBIE_COLLISION_RADIUS);
+      z.pos.add(this._delta);
+      if (speedMag >= 1.3 && impactDot >= 0.25 && z.stumbleTimer <= 0) {
+        z.stumbleTimer = 0.35;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Distant zombies (> 20m) step skeletal mixers at half rate (~30 Hz) to cut CPU skinning overhead.
+   */
+  _updateAnimationLOD(z, dist, clampedDt) {
+    if (z.action.paused) return;
+    if (dist <= 20.0) {
+      if (z.animAccum > 0) {
+        z.mixer.update(clampedDt + z.animAccum);
+        z.animAccum = 0;
+      } else {
+        z.mixer.update(clampedDt);
+      }
+      return;
+    }
+    z.animAccum += clampedDt;
+    if (((z.index + this._frameCounter) & 1) === 0) {
+      z.mixer.update(z.animAccum);
+      z.animAccum = 0;
+    }
+  }
+
+  _writeShadowInstance(shadowIndex, z, dist) {
+    if (dist > 34.0 || shadowIndex >= POOL_SIZE) return shadowIndex;
+    const s = z.scaleBlend * (1 - 0.15 * z.knockdownFactor);
+    this._shadowPos.set(z.pos.x, z.pos.y + 0.012, z.pos.z);
+    this._shadowScale.set(s, 1, s * (1 + 0.55 * z.knockdownFactor));
+    this._shadowMat4.compose(this._shadowPos, this._identityQuat, this._shadowScale);
+    this._shadowMesh.setMatrixAt(shadowIndex, this._shadowMat4);
+    return shadowIndex + 1;
+  }
+
+  _moveTowardTarget(z, dx, dz, dist, speed, dt, indexSeed) {
+    const dirX = dx / Math.max(0.001, dist);
+    const dirZ = dz / Math.max(0.001, dist);
+
+    let desiredX = dirX;
+    let desiredZ = dirZ;
+
+    if (z.avoidTimer > 0) {
+      z.avoidTimer = Math.max(0, z.avoidTimer - dt);
+      desiredX = dirX * 0.45 + (-dirZ * z.avoidSign) * 0.85;
+      desiredZ = dirZ * 0.45 + (dirX * z.avoidSign) * 0.85;
+      const nLen = Math.hypot(desiredX, desiredZ) || 1;
+      desiredX /= nLen;
+      desiredZ /= nLen;
+    }
+
+    const stepDist = speed * dt;
+    this._delta.set(desiredX * stepDist, 0, desiredZ * stepDist);
+    this.city.resolveHorizontalCollision(z.pos, this._delta, ZOMBIE_COLLISION_RADIUS);
+
+    const moved = Math.hypot(this._delta.x, this._delta.z);
+    z.pos.x += this._delta.x;
+    z.pos.z += this._delta.z;
+
+    if (moved < stepDist * 0.35 && z.avoidTimer <= 0) {
+      z.avoidSign = ((indexSeed + Math.floor(this._elapsed)) % 2 === 0) ? 1 : -1;
+      z.avoidTimer = 0.85;
+    }
+
+    z.yaw = lerpAngle(z.yaw, Math.atan2(desiredX, desiredZ), Math.min(1, dt * 7.5));
+    return moved;
+  }
+
+  _applySeparation(z, index, dt) {
+    const minSepSq = 0.52 * 0.52;
+    for (let j = index + 1; j < this.pool.length; j++) {
+      const other = this.pool[j];
+      if (!other.active || other.state === 'knockdown') continue;
+      const sdx = z.pos.x - other.pos.x;
+      const sdz = z.pos.z - other.pos.z;
+      const d2 = sdx * sdx + sdz * sdz;
+      if (d2 > 0.0001 && d2 < minSepSq) {
+        const d = Math.sqrt(d2);
+        const push = (0.52 - d) * 0.5 * Math.min(1, dt * 10);
+        const nx = sdx / d;
+        const nz = sdz / d;
+        z.pos.x += nx * push;
+        z.pos.z += nz * push;
+        other.pos.x -= nx * push;
+        other.pos.z -= nz * push;
+      }
+    }
+  }
+
+  _snapGroundHeight(z) {
+    const movedX = z.pos.x - z.lastGroundX;
+    const movedZ = z.pos.z - z.lastGroundZ;
+    if (movedX * movedX + movedZ * movedZ >= GROUND_SAMPLE_DIST_SQ) {
+      const gy = this.city.getGroundHeight(z.pos.x, z.pos.z, z.pos.y + 1.2);
+      z.lastGroundX = z.pos.x;
+      z.lastGroundZ = z.pos.z;
+      if (Number.isFinite(gy) && Math.abs(gy - z.pos.y) < 2.2) {
+        z.targetGroundY = gy;
+      }
+    }
+    z.pos.y = THREE.MathUtils.lerp(z.pos.y, z.targetGroundY, 0.45);
+  }
+
+  _spawnWave(focusPos, maxCount) {
+    let spawned = 0;
+    for (let i = 0; i < this.pool.length && spawned < maxCount; i++) {
+      const z = this.pool[i];
+      if (!z.active && this._tryPlaceZombie(z, focusPos)) {
+        spawned++;
+      }
+    }
+    return spawned;
+  }
+
+  _tryPlaceZombie(z, focusPos) {
+    for (let attempt = 0; attempt < 10; attempt++) {
+      const angle = Math.random() * Math.PI * 2;
+      const radius = MIN_SPAWN_RADIUS + Math.random() * (MAX_SPAWN_RADIUS - MIN_SPAWN_RADIUS);
+      const sx = focusPos.x + Math.cos(angle) * radius;
+      const sz = focusPos.z + Math.sin(angle) * radius;
+
+      const gy = this.city.getGroundHeight(sx, sz, focusPos.y + 2.0);
+      if (!Number.isFinite(gy) || Math.abs(gy - focusPos.y) > 3.2) continue;
+
+      this._probe.set(sx, gy, sz);
+      this._side.set(0.01, 0, 0.01);
+      this.city.resolveHorizontalCollision(this._probe, this._side, ZOMBIE_COLLISION_RADIUS + 0.14);
+      if (Math.hypot(this._side.x - 0.01, this._side.z - 0.01) > 0.08) continue;
+
+      let crowded = false;
+      for (let i = 0; i < this.pool.length; i++) {
+        const other = this.pool[i];
+        if (!other.active) continue;
+        const odx = other.pos.x - sx;
+        const odz = other.pos.z - sz;
+        if (odx * odx + odz * odz < 3.0) {
+          crowded = true;
+          break;
+        }
+      }
+      if (crowded) continue;
+
+      z.active = true;
+      this._activeCount++;
+      z.state = 'wander';
+      z.pos.set(sx, gy, sz);
+      z.lastGroundX = sx;
+      z.lastGroundZ = sz;
+      z.targetGroundY = gy;
+      z.yaw = Math.atan2(focusPos.x - sx, focusPos.z - sz);
+      z.attackCooldown = 0.8;
+      z.attackAnimTimer = 0;
+      z.stumbleTimer = 0;
+      z.knockdownAge = 0;
+      z.knockdownFactor = 0;
+      z.hitCooldown = 0;
+      z.avoidTimer = 0;
+      z.stuckTimer = 0;
+      z.animAccum = 0;
+      z.retreatTimer = 0;
+      z.scaleBlend = 0.02;
+      z.root.scale.setScalar(0.02);
+      z.visualRoot.rotation.set(0, 0, 0);
+      z.visualRoot.position.set(0, 0, 0);
+      z.action.setEffectiveWeight(1);
+      z.root.position.copy(z.pos);
+      z.root.rotation.y = z.yaw;
+      z.root.visible = !this.suspended;
+      z.action.paused = false;
+      return true;
+    }
+    return false;
+  }
+
+  _deactivateZombie(z) {
+    if (z.active) {
+      this._activeCount = Math.max(0, this._activeCount - 1);
+    }
+    z.active = false;
+    z.state = 'inactive';
+    z.lastGroundX = Infinity;
+    z.lastGroundZ = Infinity;
+    z.knockdownAge = 0;
+    z.knockdownFactor = 0;
+    z.stumbleTimer = 0;
+    z.hitCooldown = 0;
+    z.stuckTimer = 0;
+    z.animAccum = 0;
+    z.retreatTimer = 0;
+    z.scaleBlend = 1;
+    z.root.scale.setScalar(1);
+    z.visualRoot.rotation.set(0, 0, 0);
+    z.visualRoot.position.set(0, 0, 0);
+    z.action.setEffectiveWeight(1);
+    z.root.visible = false;
+    z.action.paused = true;
+  }
+
+  dispose() {
+    for (const z of this.pool) {
+      z.mixer.stopAllAction();
+      z.mixer.uncacheRoot(z.root);
+    }
+    this._shadowGeo.dispose();
+    this._shadowTex.dispose();
+    this._shadowMat.dispose();
+    this.scene.remove(this.group);
+  }
+}
