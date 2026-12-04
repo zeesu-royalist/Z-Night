@@ -25,19 +25,19 @@ export class SafeHouse {
     this.group.name = 'SafeHouseInterior';
     this.model = gltf.scene;
 
-    // Proportional scale: interior_20 is ~2x architectural scale, hero is 0.455x -> 0.28 fits naturally
-    this.interiorScale = 0.28;
+    // Proportional scale matching the 0.68m SWAT hero (1:1 human-to-furniture ratio)
+    this.interiorScale = 0.20;
     this.boundingBox = new THREE.Box3();
     this.floorBVH = null;
     this.obstacleBVH = null;
 
     // Spawn inside central open living room floor facing toward exit door
-    this.spawnPoint = new THREE.Vector3(-0.35, 0.01, -0.25);
+    this.spawnPoint = new THREE.Vector3(-0.25, 0.01, -0.18);
     this.spawnYaw = Math.PI / 2; // Face +X toward the doorway hall
 
     // Exit doorway position (flush against the right-side foyer wall)
-    this.exitPosition = new THREE.Vector3(2.16, 0.0, 0.95);
-    this.exitTriggerRadius = 0.9;
+    this.exitPosition = new THREE.Vector3(1.54, 0.0, 0.68);
+    this.exitTriggerRadius = 0.72;
     this.doorMarker = null;
 
     // Warm indoor lights (only active when inside SafeHouse)
@@ -89,7 +89,7 @@ export class SafeHouse {
         mesh.castShadow = true;
         mesh.receiveShadow = true;
         // Skip ceiling plane from blocking overhead camera or upward checks unless needed
-        const isCeiling = b.min.y > 1.3 && sizeY < 0.1;
+        const isCeiling = b.min.y > 0.92 && sizeY < 0.08;
         if (!isCeiling) {
           obstacleMeshes.push(mesh);
         }
@@ -201,27 +201,27 @@ export class SafeHouse {
     this.group.add(hemi);
     this.lights.push(hemi);
 
-    const warmMain = new THREE.PointLight(0xffdcb2, 2.4, 11, 1.5);
-    warmMain.position.set(0.2, 1.35, -0.35);
+    const warmMain = new THREE.PointLight(0xffdcb2, 2.4, 8.5, 1.5);
+    warmMain.position.set(0.14, 0.96, -0.25);
     this.group.add(warmMain);
     this.lights.push(warmMain);
 
-    const warmLounge = new THREE.PointLight(0xffe4c2, 1.7, 9, 1.5);
-    warmLounge.position.set(-1.1, 1.28, 0.55);
+    const warmLounge = new THREE.PointLight(0xffe4c2, 1.7, 7.0, 1.5);
+    warmLounge.position.set(-0.78, 0.91, 0.39);
     this.group.add(warmLounge);
     this.lights.push(warmLounge);
 
     // Afternoon sunlight streaming through floor-to-ceiling loft windows with soft indoor shadows
     const windowSun = new THREE.DirectionalLight(0xeef6ff, 1.35);
-    windowSun.position.set(-4.5, 2.6, 1.8);
+    windowSun.position.set(-3.2, 1.85, 1.3);
     windowSun.castShadow = true;
     windowSun.shadow.mapSize.set(1024, 1024);
     windowSun.shadow.camera.near = 0.5;
-    windowSun.shadow.camera.far = 12;
-    windowSun.shadow.camera.left = -3.5;
-    windowSun.shadow.camera.right = 3.5;
-    windowSun.shadow.camera.top = 3.5;
-    windowSun.shadow.camera.bottom = -3.5;
+    windowSun.shadow.camera.far = 9;
+    windowSun.shadow.camera.left = -2.5;
+    windowSun.shadow.camera.right = 2.5;
+    windowSun.shadow.camera.top = 2.5;
+    windowSun.shadow.camera.bottom = -2.5;
     windowSun.shadow.bias = -0.0004;
     windowSun.shadow.normalBias = 0.02;
     this.group.add(windowSun);
@@ -233,8 +233,8 @@ export class SafeHouse {
    */
   _createExitDoorMarker() {
     const doorGroup = createModernDoor({
-      width: 0.62,
-      height: 1.14,
+      width: 0.48,
+      height: 0.88,
       isInteriorExit: true
     });
     doorGroup.position.copy(this.exitPosition);
@@ -263,7 +263,7 @@ export class SafeHouse {
     return hit ? this._hit.y : 0;
   }
 
-  resolveHorizontalCollision(currentPos, moveDelta, radius = 0.22) {
+  resolveHorizontalCollision(currentPos, moveDelta, radius = 0.18) {
     const moveLen = Math.hypot(moveDelta.x, moveDelta.z);
     if (moveLen < 1e-5) return moveDelta;
 
@@ -272,7 +272,7 @@ export class SafeHouse {
       const dz = moveDelta.z / moveLen;
       const hit = this.obstacleBVH.raycast(
         currentPos.x,
-        currentPos.y + 0.42,
+        currentPos.y + 0.34,
         currentPos.z,
         dx,
         0,

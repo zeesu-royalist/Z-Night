@@ -22,7 +22,8 @@
   -webkit-user-select: none;
 }
 
-html, body {
+html,
+body {
   width: 100%;
   height: 100%;
   overflow: hidden;
@@ -259,6 +260,274 @@ html, body {
 
 .zone-fade.active {
   opacity: 1;
+}
+
+/* World Day-Night Clock Pill */
+.time-hud {
+  position: absolute;
+  top: 24px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 16px;
+  background: var(--color-panel-bg);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  border: 1px solid var(--color-border);
+  border-radius: 999px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  letter-spacing: 0.8px;
+  box-shadow: 0 4px 20px rgba(0, 0, 0, 0.45);
+  transition: border-color 0.4s ease, box-shadow 0.4s ease;
+}
+
+.time-hud[data-phase='EVENING'] {
+  border-color: rgba(249, 115, 22, 0.45);
+}
+
+.time-hud[data-phase='NIGHT'] {
+  border-color: rgba(245, 108, 108, 0.5);
+  box-shadow: 0 4px 24px rgba(245, 108, 108, 0.22);
+}
+
+.time-orb {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: #fde047;
+  box-shadow: 0 0 10px #fde047;
+  transition: background 0.4s ease, box-shadow 0.4s ease;
+}
+
+.time-hud[data-phase='DAWN'] .time-orb {
+  background: #fbbf24;
+  box-shadow: 0 0 10px #f59e0b;
+}
+
+.time-hud[data-phase='AFTERNOON'] .time-orb {
+  background: #fef08a;
+  box-shadow: 0 0 12px #facc15;
+}
+
+.time-hud[data-phase='EVENING'] .time-orb {
+  background: #fb923c;
+  box-shadow: 0 0 12px #ea580c;
+}
+
+.time-hud[data-phase='NIGHT'] .time-orb {
+  background: #93c5fd;
+  box-shadow: 0 0 12px #60a5fa;
+}
+
+.time-day {
+  color: var(--color-text-muted);
+  font-weight: 700;
+}
+
+.time-sep {
+  color: rgba(255, 255, 255, 0.25);
+}
+
+.time-clock {
+  color: var(--color-text-main);
+  font-weight: 700;
+}
+
+.time-phase {
+  color: var(--color-primary);
+  font-weight: 700;
+  text-transform: uppercase;
+}
+
+.time-hud[data-phase='NIGHT'] .time-phase {
+  color: #93c5fd;
+}
+
+.night-threat {
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 1px;
+  color: #fecaca;
+  background: rgba(239, 68, 68, 0.22);
+  border: 1px solid rgba(248, 113, 113, 0.45);
+  animation: pulse-threat 1.8s ease-in-out infinite;
+}
+
+.night-threat.safe {
+  color: #bbf7d0;
+  background: rgba(34, 197, 94, 0.18);
+  border-color: rgba(74, 222, 128, 0.4);
+  animation: none;
+}
+
+.night-threat.hidden {
+  display: none;
+}
+
+@keyframes pulse-threat {
+
+  0%,
+  100% {
+    opacity: 0.78;
+  }
+
+  50% {
+    opacity: 1;
+    box-shadow: 0 0 10px rgba(248, 113, 113, 0.35);
+  }
+}
+
+/* Phase Transition Toast Banner */
+.phase-banner {
+  position: absolute;
+  top: 72px;
+  left: 50%;
+  transform: translateX(-50%) translateY(0);
+  padding: 8px 18px;
+  background: rgba(10, 14, 22, 0.84);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 6px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  letter-spacing: 1.4px;
+  text-transform: uppercase;
+  color: var(--color-text-main);
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.5);
+  transition: opacity 0.45s ease, transform 0.45s ease;
+}
+
+.phase-banner.nightfall {
+  border-color: rgba(248, 113, 113, 0.55);
+  color: #fecaca;
+}
+
+.phase-banner.dawn {
+  border-color: rgba(251, 191, 36, 0.55);
+  color: #fef08a;
+}
+
+.phase-banner.hidden {
+  opacity: 0;
+  transform: translateX(-50%) translateY(-8px);
+  pointer-events: none;
+}
+
+/* Survival Needs HUD (Food Meter) */
+.survival-panel {
+  position: absolute;
+  top: 90px;
+  left: 28px;
+  width: 210px;
+  padding: 9px 12px;
+  background: var(--color-panel-bg);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  font-family: var(--font-mono);
+  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.45);
+}
+
+.survival-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 6px;
+  font-size: 11px;
+}
+
+.survival-label {
+  color: var(--color-text-muted);
+  letter-spacing: 1.4px;
+  font-weight: 700;
+}
+
+.survival-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.survival-value {
+  color: #34d399;
+  font-weight: 700;
+}
+
+.survival-value.low {
+  color: var(--color-primary);
+}
+
+.survival-value.critical {
+  color: var(--color-accent);
+}
+
+.rations-badge {
+  padding: 1px 5px;
+  border-radius: 3px;
+  font-size: 9px;
+  font-weight: 700;
+  color: #fde68a;
+  background: rgba(230, 162, 60, 0.2);
+  border: 1px solid rgba(230, 162, 60, 0.45);
+}
+
+.rations-badge.hidden {
+  display: none;
+}
+
+.survival-track {
+  width: 100%;
+  height: 6px;
+  background: rgba(255, 255, 255, 0.09);
+  border-radius: 999px;
+  overflow: hidden;
+}
+
+.survival-bar {
+  height: 100%;
+  width: 75%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #10b981, #34d399);
+  transition: width 0.25s ease-out, background 0.3s ease;
+}
+
+.survival-bar.low {
+  background: linear-gradient(90deg, #d97706, #fbbf24);
+}
+
+.survival-bar.critical {
+  background: linear-gradient(90deg, #dc2626, #f87171);
+}
+
+/* Food Pickup Toast */
+.food-toast {
+  position: absolute;
+  bottom: 68px;
+  left: 50%;
+  transform: translateX(-50%) translateY(0);
+  padding: 6px 14px;
+  background: rgba(13, 17, 23, 0.88);
+  border: 1px solid rgba(52, 211, 153, 0.5);
+  border-radius: 999px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: #a7f3d0;
+  letter-spacing: 0.6px;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.5);
+  transition: opacity 0.25s ease, transform 0.25s ease;
+}
+
+.food-toast.hidden {
+  opacity: 0;
+  transform: translateX(-50%) translateY(6px);
+  pointer-events: none;
 }
 
 /* Immersive Loading Screen */

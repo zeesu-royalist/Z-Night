@@ -19,6 +19,36 @@
         <span class="game-subtitle">Phase 1 // 3D Survival Foundation</span>
       </div>
 
+      <!-- Survival Food Meter -->
+      <div id="survival-panel" class="survival-panel">
+        <div class="survival-row">
+          <span class="survival-label">FOOD</span>
+          <span class="survival-meta">
+            <span id="rations-badge" class="rations-badge hidden">+0</span>
+            <span id="food-value" class="survival-value">75%</span>
+          </span>
+        </div>
+        <div class="survival-track">
+          <div id="food-bar" class="survival-bar" style="width: 75%"></div>
+        </div>
+      </div>
+
+      <!-- Food Collect Toast -->
+      <div id="food-toast" class="food-toast hidden"></div>
+
+      <!-- World Day-Night Clock Pill -->
+      <div id="time-hud" class="time-hud" data-phase="MORNING">
+        <span id="time-phase-orb" class="time-orb"></span>
+        <span id="day-count-value" class="time-day">DAY 01</span>
+        <span class="time-sep">&bull;</span>
+        <span id="clock-value" class="time-clock">08:00</span>
+        <span id="time-phase-value" class="time-phase">MORNING</span>
+        <span id="night-threat-badge" class="night-threat hidden">NIGHT RISK</span>
+      </div>
+
+      <!-- Automatic Phase Transition Toast (Nightfall / Dawn) -->
+      <div id="phase-banner" class="phase-banner hidden"></div>
+
       <!-- Debug & Stats HUD -->
       <div id="debug-panel" class="debug-panel">
         <div class="debug-header">

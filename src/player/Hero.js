@@ -21,11 +21,11 @@ export class Hero {
     this.group.name = 'HeroRoot';
     this.model = gltf.scene;
 
-    // Movement & physics configuration (scaled proportionally to city model scale)
-    this.targetHeight = 0.82;
-    this.collisionRadius = 0.22;
-    this.runSpeed = 2.7;
-    this.sprintSpeed = 4.1;
+    // Movement & physics configuration (proportionally scaled to city streets & vehicles)
+    this.targetHeight = 0.68;
+    this.collisionRadius = 0.18;
+    this.runSpeed = 2.45;
+    this.sprintSpeed = 3.75;
     this.steerSpeed = 2.65; // Heading turn rate (rad/s) for A/D steering
     this.turnSpeed = 10.0;  // Smooth U-turn alignment rate
 
@@ -87,7 +87,7 @@ export class Hero {
     this.group.add(this.model);
 
     // Subtle grounded contact shadow so boots never appear floating indoors or in shade
-    const contactShadow = createContactShadowMesh(0.46, 0.46, 0.62);
+    const contactShadow = createContactShadowMesh(0.38, 0.38, 0.62);
     this.group.add(contactShadow);
 
     // 3. Position hero at initial world spawn

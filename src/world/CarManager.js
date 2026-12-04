@@ -21,6 +21,7 @@ export class CarManager {
     this.maxAnisotropy = maxAnisotropy;
 
     this.templates = []; // Extracted normalized car prototypes (19 total)
+    this.carScaleFactor = 0.82; // Proportional scale-down to match city streets & 0.68m Hero
     this.cars = [];      // Placed world vehicle instances
     this.carGrid = new Map(); // O(1) spatial hash grid (16m cells) for fast collision & prompt lookup
     this.carCellSize = 16;
@@ -236,7 +237,7 @@ export class CarManager {
 
     if (rawSize.x <= 0 || rawSize.y <= 0 || rawSize.z <= 0) return null;
 
-    const scale = targetWidth / rawSize.x;
+    const scale = (targetWidth * this.carScaleFactor) / rawSize.x;
 
     // Reset rawGroup and shift rotHolder once in scaled root space so center XZ = (0,0) and minY = 0
     rawGroup.position.set(0, 0, 0);
@@ -785,7 +786,7 @@ export class CarManager {
     const cp = car.group.position;
     const cosY = Math.cos(car.yaw);
     const sinY = Math.sin(car.yaw);
-    const sideOffset = car.halfWidth + 0.42;
+    const sideOffset = car.halfWidth + 0.35;
 
     let exitX = cp.x + cosY * sideOffset;
     let exitZ = cp.z - sinY * sideOffset;

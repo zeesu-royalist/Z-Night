@@ -22,21 +22,21 @@ export class Camera {
       480 // Matches 450m atmospheric fog cutoff to frustum-cull distant unseen geometry
     );
 
-    // Spherical follow parameters (proportional to city & hero scale)
+    // Spherical follow parameters (proportional to city & 0.68m hero scale)
     this.yaw = -Math.PI / 2; // Start behind hero looking down main avenue (-X)
     this.pitch = 0.22;       // Over-the-shoulder vertical angle
     this.defaultPitch = 0.22;
-    this.distance = 2.35;
-    this.targetDistance = 2.35;
-    this.minDistance = 1.25;
-    this.maxDistance = 5.0;
+    this.distance = 2.05;
+    this.targetDistance = 2.05;
+    this.minDistance = 1.1;
+    this.maxDistance = 4.4;
 
     // Smooth auto-follow speed when returning behind active entity's back
     this.autoAlignSpeed = 6.0;
     this.inVehicle = false;
 
     // Center focus offset on hero upper torso/shoulders
-    this.targetOffset = new THREE.Vector3(0, 0.68, 0);
+    this.targetOffset = new THREE.Vector3(0, 0.56, 0);
     this.currentPivot = new THREE.Vector3(2.5, 6.86, 3.8);
     this.desiredPivot = new THREE.Vector3();
 
@@ -72,21 +72,21 @@ export class Camera {
    */
   setInteriorMode(isInterior) {
     if (isInterior) {
-      this.minDistance = 0.9;
-      this.maxDistance = 2.7;
-      this.distance = 1.85;
-      this.targetDistance = 1.85;
+      this.minDistance = 0.72;
+      this.maxDistance = 2.1;
+      this.distance = 1.38;
+      this.targetDistance = 1.38;
       this.defaultPitch = 0.20;
       this.pitch = 0.20;
-      this.targetOffset.set(0, 0.62, 0);
+      this.targetOffset.set(0, 0.50, 0);
     } else {
-      this.minDistance = 1.25;
-      this.maxDistance = 5.0;
-      this.distance = 2.35;
-      this.targetDistance = 2.35;
+      this.minDistance = 1.1;
+      this.maxDistance = 4.4;
+      this.distance = 2.05;
+      this.targetDistance = 2.05;
       this.defaultPitch = 0.22;
       this.pitch = 0.22;
-      this.targetOffset.set(0, 0.68, 0);
+      this.targetOffset.set(0, 0.56, 0);
     }
   }
 
@@ -99,18 +99,18 @@ export class Camera {
   setVehicleMode(isVehicle, targetPos, yaw) {
     this.inVehicle = isVehicle;
     if (isVehicle) {
-      this.minDistance = 2.0;
-      this.maxDistance = 7.5;
-      this.targetDistance = 3.6;
+      this.minDistance = 1.75;
+      this.maxDistance = 6.5;
+      this.targetDistance = 3.1;
       this.defaultPitch = 0.24;
-      this.targetOffset.set(0, 0.54, 0);
+      this.targetOffset.set(0, 0.46, 0);
       this.autoAlignSpeed = 5.0;
     } else {
-      this.minDistance = 1.25;
-      this.maxDistance = 5.0;
-      this.targetDistance = 2.35;
+      this.minDistance = 1.1;
+      this.maxDistance = 4.4;
+      this.targetDistance = 2.05;
       this.defaultPitch = 0.22;
-      this.targetOffset.set(0, 0.68, 0);
+      this.targetOffset.set(0, 0.56, 0);
       this.autoAlignSpeed = 6.0;
     }
     if (yaw !== undefined) this.yaw = yaw;
