@@ -251,6 +251,7 @@ export class HelicopterManager {
     this.scene = scene;
     this.city = city;
     this.airport = airport;
+    this.oceanSystem = null;
     this.maxAnisotropy = maxAnisotropy;
 
     this.helicopters = [];
@@ -268,6 +269,14 @@ export class HelicopterManager {
     this._center = new THREE.Vector3();
     this._clearHit = { distance: 0, x: 0, y: 0, z: 0, nx: 0, ny: 1, nz: 0 };
     this._disposables = [];
+  }
+
+  /**
+   * Bind OceanSystem so aircraft descending over open water splash & sink naturally.
+   * @param {import('./OceanSystem.js').OceanSystem|null} oceanSystem
+   */
+  setOceanSystem(oceanSystem) {
+    this.oceanSystem = oceanSystem;
   }
 
   /**
@@ -835,6 +844,8 @@ export class HelicopterManager {
     const sampledGround = this.city?.getGroundHeight(hp.x, hp.z, hp.y + 1.1);
     if (sampledGround !== null) {
       heli.groundY = sampledGround;
+    } else if (this.oceanSystem?.mesh?.visible) {
+      heli.groundY = this.oceanSystem.seaLevel - 1.35;
     }
 
     // 6. Vertical integration + Skid Touchdown Spring Squat

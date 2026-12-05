@@ -6,6 +6,7 @@ import { MobileControls } from './MobileControls.js';
 import { Lighting } from '../world/Lighting.js';
 import { City } from '../world/City.js';
 import { Airport } from '../world/Airport.js';
+import { OceanSystem } from '../world/OceanSystem.js';
 import { SafeHouse } from '../world/SafeHouse.js';
 import { CarManager } from '../world/CarManager.js';
 import { HelicopterManager } from '../world/HelicopterManager.js';
@@ -60,8 +61,10 @@ export class Game {
       healthValue: document.getElementById('health-value'),
       healthBar: document.getElementById('health-bar'),
       medkitsBadge: document.getElementById('medkits-badge'),
+      waterVignette: document.getElementById('water-vignette'),
       damageVignette: document.getElementById('damage-vignette'),
       gameoverOverlay: document.getElementById('gameover-overlay'),
+      gameoverTitle: document.getElementById('gameover-title'),
       gameoverStats: document.getElementById('gameover-stats'),
       respawnBtn: document.getElementById('respawn-btn'),
       crosshair: document.getElementById('crosshair'),
@@ -88,6 +91,7 @@ export class Game {
     // World & Entities
     this.city = null;
     this.airport = null;
+    this.oceanSystem = null;
     this.safeHouse = null;
     this.carManager = null;
     this.helicopterManager = null;
@@ -142,7 +146,8 @@ export class Game {
       crosshairVisible: null,
       crosshairAiming: null,
       crosshairOnTarget: null,
-      weaponHudVisible: null
+      weaponHudVisible: null,
+      waterSubmerged: false
     };
 
     // Bind methods
@@ -414,20 +419,37 @@ export class Game {
     this.weaponSystem = new WeaponSystem(scene, this.camera, this.renderer.maxAnisotropy);
     this.weaponSystem.init(assets.get('m4_rifle'));
 
-    // Pre-compile city, vehicle, helicopter, airplanes, food, corpse, zombie, medicine & active weapon shaders once during load
+    // 3f. Build flush coastal beaches, corner mountains & Ocean AFTER scatter (zero 2nd BVH rebuild)
+    this.oceanSystem = new OceanSystem(scene, this.city);
+    if (this.oceanSystem.coastalSkirt?.geometry?.boundingBox) {
+      this.city.boundingBox.union(this.oceanSystem.coastalSkirt.geometry.boundingBox);
+    }
+    this.city.setCoastalHeightSampler((x, z) => (
+      this.oceanSystem?.mesh?.visible ? this.oceanSystem.getCoastalGroundY(x, z) : null
+    ));
+    this.city.setExteriorSeaTester((x, z) => (
+      this.oceanSystem?.mesh?.visible ? this.oceanSystem.isExteriorSeaPoint(x, z) : false
+    ));
+    this.carManager.setOceanSystem(this.oceanSystem);
+    this.helicopterManager?.setOceanSystem(this.oceanSystem);
+    this.planeManager?.setOceanSystem(this.oceanSystem);
+
+    // Pre-compile city, vehicle, helicopter, airplanes, ocean, food, corpse, zombie, medicine & active weapon shaders once during load
     this.weaponSystem.setShaderWarmup(true);
     this.medicineManager.setShaderWarmup(true);
     if (this.helicopterManager) this.helicopterManager.setShaderWarmup(true);
     if (this.planeManager) this.planeManager.setShaderWarmup(true);
+    if (this.oceanSystem) this.oceanSystem.setActive(true);
     this.renderer.instance.compile(scene, this.camera.instance);
     this.weaponSystem.setShaderWarmup(false);
     this.medicineManager.setShaderWarmup(false);
     if (this.helicopterManager) this.helicopterManager.setShaderWarmup(false);
     if (this.planeManager) this.planeManager.setShaderWarmup(false);
 
-    // 4. Start inside Safe House first (suspend city, airport, cars, aircraft, foods, medicines, corpses & zombies)
+    // 4. Start inside Safe House first (suspend city, airport, ocean, cars, aircraft, foods, medicines, corpses & zombies)
     this.city.setActive(false);
     this.airport.setActive(false);
+    if (this.oceanSystem) this.oceanSystem.setActive(false);
     this.carManager.setSuspended(true);
     if (this.helicopterManager) this.helicopterManager.setSuspended(true);
     if (this.planeManager) this.planeManager.setSuspended(true);
@@ -450,6 +472,7 @@ export class Game {
     // 5. Initialize SWAT Hero inside Safe House
     const heroGLTF = assets.get('hero');
     this.hero = new Hero(scene, heroGLTF, this.safeHouse);
+    this.hero.setOceanSystem(this.oceanSystem);
 
     // Release loader cache wrapper once entities are mounted
     this.assetLoader.dispose();
@@ -480,6 +503,7 @@ export class Game {
         this.safeHouse.setActive(false);
         this.city.setActive(true);
         if (this.airport) this.airport.setActive(true);
+        if (this.oceanSystem) this.oceanSystem.setActive(true);
         this._hudCache.subZone = '';
         this.carManager.setSuspended(false);
         if (this.helicopterManager) this.helicopterManager.setSuspended(false);
@@ -512,6 +536,7 @@ export class Game {
       } else {
         this.city.setActive(false);
         if (this.airport) this.airport.setActive(false);
+        if (this.oceanSystem) this.oceanSystem.setActive(false);
         this._hudCache.subZone = '';
         this.carManager.setSuspended(true);
         if (this.helicopterManager) this.helicopterManager.setSuspended(true);
@@ -737,7 +762,10 @@ export class Game {
             foodPrompt = `<kbd>E</kbd> Collect ${nearFood.label} (+${nearFood.nutrition}% Food)`;
           }
         }
-        this._updatePromptHUD(vehicleState, doorPrompt, medPrompt || foodPrompt);
+        const swimPrompt = (!hasHigherPriorityPrompt && !medPrompt && !foodPrompt && this.hero.isSwimming)
+          ? 'Swimming &bull; Head Toward Shore to Climb Out'
+          : '';
+        this._updatePromptHUD(vehicleState, doorPrompt, medPrompt || foodPrompt || swimPrompt);
       }
     }
 
@@ -855,6 +883,23 @@ export class Game {
     }
 
     if (focusPos) this.lighting.update(focusPos);
+    if (this.activeZone === 'city' && this.oceanSystem) {
+      this.oceanSystem.update(dt, this.camera.instance.position, atmo);
+    }
+
+    // Subtle water-splash vignette only if camera eye dips beneath waves (Hero swims safely, never drowns)
+    if (!this.isDead && this.activeZone === 'city' && this.oceanSystem?.mesh?.visible && this.camera) {
+      const camPos = this.camera.instance.position;
+      const camSubmerged = this.oceanSystem.getSubmersionDepth(camPos.x, camPos.y, camPos.z) > 0.04;
+      if (this._hudCache.waterSubmerged !== camSubmerged) {
+        this._hudCache.waterSubmerged = camSubmerged;
+        this.ui.waterVignette?.classList.toggle('active', camSubmerged);
+      }
+    } else if (this._hudCache.waterSubmerged) {
+      this._hudCache.waterSubmerged = false;
+      this.ui.waterVignette?.classList.remove('active');
+    }
+
     this.sceneManager.updateSkyPosition(this.camera.instance.position);
 
     // 5. Render 3D Scene
@@ -988,12 +1033,13 @@ export class Game {
     }, 2200);
   }
 
-  _damageHero(amount) {
+  _damageHero(amount, allowInVehicle = false, deathTitle = 'YOU WERE OVERRUN') {
     if (this.isDead || this.activeZone === 'home') return;
     if (
-      (this.carManager && this.carManager.activeCar) ||
-      (this.helicopterManager && this.helicopterManager.activeHeli) ||
-      (this.planeManager && this.planeManager.activePlane)
+      !allowInVehicle &&
+      ((this.carManager && this.carManager.activeCar) ||
+        (this.helicopterManager && this.helicopterManager.activeHeli) ||
+        (this.planeManager && this.planeManager.activePlane))
     ) {
       return;
     }
@@ -1003,7 +1049,7 @@ export class Game {
     }
     this._updateHealthHUD();
 
-    if (this.ui.damageVignette) {
+    if (this.ui.damageVignette && !allowInVehicle) {
       this.ui.damageVignette.classList.add('active');
       clearTimeout(this._damageFlashTimer);
       this._damageFlashTimer = setTimeout(() => {
@@ -1013,7 +1059,12 @@ export class Game {
 
     if (this.health <= 0) {
       this.isDead = true;
+      this._hudCache.waterSubmerged = false;
+      this.ui.waterVignette?.classList.remove('active');
       if (this.zombieManager) this.zombieManager.deactivateAll();
+      if (this.ui.gameoverTitle) {
+        this.ui.gameoverTitle.textContent = deathTitle;
+      }
       if (this.ui.gameoverStats && this.dayNight) {
         const d = this.dayNight.state.dayCount;
         this.ui.gameoverStats.textContent = `Survived ${d} ${d === 1 ? 'Day' : 'Days'} in Z-Night`;
@@ -1310,7 +1361,7 @@ export class Game {
     }
     if (!this._triedOrientationLock && MobileControls.isMobileScreen()) {
       this._triedOrientationLock = true;
-      window.screen?.orientation?.lock?.('landscape')?.catch?.(() => {});
+      window.screen?.orientation?.lock?.('landscape')?.catch?.(() => { });
     }
   }
 
@@ -1368,6 +1419,7 @@ export class Game {
     if (this.planeManager) this.planeManager.dispose();
     if (this.safeHouse) this.safeHouse.dispose();
     if (this.airport) this.airport.dispose();
+    if (this.oceanSystem) this.oceanSystem.dispose();
     if (this.city) this.city.dispose();
     if (this.lighting) this.lighting.dispose();
     if (this.input) this.input.dispose();

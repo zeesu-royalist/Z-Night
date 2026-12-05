@@ -35,6 +35,7 @@ export class Camera {
     this.autoAlignSpeed = 6.0;
     this.inVehicle = false;
     this.fpsMode = false;
+    this._isInterior = false;
     this.fpsPitch = 0;
     this._bobPhase = 0;
     this._fpsEuler = new THREE.Euler(0, 0, 0, 'YXZ');
@@ -82,6 +83,7 @@ export class Camera {
    * @param {boolean} isInterior
    */
   setInteriorMode(isInterior) {
+    this._isInterior = Boolean(isInterior);
     if (isInterior) {
       this.minDistance = 0.72;
       this.maxDistance = 2.1;
@@ -293,9 +295,13 @@ export class Camera {
         const camX = this.currentPivot.x - Math.sin(this.yaw) * cosP * probeDist;
         const camZ = this.currentPivot.z - Math.cos(this.yaw) * cosP * probeDist;
         const gy = city.getGroundHeight(camX, camZ, this.currentPivot.y + 1.3);
-        this._cachedCamGroundY = (gy !== null && Number.isFinite(gy) && gy <= this.currentPivot.y + 1.2)
-          ? gy
-          : null;
+        const validGround = gy !== null && Number.isFinite(gy) && gy <= this.currentPivot.y + 1.2;
+        const oceanCamFloor = this.currentPivot.y < 0.05 ? 0.56 : 0.62;
+        if (validGround) {
+          this._cachedCamGroundY = this._isInterior ? gy : Math.max(gy, oceanCamFloor);
+        } else {
+          this._cachedCamGroundY = this._isInterior ? null : oceanCamFloor;
+        }
       }
       safeDistance = Math.min(this.distance, this._cachedSafeDist);
     } else {

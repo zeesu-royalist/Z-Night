@@ -1,0 +1,1090 @@
+import * as THREE from 'three';
+
+const SEA_LEVEL = 0.50;
+const SEA_FLOOR_Y = SEA_LEVEL - 2.3;
+const OCEAN_SIZE = 1520;
+const OCEAN_SEGMENTS = 48;
+const SNAP_STEP = OCEAN_SIZE / OCEAN_SEGMENTS;
+const COAST_STEP = 2; // Ultra-fine 2m coastline eliminates 2m road cracks & hugs every road curb flush
+
+/**
+ * Computes analytical multi-directional ocean wave height offset at world XZ and time t.
+ * Kept shared between JS physics queries and GLSL vertex displacement.
+ * @param {number} x
+ * @param {number} z
+ * @param {number} t
+ * @returns {number}
+ */
+function sampleWaveOffset(x, z, t) {
+  return (
+    Math.sin(x * 0.24 + z * 0.16 + t * 1.25) * 0.040 +
+    Math.cos(z * 0.34 - x * 0.21 + t * 1.55) * 0.028 +
+    Math.sin((x - z) * 0.46 + t * 1.95) * 0.014
+  );
+}
+
+/**
+ * Generates an isotropic tileable 256x256 RGB tangent-space wave normal map (zero directional striping).
+ * @returns {THREE.CanvasTexture}
+ */
+function createWaterNormalTexture() {
+  const size = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  const img = ctx.createImageData(size, size);
+  const d = img.data;
+  const tau = Math.PI * 2;
+
+  const waves = [
+    { fx: 1, fz: 2, amp: 0.45 },
+    { fx: -2, fz: 1, amp: 0.42 },
+    { fx: 3, fz: -2, amp: 0.32 },
+    { fx: -2, fz: -3, amp: 0.30 },
+    { fx: 4, fz: 3, amp: 0.22 },
+    { fx: -4, fz: 3, amp: 0.20 },
+    { fx: 5, fz: -4, amp: 0.14 },
+    { fx: -3, fz: -5, amp: 0.14 }
+  ];
+
+  for (let y = 0; y < size; y++) {
+    const v = (y / size) * tau;
+    for (let x = 0; x < size; x++) {
+      const u = (x / size) * tau;
+      let dhdu = 0;
+      let dhdv = 0;
+      for (let k = 0; k < waves.length; k++) {
+        const w = waves[k];
+        const phase = u * w.fx + v * w.fz;
+        const c = Math.cos(phase) * w.amp;
+        dhdu += c * w.fx * 0.042;
+        dhdv += c * w.fz * 0.042;
+      }
+      const len = Math.hypot(-dhdu, -dhdv, 1.0);
+      const nx = (-dhdu / len) * 0.5 + 0.5;
+      const ny = (-dhdv / len) * 0.5 + 0.5;
+      const nz = (1.0 / len) * 0.5 + 0.5;
+      const idx = (y * size + x) * 4;
+      d[idx] = Math.round(nx * 255);
+      d[idx + 1] = Math.round(ny * 255);
+      d[idx + 2] = Math.round(nz * 255);
+      d[idx + 3] = 255;
+    }
+  }
+
+  ctx.putImageData(img, 0, 0);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.anisotropy = 4;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+/**
+ * Generates a tileable 256x256 organic sand, coastal rock strata & moss grain texture.
+ * @returns {THREE.CanvasTexture}
+ */
+function createCliffDetailTexture() {
+  const size = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  const img = ctx.createImageData(size, size);
+  const d = img.data;
+  const tau = Math.PI * 2;
+
+  for (let y = 0; y < size; y++) {
+    const v = (y / size) * tau;
+    for (let x = 0; x < size; x++) {
+      const u = (x / size) * tau;
+      const strata = Math.sin(v * 5 + Math.sin(u * 2) * 1.4) * 0.28;
+      const cracks = Math.cos(u * 7 - Math.sin(v * 4) * 1.5) * 0.22;
+      const speckle = Math.sin(u * 17 + v * 13) * 0.16 + Math.cos(u * 23 - v * 19) * 0.12;
+      const shade = Math.max(145, Math.min(255, Math.round(216 + (strata + cracks + speckle) * 48)));
+      const idx = (y * size + x) * 4;
+      d[idx] = shade;
+      d[idx + 1] = shade;
+      d[idx + 2] = shade;
+      d[idx + 3] = 255;
+    }
+  }
+
+  ctx.putImageData(img, 0, 0);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(36, 36);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+/**
+ * Builds high-precision (3m) flush coastal beaches around every low road curb + Airport,
+ * AND dramatic multi-tiered rocky mountain cliffs at upper city edges & protruding corners.
+ * Never touches SpatialBVH -> zero startup hang, O(1) runtime terrain queries.
+ * @param {import('./City.js').City} city
+ * @param {number} seaLevel
+ */
+function buildCoastalEnvironment(city, seaLevel) {
+  if (!city?.boundingBox) return null;
+
+  const step = COAST_STEP;
+  const pad = step * 24; // 48m perimeter band covers wide beaches + corner mountain ridges
+  const minX = Math.floor(city.boundingBox.min.x / step) * step - pad;
+  const maxX = Math.ceil(city.boundingBox.max.x / step) * step + pad;
+  const minZ = Math.floor(city.boundingBox.min.z / step) * step - pad;
+  const maxZ = Math.ceil(city.boundingBox.max.z / step) * step + pad;
+
+  const nx = Math.round((maxX - minX) / step) + 1;
+  const nz = Math.round((maxZ - minZ) / step) + 1;
+  const total = nx * nz;
+
+  const groundY = new Float32Array(total);
+  const hasGround = new Uint8Array(total);
+  const hasObstacle = new Uint8Array(total);
+
+  for (let iz = 0; iz < nz; iz++) {
+    const z = minZ + iz * step;
+    for (let ix = 0; ix < nx; ix++) {
+      const x = minX + ix * step;
+      const idx = iz * nx + ix;
+      const gy = city.getGroundHeight(x, z, 75);
+      if (gy !== null) {
+        hasGround[idx] = 1;
+        groundY[idx] = gy;
+      } else if (city.obstacleBVH && city.obstacleBVH.raycast(x, 75, z, 0, -1, 0, 0, 80, city._hit)) {
+        hasObstacle[idx] = 1;
+        groundY[idx] = city._hit.y;
+      }
+    }
+  }
+
+  // BFS flood-fill from outer frame isolates open sea vs enclosed inner city yards
+  const isSea = new Uint8Array(total);
+  const bfsQueue = new Int32Array(total);
+  let head = 0;
+  let tail = 0;
+  const pushSea = (idx) => {
+    if (!hasGround[idx] && !hasObstacle[idx] && !isSea[idx]) {
+      isSea[idx] = 1;
+      bfsQueue[tail++] = idx;
+    }
+  };
+  for (let ix = 0; ix < nx; ix++) {
+    pushSea(ix);
+    pushSea((nz - 1) * nx + ix);
+  }
+  for (let iz = 0; iz < nz; iz++) {
+    pushSea(iz * nx);
+    pushSea(iz * nx + (nx - 1));
+  }
+  while (head < tail) {
+    const cur = bfsQueue[head++];
+    const cx = cur % nx;
+    const cz = (cur - cx) / nx;
+    if (cx > 0) pushSea(cur - 1);
+    if (cx + 1 < nx) pushSea(cur + 1);
+    if (cz > 0) pushSea(cur - nx);
+    if (cz + 1 < nz) pushSea(cur + nx);
+  }
+
+  // Identify ALL enclosed interior missing-ground city cells (!isSea && !hasGround)
+  // including gaps under trees/awnings/curbs, and diffuse their floor elevations smoothly
+  const isHole = new Uint8Array(total);
+  const holeY = new Float32Array(total);
+  const holeHasY = new Uint8Array(total);
+  for (let i = 0; i < total; i++) {
+    if (hasGround[i]) {
+      holeY[i] = groundY[i];
+      holeHasY[i] = 1;
+    } else if (!isSea[i]) {
+      isHole[i] = 1;
+    }
+  }
+  for (let pass = 0; pass < 24; pass++) {
+    for (let iz = 1; iz < nz - 1; iz++) {
+      for (let ix = 1; ix < nx - 1; ix++) {
+        const i = iz * nx + ix;
+        if (!isHole[i]) continue;
+        let sum = 0;
+        let count = 0;
+        if (holeHasY[i - 1]) { sum += holeY[i - 1]; count++; }
+        if (holeHasY[i + 1]) { sum += holeY[i + 1]; count++; }
+        if (holeHasY[i - nx]) { sum += holeY[i - nx]; count++; }
+        if (holeHasY[i + nx]) { sum += holeY[i + nx]; count++; }
+        if (count > 0) {
+          holeY[i] = sum / count;
+          holeHasY[i] = 1;
+        }
+      }
+    }
+  }
+
+  // Compute true curb-top anchor elevation on land boundary (takes local 3x3 max on road/sidewalk
+  // so beach ALWAYS meets the TOP of any sidewalk/retaining curb with zero exposed gap below road!)
+  const rimAnchorY = new Float32Array(total);
+  const cornerScore = new Float32Array(total); // Higher = protruding outer city corner angle
+  for (let iz = 1; iz < nz - 1; iz++) {
+    for (let ix = 1; ix < nx - 1; ix++) {
+      const i = iz * nx + ix;
+      if (isSea[i]) continue;
+      let maxY = groundY[i];
+      let seaCount = 0;
+      for (let oz = -1; oz <= 1; oz++) {
+        for (let ox = -1; ox <= 1; ox++) {
+          const nb = (iz + oz) * nx + (ix + ox);
+          if (!isSea[nb]) {
+            if (groundY[nb] > maxY && groundY[nb] - groundY[i] < 1.2) {
+              maxY = groundY[nb];
+            }
+          } else {
+            seaCount++;
+          }
+        }
+      }
+      rimAnchorY[i] = maxY;
+      // Measure broader corner convexity (3-cell radius = 9m) when touching sea
+      if (seaCount > 0) {
+        let wideSea = 0;
+        let wideTotal = 0;
+        for (let oz = -3; oz <= 3; oz++) {
+          const nzIdx = iz + oz;
+          if (nzIdx < 0 || nzIdx >= nz) continue;
+          for (let ox = -3; ox <= 3; ox++) {
+            const nxIdx = ix + ox;
+            if (nxIdx < 0 || nxIdx >= nx) continue;
+            wideTotal++;
+            if (isSea[nzIdx * nx + nxIdx]) wideSea++;
+          }
+        }
+        // Convex corner angles have >58% sea neighborhood
+        cornerScore[i] = wideTotal > 0 ? wideSea / wideTotal : 0.5;
+      }
+    }
+  }
+
+  // 2-pass Chamfer Euclidean distance transform propagating exact curb-top anchorY & cornerScore
+  const distToLand = new Float32Array(total).fill(1e6);
+  const anchorY = new Float32Array(total);
+  const anchorCorner = new Float32Array(total);
+  for (let i = 0; i < total; i++) {
+    if (!isSea[i]) {
+      distToLand[i] = 0;
+      anchorY[i] = rimAnchorY[i];
+      anchorCorner[i] = cornerScore[i];
+    }
+  }
+
+  const dDiag = step * Math.SQRT2;
+  for (let iz = 1; iz < nz - 1; iz++) {
+    for (let ix = 1; ix < nx - 1; ix++) {
+      const i = iz * nx + ix;
+      if (!isSea[i]) continue;
+      let bestD = distToLand[i];
+      let bestY = anchorY[i];
+      let bestC = anchorCorner[i];
+      let nd = distToLand[i - 1] + step;
+      if (nd < bestD) { bestD = nd; bestY = anchorY[i - 1]; bestC = anchorCorner[i - 1]; }
+      nd = distToLand[i - nx] + step;
+      if (nd < bestD) { bestD = nd; bestY = anchorY[i - nx]; bestC = anchorCorner[i - nx]; }
+      nd = distToLand[i - nx - 1] + dDiag;
+      if (nd < bestD) { bestD = nd; bestY = anchorY[i - nx - 1]; bestC = anchorCorner[i - nx - 1]; }
+      nd = distToLand[i - nx + 1] + dDiag;
+      if (nd < bestD) { bestD = nd; bestY = anchorY[i - nx + 1]; bestC = anchorCorner[i - nx + 1]; }
+      distToLand[i] = bestD;
+      anchorY[i] = bestY;
+      anchorCorner[i] = bestC;
+    }
+  }
+  for (let iz = nz - 2; iz >= 1; iz--) {
+    for (let ix = nx - 2; ix >= 1; ix--) {
+      const i = iz * nx + ix;
+      if (!isSea[i]) continue;
+      let bestD = distToLand[i];
+      let bestY = anchorY[i];
+      let bestC = anchorCorner[i];
+      let nd = distToLand[i + 1] + step;
+      if (nd < bestD) { bestD = nd; bestY = anchorY[i + 1]; bestC = anchorCorner[i + 1]; }
+      nd = distToLand[i + nx] + step;
+      if (nd < bestD) { bestD = nd; bestY = anchorY[i + nx]; bestC = anchorCorner[i + nx]; }
+      nd = distToLand[i + nx + 1] + dDiag;
+      if (nd < bestD) { bestD = nd; bestY = anchorY[i + nx + 1]; bestC = anchorCorner[i + nx + 1]; }
+      nd = distToLand[i + nx - 1] + dDiag;
+      if (nd < bestD) { bestD = nd; bestY = anchorY[i + nx - 1]; bestC = anchorCorner[i + nx - 1]; }
+      distToLand[i] = bestD;
+      anchorY[i] = bestY;
+      anchorCorner[i] = bestC;
+    }
+  }
+
+  // Smooth anchorY strictly over offshore cells (keeps exact road-edge heights locked flush!)
+  const smoothAnchorY = Float32Array.from(anchorY);
+  for (let iz = 1; iz < nz - 1; iz++) {
+    for (let ix = 1; ix < nx - 1; ix++) {
+      const i = iz * nx + ix;
+      if (!isSea[i] || distToLand[i] > 48) continue;
+      let sum = anchorY[i] * 2;
+      let wSum = 2;
+      if (!isSea[i - 1] || distToLand[i - 1] < 48) { sum += anchorY[i - 1]; wSum += 1; }
+      if (!isSea[i + 1] || distToLand[i + 1] < 48) { sum += anchorY[i + 1]; wSum += 1; }
+      if (!isSea[i - nx] || distToLand[i - nx] < 48) { sum += anchorY[i - nx]; wSum += 1; }
+      if (!isSea[i + nx] || distToLand[i + nx] < 48) { sum += anchorY[i + nx]; wSum += 1; }
+      smoothAnchorY[i] = sum / wSum;
+    }
+  }
+
+  const rawY = new Float32Array(total).fill(SEA_FLOOR_Y);
+  const vertActive = new Uint8Array(total);
+  const holeVert = new Uint8Array(total);
+  const isAirportEdge = new Uint8Array(total);
+  const isCornerMountain = new Uint8Array(total);
+
+  for (let i = 0; i < total; i++) {
+    if (!isSea[i] && holeHasY[i]) {
+      rawY[i] = holeY[i];
+    }
+  }
+
+  // Compute 3-ring watertight apron around every interior city hole (`isHole`)
+  // so narrow (<2m) pointed triangular median wedges NEVER show empty skybox below,
+  // while keeping triangle count light (~65k tris total across coastline + patches).
+  const holeDist = new Uint8Array(total).fill(255);
+  for (let i = 0; i < total; i++) {
+    if (isHole[i] && holeHasY[i]) holeDist[i] = 0;
+  }
+  for (let ring = 1; ring <= 3; ring++) {
+    for (let iz = 1; iz < nz - 1; iz++) {
+      for (let ix = 1; ix < nx - 1; ix++) {
+        const i = iz * nx + ix;
+        if (isSea[i] || holeDist[i] <= ring) continue;
+        const minNb = Math.min(
+          holeDist[i - 1],
+          holeDist[i + 1],
+          holeDist[i - nx],
+          holeDist[i + nx],
+          holeDist[i - nx - 1],
+          holeDist[i - nx + 1],
+          holeDist[i + nx - 1],
+          holeDist[i + nx + 1]
+        );
+        if (minNb === ring - 1) holeDist[i] = ring;
+      }
+    }
+  }
+
+  for (let iz = 1; iz < nz - 1; iz++) {
+    for (let ix = 1; ix < nx - 1; ix++) {
+      const i = iz * nx + ix;
+      if (!isSea[i] && holeDist[i] <= 3 && holeHasY[i]) {
+        vertActive[i] = 1;
+        holeVert[i] = 1;
+        if (holeDist[i] === 0) {
+          rawY[i] = holeY[i] - 0.015;
+        } else if (holeDist[i] === 1) {
+          rawY[i] = groundY[i] - 0.04;
+        } else {
+          rawY[i] = groundY[i] - 0.24;
+        }
+      }
+      if (distToLand[i] > 46) continue;
+
+      let touchesSea = isSea[i] === 1;
+      if (!touchesSea) {
+        for (let oz = -1; oz <= 1 && !touchesSea; oz++) {
+          for (let ox = -1; ox <= 1; ox++) {
+            if (isSea[(iz + oz) * nx + (ix + ox)]) touchesSea = true;
+          }
+        }
+      }
+      if (!touchesSea) continue;
+
+      const x = minX + ix * step;
+      const z = minZ + iz * step;
+      const nearAirport = anchorY[i] <= 1.25 && x < -252 && z > -48 && z < 185;
+      if (nearAirport) isAirportEdge[i] = 1;
+
+      vertActive[i] = 1;
+      if (!isSea[i]) {
+        // Sit FLUSH with curb/sidewalk top (only -0.015m tuck prevents Z-fighting while hiding curb drop!)
+        rawY[i] = rimAnchorY[i] - 0.015;
+      } else {
+        const d = distToLand[i];
+        const baseY = d <= step * 1.5 ? anchorY[i] : smoothAnchorY[i];
+        const isHighCoast = baseY > 5.2 && !nearAirport;
+        const cornerWeight = Math.max(0, Math.min(1, (anchorCorner[i] - 0.56) * 4.5));
+        if (isHighCoast && (cornerWeight > 0.2 || baseY > 14.0)) {
+          isCornerMountain[i] = 1;
+        }
+
+        // Flat sandy shoulder right outside road (0..4.5m) -> guarantees beach hugs road seamlessly!
+        const shoulderWidth = nearAirport ? 2.5 : (isHighCoast ? 3.5 : 5.2);
+        if (d <= shoulderWidth) {
+          const shT = d / shoulderWidth;
+          // At upper city mountain corners, subtly lift craggy mountain rock shoulder slightly above cliff rim
+          const mtnLift = isHighCoast
+            ? cornerWeight * Math.sin(shT * Math.PI * 0.5) * (0.45 + Math.max(0, Math.sin(x * 0.09) * Math.cos(z * 0.09)) * 2.1)
+            : 0;
+          rawY[i] = baseY - 0.015 - shT * 0.04 + mtnLift;
+        } else {
+          const dSlope = d - shoulderWidth;
+          const reach = nearAirport
+            ? 14.0
+            : (isHighCoast
+              ? Math.min(40.0, 20.0 + baseY * 0.55 + cornerWeight * 8.0)
+              : 24.0);
+          const t = Math.min(1, dSlope / reach);
+          const ease = t * t * (3 - 2 * t);
+
+          // Rugged pahad / mountain ridges at upper city corners, soft sandy ripples at beaches
+          let relief = 0;
+          if (nearAirport) {
+            relief = Math.sin(x * 0.25 + z * 0.22) * 0.08 * Math.sin(t * Math.PI);
+          } else if (isHighCoast) {
+            const ridgeA = Math.abs(Math.sin(x * 0.075 + z * 0.055));
+            const ridgeB = Math.cos(z * 0.11 - x * 0.085) * 0.5 + 0.5;
+            const peakAmp = 1.4 + cornerWeight * 3.2 + Math.min(2.2, baseY * 0.06);
+            // Mountain spurs bulge outward near t=0.25..0.6 before cascading into the bay
+            relief = (ridgeA * 0.65 + ridgeB * 0.35) * peakAmp * Math.sin(Math.pow(t, 0.72) * Math.PI);
+          } else {
+            // Soft wide sandy beach berm before dipping beneath surf
+            const beachCrown = Math.sin(t * Math.PI) * 0.22;
+            const sandDune = Math.sin(x * 0.12 + z * 0.10) * 0.08 * Math.sin(t * Math.PI);
+            relief = beachCrown + sandDune;
+          }
+
+          rawY[i] = THREE.MathUtils.lerp(baseY - 0.055, SEA_FLOOR_Y, ease) + relief;
+        }
+      }
+    }
+  }
+
+  // Smooth ONLY vertices beyond the 4.5m road-hug shoulder so road-edge contact never sags!
+  let bufA = Float32Array.from(rawY);
+  let bufB = Float32Array.from(rawY);
+  for (let pass = 0; pass < 2; pass++) {
+    for (let iz = 1; iz < nz - 1; iz++) {
+      for (let ix = 1; ix < nx - 1; ix++) {
+        const i = iz * nx + ix;
+        if (!vertActive[i] || !isSea[i] || distToLand[i] <= 4.5) continue;
+        let sum = bufA[i] * 2.4;
+        let wSum = 2.4;
+        if (vertActive[i - 1]) { sum += bufA[i - 1]; wSum += 1; }
+        if (vertActive[i + 1]) { sum += bufA[i + 1]; wSum += 1; }
+        if (vertActive[i - nx]) { sum += bufA[i - nx]; wSum += 1; }
+        if (vertActive[i + nx]) { sum += bufA[i + nx]; wSum += 1; }
+        bufB[i] = sum / wSum;
+      }
+    }
+    const tmp = bufA;
+    bufA = bufB;
+    bufB = tmp;
+  }
+  const finalY = bufA;
+
+  const vertIndex = new Int32Array(total).fill(-1);
+  const vertGridIdx = [];
+  const positions = [];
+  const uvs = [];
+
+  const getOrCreateVert = (idx) => {
+    if (vertIndex[idx] !== -1) return vertIndex[idx];
+    const ix = idx % nx;
+    const iz = (idx - ix) / nx;
+    const x = minX + ix * step;
+    const z = minZ + iz * step;
+    const y = finalY[idx];
+
+    const vIdx = positions.length / 3;
+    vertIndex[idx] = vIdx;
+    vertGridIdx.push(idx);
+    positions.push(x, y, z);
+    uvs.push(x * 0.095, z * 0.095);
+    return vIdx;
+  };
+
+  const indices = [];
+  for (let iz = 0; iz < nz - 1; iz++) {
+    for (let ix = 0; ix < nx - 1; ix++) {
+      const a = iz * nx + ix;
+      const b = a + 1;
+      const c = a + nx;
+      const d = c + 1;
+      if (!vertActive[a] || !vertActive[b] || !vertActive[c] || !vertActive[d]) continue;
+      const hasSeaQuad = isSea[a] || isSea[b] || isSea[c] || isSea[d];
+      const hasHoleQuad = holeVert[a] && holeVert[b] && holeVert[c] && holeVert[d] &&
+        (holeDist[a] <= 2 || holeDist[b] <= 2 || holeDist[c] <= 2 || holeDist[d] <= 2);
+      if (!hasSeaQuad && !hasHoleQuad) continue;
+
+      const ia = getOrCreateVert(a);
+      const ib = getOrCreateVert(b);
+      const ic = getOrCreateVert(c);
+      const id = getOrCreateVert(d);
+      indices.push(ia, ic, ib, ib, ic, id);
+    }
+  }
+
+  let mesh = null;
+  let detailTex = null;
+
+  if (indices.length > 0) {
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+    geo.setIndex(indices);
+    geo.computeVertexNormals();
+
+    const normAttr = geo.attributes.normal;
+    const vCount = vertGridIdx.length;
+    const colors = new Float32Array(vCount * 3);
+
+    const grassCol = new THREE.Color(0x4b623b);
+    const alpineMossCol = new THREE.Color(0x636943);
+    const cliffRockCol = new THREE.Color(0x6e6456);
+    const darkGraniteCol = new THREE.Color(0x48423b);
+    const riprapCol = new THREE.Color(0x6c7075);
+    const drySandCol = new THREE.Color(0xc2ad84); // Warm natural golden beach sand right beside road
+    const wetSandCol = new THREE.Color(0x74654d);
+    const seabedCol = new THREE.Color(0x23444b);
+    const patchSlateCol = new THREE.Color(0x464b4c);
+    const patchTurfCol = new THREE.Color(0x475240);
+    const rockTint = new THREE.Color();
+    const tmpCol = new THREE.Color();
+
+    for (let v = 0; v < vCount; v++) {
+      const gIdx = vertGridIdx[v];
+      const x = positions[v * 3];
+      const y = positions[v * 3 + 1];
+      const z = positions[v * 3 + 2];
+      const ny = normAttr.getY(v);
+      const slope = 1.0 - Math.max(0, ny);
+      const patchNoise = Math.sin(x * 0.13 + z * 0.10) * 0.35 + Math.cos(z * 0.17 - x * 0.12) * 0.35 + 0.5;
+      const strataNoise = Math.sin(y * 2.1 + x * 0.08) * 0.5 + 0.5;
+      const baseH = anchorY[gIdx];
+
+      if (holeVert[gIdx] && !isSea[gIdx]) {
+        // Muted asphalt-slate along narrow road medians & seams, blending to hill turf higher up
+        const turfBlend = Math.min(1, Math.max(0, (y - 6.0) * 0.06 + (holeDist[gIdx] === 0 ? 0.35 : 0.0)));
+        tmpCol.copy(patchSlateCol).lerp(patchTurfCol, turfBlend);
+      } else if (isAirportEdge[gIdx]) {
+        if (y > seaLevel + 0.22) {
+          tmpCol.copy(riprapCol).lerp(drySandCol, Math.min(0.65, distToLand[gIdx] * 0.08));
+        } else if (y > seaLevel - 0.35) {
+          tmpCol.copy(wetSandCol).lerp(riprapCol, 0.25);
+        } else {
+          tmpCol.copy(wetSandCol).lerp(seabedCol, Math.min(1, (seaLevel - 0.35 - y) / 1.5));
+        }
+      } else if (baseH <= 5.2) {
+        // Low coastal perimeter roads -> seamless warm golden sandy Beach promenade down to wet surf!
+        if (y > seaLevel + 0.35) {
+          const sunMix = Math.max(0, Math.min(1, (patchNoise - 0.2) * 0.5));
+          tmpCol.copy(drySandCol).lerp(wetSandCol, sunMix * 0.18);
+        } else if (y > seaLevel - 0.38) {
+          const wetMix = 1.0 - Math.min(1, (y - (seaLevel - 0.38)) / 0.73);
+          tmpCol.copy(drySandCol).lerp(wetSandCol, wetMix);
+        } else {
+          const deepMix = Math.min(1, (seaLevel - 0.38 - y) / 1.6);
+          tmpCol.copy(wetSandCol).lerp(seabedCol, deepMix);
+        }
+      } else {
+        // Elevated city ridges & upper corner angles -> coastal mountain (pahad) rock strata + grassy ledges + cove sand!
+        if (y > seaLevel + 2.1) {
+          const rockMix = Math.min(
+            1,
+            Math.max(0, (slope - 0.022) * 8.5 + (isCornerMountain[gIdx] ? 0.28 : 0) + (patchNoise - 0.5) * 0.65)
+          );
+          tmpCol.copy(grassCol).lerp(alpineMossCol, Math.max(0, Math.min(1, patchNoise * 0.55)));
+          rockTint.copy(cliffRockCol).lerp(darkGraniteCol, strataNoise * 0.6);
+          tmpCol.lerp(rockTint, rockMix);
+        } else if (y > seaLevel + 0.35) {
+          const sandMix = 1.0 - Math.min(1, (y - (seaLevel + 0.35)) / 1.75);
+          tmpCol.copy(cliffRockCol).lerp(drySandCol, sandMix);
+        } else if (y > seaLevel - 0.38) {
+          const wetMix = 1.0 - Math.min(1, (y - (seaLevel - 0.38)) / 0.73);
+          tmpCol.copy(drySandCol).lerp(wetSandCol, wetMix);
+        } else {
+          const deepMix = Math.min(1, (seaLevel - 0.38 - y) / 1.6);
+          tmpCol.copy(wetSandCol).lerp(seabedCol, deepMix);
+        }
+      }
+
+      colors[v * 3] = tmpCol.r;
+      colors[v * 3 + 1] = tmpCol.g;
+      colors[v * 3 + 2] = tmpCol.b;
+    }
+
+    geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    geo.computeBoundingBox();
+
+    detailTex = createCliffDetailTexture();
+    const mat = new THREE.MeshStandardMaterial({
+      vertexColors: true,
+      map: detailTex,
+      roughness: 0.94,
+      metalness: 0.03
+    });
+
+    mesh = new THREE.Mesh(geo, mat);
+    mesh.name = 'CoastalTerrainSkirt';
+    mesh.receiveShadow = true;
+    mesh.castShadow = false;
+    mesh.matrixAutoUpdate = false;
+    mesh.updateMatrix();
+  }
+
+  // Bake compact 256x256 GPU coast depth & shoreline proximity texture for photoreal water shading
+  const mapRes = 256;
+  const coastData = new Uint8Array(mapRes * mapRes * 4);
+  const spanX = maxX - minX || 1;
+  const spanZ = maxZ - minZ || 1;
+
+  for (let py = 0; py < mapRes; py++) {
+    const gz = (py / (mapRes - 1)) * (nz - 1);
+    const iz0 = Math.min(nz - 2, Math.floor(gz));
+    const fz = gz - iz0;
+    for (let px = 0; px < mapRes; px++) {
+      const gx = (px / (mapRes - 1)) * (nx - 1);
+      const ix0 = Math.min(nx - 2, Math.floor(gx));
+      const fx = gx - ix0;
+
+      const i00 = iz0 * nx + ix0;
+      const i10 = i00 + 1;
+      const i01 = i00 + nx;
+      const i11 = i01 + 1;
+
+      const yTop = finalY[i00] + (finalY[i10] - finalY[i00]) * fx;
+      const yBot = finalY[i01] + (finalY[i11] - finalY[i01]) * fx;
+      const sampleY = yTop + (yBot - yTop) * fz;
+
+      const landVal = (!isSea[i00] ? 1 : 0) * (1 - fx) * (1 - fz) +
+                      (!isSea[i10] ? 1 : 0) * fx * (1 - fz) +
+                      (!isSea[i01] ? 1 : 0) * (1 - fx) * fz +
+                      (!isSea[i11] ? 1 : 0) * fx * fz;
+
+      const dTop = distToLand[i00] + (distToLand[i10] - distToLand[i00]) * fx;
+      const dBot = distToLand[i01] + (distToLand[i11] - distToLand[i01]) * fx;
+      const dShore = dTop + (dBot - dTop) * fz;
+
+      const waterDepth = Math.max(0, Math.min(1, (seaLevel - sampleY) / (seaLevel - SEA_FLOOR_Y)));
+      const shoreBand = Math.max(0, Math.min(1, 1 - dShore / 26));
+
+      const pIdx = (py * mapRes + px) * 4;
+      coastData[pIdx] = Math.round(waterDepth * 255);
+      coastData[pIdx + 1] = Math.round(shoreBand * 255);
+      coastData[pIdx + 2] = Math.round(Math.min(1, landVal) * 255);
+      coastData[pIdx + 3] = 255;
+    }
+  }
+
+  const coastMapTex = new THREE.DataTexture(coastData, mapRes, mapRes, THREE.RGBAFormat);
+  coastMapTex.minFilter = THREE.LinearFilter;
+  coastMapTex.magFilter = THREE.LinearFilter;
+  coastMapTex.wrapS = THREE.ClampToEdgeWrapping;
+  coastMapTex.wrapT = THREE.ClampToEdgeWrapping;
+  coastMapTex.needsUpdate = true;
+
+  return {
+    mesh,
+    detailTex,
+    coastMapTex,
+    grid: {
+      minX,
+      minZ,
+      invSpanX: 1 / spanX,
+      invSpanZ: 1 / spanZ,
+      step,
+      nx,
+      nz,
+      finalY,
+      isSea,
+      isHole
+    }
+  };
+}
+
+/**
+ * OceanSystem
+ * High-FPS, Early-Z Opaque Photoreal Ocean & Flush Coastal Beach/Mountain System for Z-Night:
+ * - Zero BVH rebuild stalls & O(1) bilinear coastal ground lookup (`getCoastalGroundY`)
+ * - 3m high-precision beaches flush with road curbs + rocky corner mountains (`pahad`)
+ * - Early-Z opaque single-draw-call Ocean + Buoyant surface swim level (`getSwimSurfaceY`)
+ */
+export class OceanSystem {
+  /**
+   * @param {THREE.Scene} scene
+   * @param {import('./City.js').City|null} [city=null]
+   */
+  constructor(scene, city = null) {
+    this.scene = scene;
+    this.city = city;
+    this.seaLevel = SEA_LEVEL;
+    this.seaFloorY = SEA_FLOOR_Y;
+    this.time = 0;
+
+    this.geometry = null;
+    this.material = null;
+    this.waterNormalTex = null;
+    this.cliffTex = null;
+    this.coastMapTex = null;
+    this.mesh = null;
+    this.coastalSkirt = null;
+    this._coastGrid = null;
+    this._uniformsReady = false;
+
+    this._dayShallow = new THREE.Color(0x219296);
+    this._nightShallow = new THREE.Color(0x0b3648);
+    this._dayDeep = new THREE.Color(0x093b5c);
+    this._nightDeep = new THREE.Color(0x05182c);
+
+    this._init();
+  }
+
+  _init() {
+    this.waterNormalTex = createWaterNormalTexture();
+
+    let coastBoundsVec = new THREE.Vector4(-400, -400, 1 / 800, 1 / 800);
+    if (this.city) {
+      const built = buildCoastalEnvironment(this.city, this.seaLevel);
+      if (built) {
+        this.coastalSkirt = built.mesh;
+        this.cliffTex = built.detailTex;
+        this.coastMapTex = built.coastMapTex;
+        this._coastGrid = built.grid;
+        coastBoundsVec.set(
+          built.grid.minX,
+          built.grid.minZ,
+          built.grid.invSpanX,
+          built.grid.invSpanZ
+        );
+        if (this.coastalSkirt) {
+          this.coastalSkirt.visible = false;
+          this.scene.add(this.coastalSkirt);
+        }
+      }
+    }
+
+    if (!this.coastMapTex) {
+      const fallbackData = new Uint8Array([255, 0, 0, 255]);
+      this.coastMapTex = new THREE.DataTexture(fallbackData, 1, 1, THREE.RGBAFormat);
+      this.coastMapTex.needsUpdate = true;
+    }
+
+    this.geometry = new THREE.PlaneGeometry(OCEAN_SIZE, OCEAN_SIZE, OCEAN_SEGMENTS, OCEAN_SEGMENTS);
+    this.geometry.rotateX(-Math.PI / 2);
+
+    const uniforms = THREE.UniformsUtils.merge([
+      THREE.UniformsLib.fog,
+      {
+        uTime: { value: 0 },
+        uNormalMap: { value: this.waterNormalTex },
+        uCoastMap: { value: this.coastMapTex },
+        uCoastBounds: { value: coastBoundsVec },
+        uShallowColor: { value: this._dayShallow.clone() },
+        uDeepColor: { value: this._dayDeep.clone() },
+        uSkyHorizon: { value: new THREE.Color(0xb8c8d4) },
+        uSunDir: { value: new THREE.Vector3(0.4, 0.8, 0.4).normalize() },
+        uSunColor: { value: new THREE.Color(0xfff0cf) },
+        uMoonDir: { value: new THREE.Vector3(-0.4, 0.7, -0.4).normalize() },
+        uNightFactor: { value: 0.0 }
+      }
+    ]);
+
+    this.material = new THREE.ShaderMaterial({
+      uniforms,
+      fog: true,
+      transparent: false,
+      depthWrite: true,
+      side: THREE.FrontSide,
+      vertexShader: `
+        #include <fog_pars_vertex>
+        uniform float uTime;
+        varying vec3 vWorldPos;
+        varying float vWaveH;
+
+        void main() {
+          vec4 wp = modelMatrix * vec4(position, 1.0);
+          float h =
+            sin(wp.x * 0.24 + wp.z * 0.16 + uTime * 1.25) * 0.040 +
+            cos(wp.z * 0.34 - wp.x * 0.21 + uTime * 1.55) * 0.028 +
+            sin((wp.x - wp.z) * 0.46 + uTime * 1.95) * 0.014;
+          wp.y += h;
+          vWorldPos = wp.xyz;
+          vWaveH = h;
+          vec4 mvPosition = viewMatrix * wp;
+          gl_Position = projectionMatrix * mvPosition;
+          #include <fog_vertex>
+        }
+      `,
+      fragmentShader: `
+        #include <fog_pars_fragment>
+        uniform float uTime;
+        uniform sampler2D uNormalMap;
+        uniform sampler2D uCoastMap;
+        uniform vec4 uCoastBounds;
+        uniform vec3 uShallowColor;
+        uniform vec3 uDeepColor;
+        uniform vec3 uSkyHorizon;
+        uniform vec3 uSunDir;
+        uniform vec3 uSunColor;
+        uniform vec3 uMoonDir;
+        uniform float uNightFactor;
+
+        varying vec3 vWorldPos;
+        varying float vWaveH;
+
+        void main() {
+          vec2 cUv = vec2(
+            (vWorldPos.x - uCoastBounds.x) * uCoastBounds.z,
+            (vWorldPos.z - uCoastBounds.y) * uCoastBounds.w
+          );
+          float inBounds =
+            step(0.0, cUv.x) * step(cUv.x, 1.0) *
+            step(0.0, cUv.y) * step(cUv.y, 1.0);
+          vec4 coastSample = texture2D(uCoastMap, clamp(cUv, 0.002, 0.998));
+          float depthNorm = mix(1.0, coastSample.r, inBounds);
+          float shoreBand = mix(0.0, coastSample.g, inBounds);
+          float landMask = mix(0.0, coastSample.b, inBounds);
+
+          if (landMask > 0.72 && depthNorm < 0.03) discard;
+
+          vec2 uv1 = vWorldPos.xz * 0.14 + vec2(uTime * 0.020, uTime * 0.014);
+          vec2 rotXz = vec2(
+            vWorldPos.x * 0.80 - vWorldPos.z * 0.60,
+            vWorldPos.x * 0.60 + vWorldPos.z * 0.80
+          );
+          vec2 uv2 = rotXz * 0.23 + vec2(-uTime * 0.016, uTime * 0.024);
+          vec3 n1 = texture2D(uNormalMap, uv1).xyz * 2.0 - 1.0;
+          vec3 n2 = texture2D(uNormalMap, uv2).xyz * 2.0 - 1.0;
+
+          vec3 toCam = cameraPosition - vWorldPos;
+          float camDist = length(toCam);
+          vec3 V = toCam / max(camDist, 0.001);
+          float detailFade = 1.0 - smoothstep(18.0, 140.0, camDist);
+          float normalStrength = mix(0.06, 0.24, detailFade);
+
+          vec3 N = normalize(vec3(
+            (n1.x + n2.x * 0.72) * normalStrength,
+            1.0,
+            (n1.y + n2.y * 0.72) * normalStrength
+          ));
+
+          float shallowMix = smoothstep(0.04, 0.68, depthNorm);
+          vec3 waterBody = mix(uShallowColor, uDeepColor, shallowMix);
+          float crestGlow = smoothstep(-0.015, 0.055, vWaveH) * (1.0 - shallowMix * 0.5);
+          waterBody += mix(vec3(0.04, 0.14, 0.16), vec3(0.01, 0.04, 0.06), uNightFactor) * crestGlow;
+
+          float f1 = 1.0 - clamp(dot(N, V), 0.0, 1.0);
+          float f2 = f1 * f1;
+          float fresnel = 0.03 + 0.97 * (f2 * f2);
+          vec3 skyRefl = mix(uSkyHorizon, uDeepColor * 1.45, 0.22);
+          vec3 col = mix(waterBody, skyRefl, clamp(fresnel * 0.66, 0.0, 0.82));
+
+          vec3 lightDir = normalize(mix(uSunDir, uMoonDir, uNightFactor));
+          float lightUp = smoothstep(-0.08, 0.16, lightDir.y);
+          vec3 H = normalize(lightDir + V);
+          float h1 = max(dot(N, H), 0.0);
+          float h2 = h1 * h1;
+          float h4 = h2 * h2;
+          float h16 = h4 * h4 * h4 * h4;
+          float h128 = h16 * h16 * h16 * h16 * h16 * h16 * h16 * h16;
+          vec3 glintCol = mix(uSunColor, vec3(0.76, 0.87, 1.0), uNightFactor);
+          col += glintCol * (h128 * 1.4 + h16 * 0.16) * lightUp * mix(1.0, 0.52, uNightFactor);
+
+          float rippleNoise = (n1.x - n2.y) * 0.5 + 0.5;
+          float surfWave = sin(depthNorm * 24.0 - uTime * 2.4 + rippleNoise * 2.6);
+          float shoreEdge = (1.0 - smoothstep(0.0, 0.18, depthNorm)) * shoreBand;
+          float foamMask = smoothstep(0.24, 0.72, shoreEdge * (0.76 + surfWave * 0.36));
+          vec3 foamColor = mix(vec3(0.86, 0.93, 0.96), vec3(0.35, 0.48, 0.62), uNightFactor);
+          col = mix(col, foamColor, clamp(foamMask * 0.70, 0.0, 0.74));
+
+          gl_FragColor = vec4(col, 1.0);
+          #include <tonemapping_fragment>
+          #include <colorspace_fragment>
+          #include <fog_fragment>
+        }
+      `
+    });
+
+    this.mesh = new THREE.Mesh(this.geometry, this.material);
+    this.mesh.name = 'ZNightOcean';
+    this.mesh.position.set(0, this.seaLevel, 0);
+    this.mesh.frustumCulled = false;
+    this.mesh.renderOrder = -2;
+    this.mesh.visible = false;
+    this.scene.add(this.mesh);
+  }
+
+  getSeaLevel() {
+    return this.seaLevel;
+  }
+
+  getWaveHeight(x, z) {
+    return this.seaLevel + sampleWaveOffset(x, z, this.time);
+  }
+
+  /**
+   * Natural chest/shoulder swimming float height at world (x, z) for the 0.68m Hero.
+   * Keeps head and eyes comfortably above waves.
+   * @param {number} x
+   * @param {number} z
+   * @returns {number}
+   */
+  getSwimSurfaceY(x, z) {
+    return this.getWaveHeight(x, z) - 0.44;
+  }
+
+  /**
+   * O(1) bilinear coastal cliff / beach / seabed ground lookup (zero allocations, zero BVH overhead).
+   * Returns null outside coastal bounds or over pure interior land cells.
+   * @param {number} x
+   * @param {number} z
+   * @returns {number|null}
+   */
+  getCoastalGroundY(x, z) {
+    const g = this._coastGrid;
+    if (!g || !Number.isFinite(x) || !Number.isFinite(z)) return null;
+    const fxRaw = (x - g.minX) / g.step;
+    const fzRaw = (z - g.minZ) / g.step;
+    if (fxRaw < 0 || fzRaw < 0 || fxRaw >= g.nx - 1 || fzRaw >= g.nz - 1) {
+      return null;
+    }
+    const ix = Math.floor(fxRaw);
+    const iz = Math.floor(fzRaw);
+    const fx = fxRaw - ix;
+    const fz = fzRaw - iz;
+
+    const i00 = iz * g.nx + ix;
+    const i10 = i00 + 1;
+    const i01 = i00 + g.nx;
+    const i11 = i01 + 1;
+
+    const hasSeaCell = g.isSea[i00] || g.isSea[i10] || g.isSea[i01] || g.isSea[i11];
+    const hasHoleCell = g.isHole && (g.isHole[i00] || g.isHole[i10] || g.isHole[i01] || g.isHole[i11]);
+    if (!hasSeaCell && !hasHoleCell) {
+      return null;
+    }
+
+    const fy = g.finalY;
+    const yTop = fy[i00] + (fy[i10] - fy[i00]) * fx;
+    const yBot = fy[i01] + (fy[i11] - fy[i01]) * fx;
+    return yTop + (yBot - yTop) * fz;
+  }
+
+  /**
+   * Returns true ONLY for open Ocean outside the City/Airport island (never interior city holes).
+   * @param {number} x
+   * @param {number} z
+   * @returns {boolean}
+   */
+  isExteriorSeaPoint(x, z) {
+    const g = this._coastGrid;
+    if (!g || !Number.isFinite(x) || !Number.isFinite(z)) return false;
+    const fxRaw = (x - g.minX) / g.step;
+    const fzRaw = (z - g.minZ) / g.step;
+    if (fxRaw < 0 || fzRaw < 0 || fxRaw >= g.nx - 1 || fzRaw >= g.nz - 1) {
+      return true;
+    }
+    const ix = Math.floor(fxRaw);
+    const iz = Math.floor(fzRaw);
+    const i00 = iz * g.nx + ix;
+    return (
+      g.isSea[i00] === 1 &&
+      g.isSea[i00 + 1] === 1 &&
+      g.isSea[i00 + g.nx] === 1 &&
+      g.isSea[i00 + g.nx + 1] === 1
+    );
+  }
+
+  /**
+   * Clamps on-foot swimmer coordinates gently within safe offshore coastal perimeter
+   * so the player can always swim back to shore instead of wandering endlessly into fog.
+   * @param {THREE.Vector3} pos
+   */
+  clampSwimmerBounds(pos) {
+    const g = this._coastGrid;
+    if (!g) return;
+    const pad = 6;
+    const maxX = g.minX + (g.nx - 1) * g.step - pad;
+    const maxZ = g.minZ + (g.nz - 1) * g.step - pad;
+    if (pos.x < g.minX + pad) pos.x = g.minX + pad;
+    else if (pos.x > maxX) pos.x = maxX;
+    if (pos.z < g.minZ + pad) pos.z = g.minZ + pad;
+    else if (pos.z > maxZ) pos.z = maxZ;
+  }
+
+  /**
+   * Returns positive depth (meters below wave surface) at entity height `y`.
+   * @param {number} x
+   * @param {number} y
+   * @param {number} z
+   * @returns {number}
+   */
+  getSubmersionDepth(x, y, z) {
+    return Math.max(0, this.getWaveHeight(x, z) - y);
+  }
+
+  isWaterPoint(x, z, city = this.city) {
+    const gy = city?.getGroundHeight(x, z, 75);
+    return gy === null || gy < this.seaLevel;
+  }
+
+  setActive(visible) {
+    const show = Boolean(visible);
+    if (this.mesh) this.mesh.visible = show;
+    if (this.coastalSkirt) this.coastalSkirt.visible = show;
+  }
+
+  update(dt, cameraPos, atmo = null) {
+    if (!this.mesh || !this.mesh.visible) return;
+
+    this.time += Math.min(dt, 0.05);
+    const u = this.material.uniforms;
+    u.uTime.value = this.time;
+
+    if (cameraPos && Number.isFinite(cameraPos.x) && Number.isFinite(cameraPos.z)) {
+      const sx = Math.round(cameraPos.x / SNAP_STEP) * SNAP_STEP;
+      const sz = Math.round(cameraPos.z / SNAP_STEP) * SNAP_STEP;
+      this.mesh.position.set(sx, this.seaLevel, sz);
+    }
+
+    if (atmo && (atmo.dirty || !this._uniformsReady)) {
+      this._uniformsReady = true;
+      const nf = atmo.nightFactor || 0;
+      u.uNightFactor.value = nf;
+      u.uShallowColor.value.copy(this._dayShallow).lerp(this._nightShallow, nf);
+      u.uDeepColor.value.copy(this._dayDeep).lerp(this._nightDeep, nf);
+      u.uSkyHorizon.value.copy(atmo.skyHorizon);
+      u.uSunColor.value.copy(atmo.sunGlow);
+      u.uSunDir.value.copy(atmo.sunDir);
+      u.uMoonDir.value.copy(atmo.moonDir);
+    }
+  }
+
+  dispose() {
+    if (this.mesh) {
+      this.scene.remove(this.mesh);
+      this.mesh = null;
+    }
+    if (this.coastalSkirt) {
+      this.scene.remove(this.coastalSkirt);
+      this.coastalSkirt.geometry.dispose();
+      this.coastalSkirt.material.dispose();
+      this.coastalSkirt = null;
+    }
+    this.waterNormalTex?.dispose();
+    this.cliffTex?.dispose();
+    this.coastMapTex?.dispose();
+    this.geometry?.dispose();
+    this.material?.dispose();
+    this.waterNormalTex = null;
+    this.cliffTex = null;
+    this.coastMapTex = null;
+    this.geometry = null;
+    this.material = null;
+    this.city = null;
+    this._coastGrid = null;
+  }
+}

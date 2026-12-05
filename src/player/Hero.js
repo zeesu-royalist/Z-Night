@@ -15,6 +15,13 @@ export class Hero {
     this.scene = scene;
     this.gltf = gltf;
     this.world = initialWorld;
+    this.oceanSystem = null;
+    this.waterDepth = 0;
+    this.isInWater = false;
+    this.isSwimming = false;
+    this.isSubmerged = false;
+    this._swimBobTime = 0;
+    this._settledOnLand = false;
 
     // Root container positioned in world space (origin at feet Y = 0)
     this.group = new THREE.Group();
@@ -324,6 +331,7 @@ export class Hero {
     this._wasBackward = false;
     this.group.position.copy(spawnPos);
     this.group.rotation.y = yaw;
+    this._settledOnLand = false;
     this.transitionTo('idle', 0.05);
     if (this.mixer) this.mixer.update(0);
   }
@@ -337,6 +345,7 @@ export class Hero {
     this.group.visible = !inVehicle;
     this.isMoving = false;
     this.currentSpeed = 0;
+    this._settledOnLand = false;
     if (!inVehicle) {
       this.transitionTo('idle', 0.05);
     }
@@ -344,9 +353,25 @@ export class Hero {
 
   /**
    * Place hero cleanly next to exited vehicle and restore foot control.
+   * Ensures exits over open water automatically float at surface swim height.
    */
   exitVehicleAt(x, y, z, yaw) {
-    this.group.position.set(x, y, z);
+    const os = this.oceanSystem;
+    let safeY = Number.isFinite(y) ? y : 1.0;
+    this.group.position.set(x, safeY, z);
+    if (os?.mesh?.visible && os.isExteriorSeaPoint(x, z)) {
+      os.clampSwimmerBounds(this.group.position);
+      const swimY = os.getSwimSurfaceY(this.group.position.x, this.group.position.z);
+      if (this.group.position.y < swimY) {
+        this.group.position.y = swimY;
+      }
+      this.isSwimming = true;
+      this.isInWater = true;
+    } else {
+      this.isSwimming = false;
+      this.isInWater = false;
+    }
+    this._settledOnLand = false;
     this.facingYaw = yaw;
     this.group.rotation.y = yaw;
     this.setInVehicle(false);
@@ -360,6 +385,122 @@ export class Hero {
    * @param {import('../core/InputManager.js').InputManager} input
    * @param {import('../world/CarManager.js').CarManager|null} [carManager]
    */
+  /**
+   * Bind OceanSystem for shallow wading, sinking, and submersion checks.
+   * @param {import('../world/OceanSystem.js').OceanSystem|null} oceanSystem
+   */
+  setOceanSystem(oceanSystem) {
+    this.oceanSystem = oceanSystem;
+  }
+
+  /**
+   * Compute speed scale factor in shallow wading / deep surface swimming without altering dry-land speed.
+   * @returns {number}
+   */
+  _getWaterSpeedFactor() {
+    if (this.isSwimming) return 0.62;
+    if (this.isInWater) return 0.78;
+    return 1.0;
+  }
+
+  /**
+   * Sample ground height from active world provider (City already merges roads, beaches, mountains & patches).
+   * Expands upward search range while in water so climbing back onto shore/seawalls never misses ground.
+   * @returns {number|null}
+   */
+  _sampleWalkableGround() {
+    const pos = this.group.position;
+    const os = this.oceanSystem;
+    const queryRefY = (this.isInWater || this.waterDepth > 0.05) && os
+      ? Math.max(pos.y + 0.85, os.seaLevel + 1.8)
+      : pos.y + 0.85;
+    const worldY = this.world.getGroundHeight(pos.x, pos.z, queryRefY);
+    if (worldY !== null) return worldY;
+    return (os?.mesh?.visible && this.world !== os.city) ? os.getCoastalGroundY(pos.x, pos.z) : null;
+  }
+
+  /**
+   * Apply shared speed lerp, wall-sliding collision, vehicle avoidance & terrain/swim settling.
+   */
+  _applyMovementStep(dt, targetSpeed, carManager, helicopterManager, planeManager) {
+    this.currentSpeed = THREE.MathUtils.lerp(this.currentSpeed, targetSpeed, 1 - Math.exp(-14 * dt));
+    this._moveDelta.copy(this._moveDir).multiplyScalar(this.currentSpeed * dt);
+    this.world.resolveHorizontalCollision(this.group.position, this._moveDelta, this.collisionRadius);
+
+    this.group.position.x += this._moveDelta.x;
+    this.group.position.z += this._moveDelta.z;
+    if (this.oceanSystem?.mesh?.visible) {
+      this.oceanSystem.clampSwimmerBounds(this.group.position);
+    }
+
+    if (carManager) carManager.resolveCarCollisions(this.group.position, this.collisionRadius);
+    if (helicopterManager) helicopterManager.resolveCollisions(this.group.position, this.collisionRadius);
+    if (planeManager) planeManager.resolveCollisions(this.group.position, this.collisionRadius);
+
+    this._settledOnLand = false;
+    this._syncGroundAndWater(dt, this._sampleWalkableGround());
+  }
+
+  /**
+   * Settle hero onto dry terrain, wade smoothly on beaches, or float & swim buoyantly on the sea surface.
+   * Never drowns or traps the hero—swimming onto shore lifts smoothly back up onto land.
+   * @param {number} dt
+   * @param {number|null} floorY
+   */
+  _syncGroundAndWater(dt, floorY) {
+    const pos = this.group.position;
+    const os = this.oceanSystem;
+    if (os && os.mesh?.visible) {
+      const waveH = os.getWaveHeight(pos.x, pos.z);
+      const swimSurfaceY = waveH - 0.44;
+      const inOuterSea = floorY === null
+        ? os.isExteriorSeaPoint(pos.x, pos.z)
+        : (floorY < swimSurfaceY - 0.04 && os.isExteriorSeaPoint(pos.x, pos.z));
+
+      if (inOuterSea) {
+        this._settledOnLand = false;
+        const solidFloor = floorY !== null && Number.isFinite(floorY) ? floorY : os.seaFloorY;
+        if (solidFloor < swimSurfaceY - 0.04) {
+          this._swimBobTime += dt * (this.isMoving ? 4.2 : 2.1);
+          const targetY = swimSurfaceY + Math.sin(this._swimBobTime) * 0.025;
+          const rate = targetY > pos.y ? 6.5 : 5.2;
+          pos.y = THREE.MathUtils.lerp(pos.y, targetY, 1 - Math.exp(-rate * dt));
+          this.isSwimming = true;
+          this.isInWater = true;
+        } else {
+          const climbingOut = solidFloor > pos.y + 0.08;
+          const rate = climbingOut ? 11.5 : 18.0;
+          pos.y = THREE.MathUtils.lerp(pos.y, solidFloor, 1 - Math.exp(-rate * dt));
+          this.isSwimming = false;
+          this.isInWater = solidFloor < waveH - 0.08;
+        }
+        this.waterDepth = os.getSubmersionDepth(pos.x, pos.y, pos.z);
+        this.isSubmerged = os.getSubmersionDepth(pos.x, pos.y + 0.56, pos.z) > 0.05;
+      } else {
+        if (floorY !== null && Number.isFinite(floorY)) {
+          const climbingOut = floorY > pos.y + 0.08;
+          const rate = climbingOut ? 11.5 : 18.0;
+          pos.y = THREE.MathUtils.lerp(pos.y, floorY, 1 - Math.exp(-rate * dt));
+          this._settledOnLand = !this.isMoving && Math.abs(pos.y - floorY) < 0.002;
+        }
+        this.isSwimming = false;
+        this.isInWater = false;
+        this.waterDepth = 0;
+        this.isSubmerged = false;
+      }
+    } else {
+      if (floorY !== null && Number.isFinite(floorY)) {
+        pos.y = THREE.MathUtils.lerp(pos.y, floorY, 1 - Math.exp(-18 * dt));
+        this._settledOnLand = !this.isMoving && Math.abs(pos.y - floorY) < 0.002;
+      }
+      this.waterDepth = 0;
+      this.isInWater = false;
+      this.isSwimming = false;
+      this.isSubmerged = false;
+    }
+    if (!Number.isFinite(pos.y)) pos.y = 1.0;
+  }
+
   /**
    * First-person WASD locomotion (W/S forward/back, A/D strafe) aligned to camera yaw.
    */
@@ -381,37 +522,22 @@ export class Hero {
       const len = Math.hypot(dirX, dirZ) || 1;
       this._moveDir.set(dirX / len, 0, dirZ / len);
 
-      const targetSpeed = moveInput.sprint ? this.sprintSpeed : this.runSpeed;
-      this.currentSpeed = THREE.MathUtils.lerp(this.currentSpeed, targetSpeed, 1 - Math.exp(-14 * dt));
-
-      this._moveDelta.copy(this._moveDir).multiplyScalar(this.currentSpeed * dt);
-      this.world.resolveHorizontalCollision(this.group.position, this._moveDelta, this.collisionRadius);
-      this.group.position.x += this._moveDelta.x;
-      this.group.position.z += this._moveDelta.z;
-
-      if (carManager) {
-        carManager.resolveCarCollisions(this.group.position, this.collisionRadius);
-      }
-      if (helicopterManager) {
-        helicopterManager.resolveCollisions(this.group.position, this.collisionRadius);
-      }
-      if (planeManager) {
-        planeManager.resolveCollisions(this.group.position, this.collisionRadius);
-      }
-
-      const groundY = this.world.getGroundHeight(
-        this.group.position.x,
-        this.group.position.z,
-        this.group.position.y + 0.85
-      );
-      if (groundY !== null) {
-        this.group.position.y = THREE.MathUtils.lerp(this.group.position.y, groundY, 1 - Math.exp(-18 * dt));
-      }
+      const speedBase = moveInput.sprint ? this.sprintSpeed : this.runSpeed;
       this.isMoving = true;
+      this._applyMovementStep(
+        dt,
+        speedBase * this._getWaterSpeedFactor(),
+        carManager,
+        helicopterManager,
+        planeManager
+      );
     } else {
+      this.isMoving = false;
       this.currentSpeed *= Math.exp(-16 * dt);
       if (this.currentSpeed < 0.05) this.currentSpeed = 0;
-      this.isMoving = false;
+      if (!this._settledOnLand || this.isInWater) {
+        this._syncGroundAndWater(dt, this._sampleWalkableGround());
+      }
     }
   }
 
@@ -463,53 +589,35 @@ export class Hero {
         this._moveDir.set(Math.sin(this.facingYaw), 0, Math.cos(this.facingYaw));
       }
 
-      const targetSpeed = moveInput.sprint ? this.sprintSpeed : this.runSpeed;
-      const accelLerp = 1 - Math.exp(-14 * dt);
-      this.currentSpeed = THREE.MathUtils.lerp(this.currentSpeed, targetSpeed, accelLerp);
+      const targetSpeed = (moveInput.sprint ? this.sprintSpeed : this.runSpeed) * this._getWaterSpeedFactor();
+      this.isMoving = true;
+      this._applyMovementStep(dt, targetSpeed, carManager, helicopterManager, planeManager);
 
-      // Horizontal displacement + wall-sliding collision against active world
-      this._moveDelta.copy(this._moveDir).multiplyScalar(this.currentSpeed * dt);
-      this.world.resolveHorizontalCollision(this.group.position, this._moveDelta, this.collisionRadius);
-
-      this.group.position.x += this._moveDelta.x;
-      this.group.position.z += this._moveDelta.z;
-
-      if (carManager) {
-        carManager.resolveCarCollisions(this.group.position, this.collisionRadius);
-      }
-      if (helicopterManager) {
-        helicopterManager.resolveCollisions(this.group.position, this.collisionRadius);
-      }
-      if (planeManager) {
-        planeManager.resolveCollisions(this.group.position, this.collisionRadius);
-      }
-
-      // Ground height follow
-      const groundY = this.world.getGroundHeight(
-        this.group.position.x,
-        this.group.position.z,
-        this.group.position.y + 0.85
-      );
-      if (groundY !== null) {
-        const yLerp = 1 - Math.exp(-18 * dt);
-        this.group.position.y = THREE.MathUtils.lerp(this.group.position.y, groundY, yLerp);
-      }
-
-      // Trigger & sync Run animation speed
+      // Trigger & sync Run / Swim animation speed
       this.transitionTo('run', 0.14);
       if (this.actions.run) {
-        this.actions.run.timeScale = moveInput.sprint ? 1.42 : 1.0;
+        const moveScale = moveInput.sprint ? 1.42 : 1.0;
+        this.actions.run.timeScale = this.isSwimming
+          ? (moveInput.sprint ? 1.05 : 0.78)
+          : moveScale * this._getWaterSpeedFactor();
       }
-      this.isMoving = true;
     } else {
       this._wasBackward = false;
+      this.isMoving = false;
+      if (!this._settledOnLand || this.isInWater) {
+        this._syncGroundAndWater(dt, this._sampleWalkableGround());
+      }
 
       // Decelerate smoothly to rest
       this.currentSpeed *= Math.exp(-16 * dt);
       if (this.currentSpeed < 0.05) this.currentSpeed = 0;
 
-      this.transitionTo('idle', 0.22);
-      this.isMoving = false;
+      if (this.isSwimming) {
+        this.transitionTo('run', 0.22);
+        if (this.actions.run) this.actions.run.timeScale = 0.45;
+      } else {
+        this.transitionTo('idle', 0.22);
+      }
     }
 
     if (this.mixer) {

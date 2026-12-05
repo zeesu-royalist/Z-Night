@@ -206,6 +206,7 @@ export class PlaneManager {
     this.scene = scene;
     this.city = city;
     this.airport = airport;
+    this.oceanSystem = null;
     this.maxAnisotropy = maxAnisotropy;
 
     this.planes = [];
@@ -223,6 +224,14 @@ export class PlaneManager {
     this._center = new THREE.Vector3();
     this._hit = { distance: 0, x: 0, y: 0, z: 0, nx: 0, ny: 1, nz: 0 };
     this._disposables = [];
+  }
+
+  /**
+   * Bind OceanSystem so planes landing over open sea submerge instead of hovering at 0.88m.
+   * @param {import('./OceanSystem.js').OceanSystem|null} oceanSystem
+   */
+  setOceanSystem(oceanSystem) {
+    this.oceanSystem = oceanSystem;
   }
 
   /**
@@ -846,6 +855,8 @@ export class PlaneManager {
     const sampledGround = this.city?.getGroundHeight(pp.x, pp.z, pp.y + 1.5);
     if (sampledGround !== null) {
       plane.groundY = sampledGround;
+    } else if (this.oceanSystem?.mesh?.visible) {
+      plane.groundY = this.oceanSystem.seaLevel - 1.35;
     }
 
     // 5. Vertical climb / landing touchdown + Gear retract/extend

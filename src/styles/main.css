@@ -578,6 +578,21 @@ html.force-landscape #game-viewport {
   background: linear-gradient(90deg, #ef4444, #34d399);
 }
 
+/* Underwater Submersion Vignette */
+.water-vignette {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0;
+  background: radial-gradient(circle at center, rgba(14, 116, 144, 0.24) 22%, rgba(8, 51, 68, 0.72) 100%);
+  transition: opacity 0.25s ease-out;
+  z-index: 39;
+}
+
+.water-vignette.active {
+  opacity: 1;
+}
+
 /* Damage Blood Flash & Game Over Screen */
 .damage-vignette {
   position: absolute;

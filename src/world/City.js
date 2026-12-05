@@ -26,6 +26,8 @@ export class City {
     this.obstacleBVH = null;
     this._groundMeshes = [];
     this._obstacleMeshes = [];
+    this._coastalHeightFn = null;
+    this._isExteriorSeaFn = null;
 
     // Reusable hit struct (zero per-frame allocations)
     this._hit = { distance: 0, x: 0, y: 0, z: 0, nx: 0, ny: 1, nz: 0 };
@@ -151,16 +153,59 @@ export class City {
   }
 
   /**
+   * Register an O(1) external coastal height sampler (avoids rebuilding full SpatialBVH).
+   * @param {(x:number, z:number) => number|null} fn
+   */
+  setCoastalHeightSampler(fn) {
+    this._coastalHeightFn = typeof fn === 'function' ? fn : null;
+  }
+
+  /**
+   * Register an O(1) exterior ocean tester so narrow <2m road cracks bridge cleanly instead of returning null.
+   * @param {(x:number, z:number) => boolean} fn
+   */
+  setExteriorSeaTester(fn) {
+    this._isExteriorSeaFn = typeof fn === 'function' ? fn : null;
+  }
+
+  /**
    * O(log N) BVH raycast down to find ground elevation at (x, z).
+   * Falls back seamlessly to O(1) coastal/hole heightfield and a hairline road-crack micro-bridge.
    * @param {number} x
    * @param {number} z
    * @param {number} [referenceY=58]
    * @returns {number|null}
    */
   getGroundHeight(x, z, referenceY = 58) {
-    if (!this.groundBVH) return null;
-    const hit = this.groundBVH.raycast(x, referenceY, z, 0, -1, 0, 0, 120, this._hit);
-    return hit ? this._hit.y : null;
+    let bvhY = null;
+    if (this.groundBVH) {
+      const hit = this.groundBVH.raycast(x, referenceY, z, 0, -1, 0, 0, 120, this._hit);
+      if (hit) bvhY = this._hit.y;
+    }
+    if (this._coastalHeightFn) {
+      const coastY = this._coastalHeightFn(x, z);
+      if (coastY !== null && coastY <= referenceY && (bvhY === null || coastY > bvhY)) {
+        return coastY;
+      }
+    }
+    if (bvhY === null && this.groundBVH && this._isExteriorSeaFn && !this._isExteriorSeaFn(x, z)) {
+      const radii = [1.45, 2.75];
+      for (let r = 0; r < radii.length; r++) {
+        const d = radii[r];
+        let sum = 0;
+        let cnt = 0;
+        const offsX = [d, -d, 0, 0, d, -d, d, -d];
+        const offsZ = [0, 0, d, -d, d, d, -d, -d];
+        for (let i = 0; i < 8; i++) {
+          if (this.groundBVH.raycast(x + offsX[i], referenceY, z + offsZ[i], 0, -1, 0, 0, 120, this._hit)) {
+            sum += this._hit.y;
+            cnt++;
+          }
+        }
+        if (cnt > 0) return sum / cnt;
+      }
+    }
+    return bvhY;
   }
 
   /**

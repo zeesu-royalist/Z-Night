@@ -18,6 +18,7 @@ export class CarManager {
   constructor(scene, city, maxAnisotropy = 4) {
     this.scene = scene;
     this.city = city;
+    this.oceanSystem = null;
     this.maxAnisotropy = maxAnisotropy;
 
     this.templates = []; // Extracted normalized car prototypes (19 total)
@@ -49,6 +50,10 @@ export class CarManager {
     t = Math.imul(t ^ (t >>> 15), t | 1);
     t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  }
+
+  setOceanSystem(oceanSystem) {
+    this.oceanSystem = oceanSystem;
   }
 
   /**
@@ -796,7 +801,7 @@ export class CarManager {
       exitZ = cp.z + sinY * sideOffset;
     }
 
-    const groundY = this.city.getGroundHeight(exitX, exitZ, cp.y + 0.9);
+    const groundY = this.city.getGroundHeight(exitX, exitZ, Math.max(cp.y + 0.9, 3.0));
     hero.exitVehicleAt(exitX, groundY !== null ? groundY : cp.y, exitZ, car.yaw);
     camera.setVehicleMode(false, hero.getPosition(), hero.facingYaw);
     return true;
@@ -850,7 +855,8 @@ export class CarManager {
         inVehicle: true,
         vehicleLabel: this.activeCar.label,
         speedKmh: Math.round(Math.abs(this.activeCar.speed) * 16), // Scaled km/h readout
-        promptLabel: null
+        promptLabel: null,
+        customPrompt: this.activeCar.inWater ? 'Water Too Deep &bull; <kbd>E</kbd> Exit to Swim' : ''
       };
     }
 
@@ -935,13 +941,17 @@ export class CarManager {
 
     car.group.position.x += this._moveDelta.x;
     car.group.position.z += this._moveDelta.z;
+    if (this.oceanSystem?.mesh?.visible) {
+      this.oceanSystem.clampSwimmerBounds(car.group.position);
+    }
     this.resolveCarCollisions(car.group.position, car.radius * 0.75, car);
     this._updateCarGridCell(car);
 
-    // Wheelbase-filtered ground height & damped slope alignment (smooth over ramps/curbs)
+    // Wheelbase-filtered ground height & damped slope alignment (smooth over ramps/curbs/coastal slopes)
     const cx = car.group.position.x;
     const cy = car.group.position.y;
     const cz = car.group.position.z;
+    const os = this.oceanSystem;
     const maxRefY = cy + 0.85;
     const sinY = Math.sin(car.yaw);
     const cosY = Math.cos(car.yaw);
@@ -966,13 +976,29 @@ export class CarManager {
       weightSum += 0.25;
     }
 
-    if (weightSum > 0) {
-      const targetY = heightSum / weightSum;
-      car.group.position.y = THREE.MathUtils.lerp(cy, targetY, 1 - Math.exp(-9.5 * dt));
-    } else if (yCenter !== null && Math.abs(yCenter - cy) < 3.0) {
-      car.group.position.y = THREE.MathUtils.lerp(cy, yCenter, 1 - Math.exp(-9.5 * dt));
+    const seaLevel = os?.mesh?.visible ? os.seaLevel : -999;
+    const isOuterOcean = os?.mesh?.visible && (
+      yCenter !== null ? yCenter < seaLevel - 0.14 : os.isExteriorSeaPoint(cx, cz)
+    );
+
+    if (isOuterOcean) {
+      const seabedY = yCenter !== null ? yCenter : os.seaFloorY;
+      const floatY = Math.max(seabedY, seaLevel - 0.52);
+      car.group.position.y = THREE.MathUtils.lerp(cy, floatY, 1 - Math.exp(-2.2 * dt));
+      car.speed *= Math.exp(-3.4 * dt);
+      if (Math.abs(car.speed) < 0.03) car.speed = 0;
+      car.inWater = car.group.position.y < seaLevel - 0.14;
+      this._alignCarToSlope(car, dt, yFront, yRear);
+    } else {
+      car.inWater = false;
+      if (weightSum > 0) {
+        const targetY = heightSum / weightSum;
+        car.group.position.y = THREE.MathUtils.lerp(cy, targetY, 1 - Math.exp(-9.5 * dt));
+      } else if (yCenter !== null && Math.abs(yCenter - cy) < 3.0) {
+        car.group.position.y = THREE.MathUtils.lerp(cy, yCenter, 1 - Math.exp(-9.5 * dt));
+      }
+      this._alignCarToSlope(car, dt, yFront, yRear);
     }
-    this._alignCarToSlope(car, dt, yFront, yRear);
 
     // Spin wheels & steer front wheels
     const wheelSpin = moveDist / car.wheelRadius;

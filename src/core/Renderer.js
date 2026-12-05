@@ -36,8 +36,10 @@ export class Renderer {
     this.instance.shadowMap.enabled = true;
     this.instance.shadowMap.type = THREE.PCFShadowMap;
 
-    // Cap pixel ratio at 2x for crisp Retina rendering without excess fillrate cost
-    this.instance.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    // Cap pixel ratio conservatively (1.5x on touch/mobile, 2x desktop) so ocean + shadow shaders never stall mobile GPUs
+    const isTouchDevice = typeof window !== 'undefined' && (window.matchMedia?.('(pointer: coarse)')?.matches || navigator.maxTouchPoints > 0);
+    const maxDpr = isTouchDevice ? 1.5 : 2;
+    this.instance.setPixelRatio(Math.min(window.devicePixelRatio || 1, maxDpr));
 
     // Cache capped anisotropic filtering level
     this.maxAnisotropy = Math.min(this.instance.capabilities.getMaxAnisotropy(), 8);
