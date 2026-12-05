@@ -25,3 +25,7 @@ pnpm-debug.log*
 .vscode/*
 !.vscode/extensions.json
 .idea/
+
+# Unused / work-in-progress local assets (kept locally, excluded from GitHub/Vercel)
+public/models/boats/
+
