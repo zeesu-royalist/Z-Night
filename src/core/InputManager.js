@@ -63,6 +63,10 @@ export class InputManager {
     this.onTouchEnd = this.onTouchEnd.bind(this);
     this.onBlur = this.onBlur.bind(this);
     this.onContextMenu = (e) => e.preventDefault();
+    this.onBlockCopy = (e) => {
+      e.preventDefault();
+      window.getSelection?.()?.removeAllRanges?.();
+    };
 
     this.bindEvents();
   }
@@ -78,7 +82,11 @@ export class InputManager {
     this.domElement.addEventListener('mouseenter', this.onMouseEnter);
     document.addEventListener('pointerlockchange', this.onPointerLockChange);
     this.domElement.addEventListener('wheel', this.onWheel, { passive: true });
-    this.domElement.addEventListener('contextmenu', this.onContextMenu);
+    window.addEventListener('contextmenu', this.onContextMenu);
+    window.addEventListener('copy', this.onBlockCopy);
+    window.addEventListener('cut', this.onBlockCopy);
+    window.addEventListener('selectstart', this.onBlockCopy);
+    window.addEventListener('dragstart', this.onBlockCopy);
     this.domElement.addEventListener('touchstart', this.onTouchStart, { passive: false });
     this.domElement.addEventListener('touchmove', this.onTouchMove, { passive: false });
     this.domElement.addEventListener('touchend', this.onTouchEnd, { passive: false });
@@ -117,6 +125,12 @@ export class InputManager {
   }
 
   onKeyDown(event) {
+    if (event.ctrlKey || event.metaKey) {
+      if (event.code === 'KeyC' || event.code === 'KeyX' || event.code === 'KeyA' || event.code === 'KeyU' || event.code === 'KeyS') {
+        event.preventDefault();
+        return;
+      }
+    }
     if (event.code === 'Space') {
       event.preventDefault();
     }
@@ -433,7 +447,11 @@ export class InputManager {
     this.domElement.removeEventListener('mouseenter', this.onMouseEnter);
     document.removeEventListener('pointerlockchange', this.onPointerLockChange);
     this.domElement.removeEventListener('wheel', this.onWheel);
-    this.domElement.removeEventListener('contextmenu', this.onContextMenu);
+    window.removeEventListener('contextmenu', this.onContextMenu);
+    window.removeEventListener('copy', this.onBlockCopy);
+    window.removeEventListener('cut', this.onBlockCopy);
+    window.removeEventListener('selectstart', this.onBlockCopy);
+    window.removeEventListener('dragstart', this.onBlockCopy);
     this.domElement.removeEventListener('touchstart', this.onTouchStart);
     this.domElement.removeEventListener('touchmove', this.onTouchMove);
     this.domElement.removeEventListener('touchend', this.onTouchEnd);
