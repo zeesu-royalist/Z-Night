@@ -415,41 +415,53 @@ export class Hero {
     }
   }
 
-  update(dt, input, carManager = null, helicopterManager = null, planeManager = null) {
+  update(dt, input, carManager = null, helicopterManager = null, planeManager = null, cameraYaw = 0, useCameraHeading = false) {
     if (this.inVehicle) return;
 
     const moveInput = input.getMovementInput();
+    const fwdAxis = (moveInput.forward ? 1 : 0) - (moveInput.backward ? 1 : 0);
     const steerAxis = (moveInput.left ? 1 : 0) - (moveInput.right ? 1 : 0);
-    const hasInput = moveInput.forward || moveInput.backward || steerAxis !== 0;
+    const hasInput = fwdAxis !== 0 || steerAxis !== 0;
 
     if (hasInput) {
-      // Handle S (U-turn relative to heading at keydown) vs W/A/D smooth steering
-      if (moveInput.backward && !moveInput.forward) {
-        if (!this._wasBackward) {
-          this._reverseTargetYaw = this.facingYaw + Math.PI;
-          this._wasBackward = true;
-        }
-        if (steerAxis !== 0) {
-          this._reverseTargetYaw += steerAxis * this.steerSpeed * dt;
-        }
-        const angleDiff = Math.atan2(
-          Math.sin(this._reverseTargetYaw - this.facingYaw),
-          Math.cos(this._reverseTargetYaw - this.facingYaw)
-        );
-        this.facingYaw += angleDiff * (1 - Math.exp(-this.turnSpeed * dt));
-      } else {
+      if (useCameraHeading && fwdAxis !== 0 && steerAxis === 0) {
+        // Mobile camera-steered locomotion: Hero runs in exact direction camera faces (or opposite on Back)
         this._wasBackward = false;
-        if (steerAxis !== 0) {
-          this.facingYaw += steerAxis * this.steerSpeed * dt;
+        const targetYaw = fwdAxis > 0 ? cameraYaw : cameraYaw + Math.PI;
+        const angleDiff = Math.atan2(
+          Math.sin(targetYaw - this.facingYaw),
+          Math.cos(targetYaw - this.facingYaw)
+        );
+        this.facingYaw += angleDiff * (1 - Math.exp(-16 * dt));
+        this.facingYaw = Math.atan2(Math.sin(this.facingYaw), Math.cos(this.facingYaw));
+        this.group.rotation.y = this.facingYaw;
+        this._moveDir.set(Math.sin(cameraYaw) * fwdAxis, 0, Math.cos(cameraYaw) * fwdAxis);
+      } else {
+        // Desktop WASD tank-steer: S U-turns relative to heading, A/D turns left/right
+        if (moveInput.backward && !moveInput.forward) {
+          if (!this._wasBackward) {
+            this._reverseTargetYaw = this.facingYaw + Math.PI;
+            this._wasBackward = true;
+          }
+          if (steerAxis !== 0) {
+            this._reverseTargetYaw += steerAxis * this.steerSpeed * dt;
+          }
+          const angleDiff = Math.atan2(
+            Math.sin(this._reverseTargetYaw - this.facingYaw),
+            Math.cos(this._reverseTargetYaw - this.facingYaw)
+          );
+          this.facingYaw += angleDiff * (1 - Math.exp(-this.turnSpeed * dt));
+        } else {
+          this._wasBackward = false;
+          if (steerAxis !== 0) {
+            this.facingYaw += steerAxis * this.steerSpeed * dt;
+          }
         }
+
+        this.facingYaw = Math.atan2(Math.sin(this.facingYaw), Math.cos(this.facingYaw));
+        this.group.rotation.y = this.facingYaw;
+        this._moveDir.set(Math.sin(this.facingYaw), 0, Math.cos(this.facingYaw));
       }
-
-      // Keep facingYaw normalized cleanly in [-PI, PI]
-      this.facingYaw = Math.atan2(Math.sin(this.facingYaw), Math.cos(this.facingYaw));
-      this.group.rotation.y = this.facingYaw;
-
-      // Move forward along hero's current heading
-      this._moveDir.set(Math.sin(this.facingYaw), 0, Math.cos(this.facingYaw));
 
       const targetSpeed = moveInput.sprint ? this.sprintSpeed : this.runSpeed;
       const accelLerp = 1 - Math.exp(-14 * dt);

@@ -193,7 +193,7 @@ export class Camera {
    * @param {import('../world/City.js').City} city
    * @param {object|null} [activeCar=null]
    */
-  update(dt, hero, input, city, activeCar = null, isAiming = false) {
+  update(dt, hero, input, city, activeCar = null, isAiming = false, useCameraHeading = false) {
     if (this.fpsMode && !activeCar && hero) {
       this._updateFirstPerson(dt, hero, input, city, isAiming);
       return;
@@ -229,8 +229,8 @@ export class Camera {
       : Boolean(hero && hero.isMoving);
 
     // 2. Smoothly swing camera behind hero/car back whenever moving/turning
-    //    (yields while user is actively dragging the mouse to look around)
-    if (isMoving && (!input || !input.isDragging)) {
+    //    (yields while dragging or while using mobile camera-steered on-foot controls)
+    if (isMoving && (!input || !input.isDragging) && (activeCar || !useCameraHeading)) {
       const yawDiff = Math.atan2(
         Math.sin(followYaw - this.yaw),
         Math.cos(followYaw - this.yaw)

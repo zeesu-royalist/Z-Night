@@ -1236,70 +1236,24 @@ html.force-landscape #game-viewport {
   height: 23px;
 }
 
-/* On-Foot Glass Virtual Joystick (Ultra-transparent + Sprint Outer Ring) */
-.mc-joystick {
-  position: relative;
-  width: 118px;
-  height: 118px;
-  border-radius: 50%;
-  pointer-events: auto;
-  touch-action: none;
-  background: rgba(255, 255, 255, 0.035);
-  backdrop-filter: blur(4px);
-  -webkit-backdrop-filter: blur(4px);
-  border: 1px solid rgba(255, 255, 255, 0.14);
+/* On-Foot Forward / Backward Ghost-Glass Buttons (Follows Screen Camera Direction) */
+.mc-foot-move {
   display: flex;
-  align-items: center;
-  justify-content: center;
-  transition: border-color 0.12s ease, background-color 0.12s ease, box-shadow 0.15s ease;
+  flex-direction: column;
+  gap: 10px;
 }
 
-.mc-joystick::before {
-  content: '';
-  position: absolute;
-  width: 64%;
-  height: 64%;
-  border-radius: 50%;
-  border: 1px dashed rgba(255, 255, 255, 0.09);
-  pointer-events: none;
-}
-
-.mc-joystick.active {
-  border-color: rgba(255, 255, 255, 0.36);
-  background: rgba(255, 255, 255, 0.07);
-}
-
-.mc-joystick.sprinting {
-  border-color: rgba(52, 211, 153, 0.5);
-  box-shadow: 0 0 16px rgba(52, 211, 153, 0.16);
-}
-
-.mc-stick-dirs {
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  color: rgba(255, 255, 255, 0.34);
+.mc-move-btn {
+  width: 64px;
+  height: 58px;
+  border-radius: 16px;
   font-size: 9px;
+  gap: 4px;
 }
 
-.mc-dir {
-  position: absolute;
-}
-
-.mc-dir-n { top: 7px; left: 50%; transform: translateX(-50%); }
-.mc-dir-s { bottom: 7px; left: 50%; transform: translateX(-50%); }
-.mc-dir-w { left: 9px; top: 50%; transform: translateY(-50%); }
-.mc-dir-e { right: 9px; top: 50%; transform: translateY(-50%); }
-
-.mc-stick-knob {
-  width: 46px;
-  height: 46px;
-  border-radius: 50%;
-  background: rgba(255, 255, 255, 0.15);
-  border: 1px solid rgba(255, 255, 255, 0.38);
-  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.22);
-  pointer-events: none;
-  will-change: transform;
+.mc-move-btn svg {
+  width: 19px;
+  height: 19px;
 }
 
 /* Vehicle / Aircraft Right Pedals (Inward, Balanced Z-RACE Style) */
@@ -1506,9 +1460,9 @@ html.force-landscape #game-viewport {
     height: 60px;
   }
 
-  html:not(.force-landscape) .mc-joystick {
-    width: 112px;
-    height: 112px;
+  html:not(.force-landscape) .mc-move-btn {
+    width: 58px;
+    height: 52px;
   }
 
   html:not(.force-landscape) .mc-pedal {

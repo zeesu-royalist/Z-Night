@@ -160,16 +160,23 @@
         <span>STATS</span>
       </button>
 
-      <!-- Bottom-Left Zone: On-Foot Joystick OR Vehicle Steer Left/Right (< >) -->
+      <!-- Bottom-Left Zone: On-Foot Forward/Back Buttons OR Vehicle Steer Left/Right (< >) -->
       <div class="mc-left-cluster">
-        <div id="mc-joystick" class="mc-joystick mc-only-foot" role="slider" aria-label="Move Joystick">
-          <div class="mc-stick-dirs" aria-hidden="true">
-            <span class="mc-dir mc-dir-n">&#9652;</span>
-            <span class="mc-dir mc-dir-e">&#9656;</span>
-            <span class="mc-dir mc-dir-s">&#9662;</span>
-            <span class="mc-dir mc-dir-w">&#9666;</span>
-          </div>
-          <div id="mc-stick-knob" class="mc-stick-knob"></div>
+        <div class="mc-foot-move mc-only-foot">
+          <button id="mc-fwd" class="mc-btn mc-move-btn" type="button" aria-label="Move Forward">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+              <line x1="12" y1="19" x2="12" y2="5" />
+              <polyline points="7 10 12 5 17 10" />
+            </svg>
+            <span>FWD</span>
+          </button>
+          <button id="mc-back" class="mc-btn mc-move-btn" type="button" aria-label="Move Backward">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+              <line x1="12" y1="5" x2="12" y2="19" />
+              <polyline points="17 14 12 19 7 14" />
+            </svg>
+            <span>BACK</span>
+          </button>
         </div>
 
         <div class="mc-steer-pair mc-only-vehicle">

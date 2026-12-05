@@ -14,12 +14,12 @@ export class MobileControls {
     this.handlers = handlers;
 
     this.root = document.getElementById('mobile-controls');
-    this.joystick = document.getElementById('mc-joystick');
-    this.stickKnob = document.getElementById('mc-stick-knob');
     this.interactBtn = document.getElementById('mc-interact');
     this.interactLabel = document.getElementById('mc-interact-label');
     this.statsBtn = document.getElementById('mc-stats');
 
+    this.btnFwd = document.getElementById('mc-fwd');
+    this.btnBack = document.getElementById('mc-back');
     this.btnLeft = document.getElementById('mc-left');
     this.btnRight = document.getElementById('mc-right');
     this.btnBrake = document.getElementById('mc-brake');
@@ -35,12 +35,7 @@ export class MobileControls {
     this.btnScope = document.getElementById('mc-scope');
     this.btnReload = document.getElementById('mc-reload');
 
-    this._stickPointerId = null;
-    this._stickCenterX = 0;
-    this._stickCenterY = 0;
-    this._stickRadius = 42;
-    this._stickSprint = false;
-    this._sprintBtnDown = false;
+    this._sprintToggled = false;
     this._cleanups = [];
 
     this._cache = {
@@ -89,6 +84,10 @@ export class MobileControls {
   }
 
   _bindAll() {
+    // On-foot camera-steered Forward / Backward buttons
+    this._bindHoldButton(this.btnFwd, 'KeyW');
+    this._bindHoldButton(this.btnBack, 'KeyS');
+
     // Vehicle steering & pedals (exact Z-RACE style bindings)
     this._bindHoldButton(this.btnLeft, 'KeyA');
     this._bindHoldButton(this.btnRight, 'KeyD');
@@ -98,12 +97,11 @@ export class MobileControls {
     this._bindHoldButton(this.btnClimb, 'Space');
     this._bindHoldButton(this.btnStop, 'Space');
 
-    // On-foot sprint & FPS combat buttons
-    this._bindHoldButton(this.btnSprint, 'ShiftLeft', {
-      onChange: (down) => {
-        this._sprintBtnDown = down;
-        this._syncFootSprint();
-      }
+    // On-foot Sprint tap-toggle & FPS combat buttons
+    this._bindTapButton(this.btnSprint, () => {
+      this._sprintToggled = !this._sprintToggled;
+      this.input.setVirtualKey('ShiftLeft', this._sprintToggled);
+      this.btnSprint?.classList.toggle('active', this._sprintToggled);
     });
     this._bindHoldButton(this.btnFire, 'KeyF', {
       dragLook: true,
@@ -130,8 +128,6 @@ export class MobileControls {
     this._bindTapButton(this.statsBtn, () => {
       this.handlers.onToggleStats?.();
     });
-
-    this._bindJoystick();
 
     const onBlur = () => this.clearHeldInputs();
     window.addEventListener('blur', onBlur);
@@ -246,130 +242,12 @@ export class MobileControls {
     });
   }
 
-  _syncFootSprint() {
-    if (this._cache.mode === 'aircraft') return;
-    const active = this._stickSprint || this._sprintBtnDown;
-    this.input.setVirtualKey('ShiftLeft', active);
-    if (this.joystick) {
-      this.joystick.classList.toggle('sprinting', this._stickSprint);
-    }
-    if (this.btnSprint) {
-      this.btnSprint.classList.toggle('active', active);
-    }
-  }
-
-  _bindJoystick() {
-    if (!this.joystick || !this.stickKnob) return;
-
-    const resetStick = () => {
-      this._stickPointerId = null;
-      this._stickSprint = false;
-      this.joystick.classList.remove('active', 'sprinting');
-      this.stickKnob.style.transform = 'translate3d(0px, 0px, 0px)';
-      this.input.setVirtualKey('KeyW', false);
-      this.input.setVirtualKey('KeyS', false);
-      this.input.setVirtualKey('KeyA', false);
-      this.input.setVirtualKey('KeyD', false);
-      this._syncFootSprint();
-    };
-
-    const updateStickFromPoint = (clientX, clientY) => {
-      const rawDx = clientX - this._stickCenterX;
-      const rawDy = clientY - this._stickCenterY;
-      const rotated = MobileControls.isRotatedLandscape();
-      let dx = rotated ? rawDy : rawDx;
-      let dy = rotated ? -rawDx : rawDy;
-      const dist = Math.hypot(dx, dy);
-      const maxR = this._stickRadius;
-      if (dist > maxR && dist > 0.001) {
-        const clampScale = maxR / dist;
-        dx *= clampScale;
-        dy *= clampScale;
-      }
-
-      this.stickKnob.style.transform = `translate3d(${dx.toFixed(1)}px, ${dy.toFixed(1)}px, 0px)`;
-      const nx = dx / maxR;
-      const ny = dy / maxR;
-      const dead = 0.22;
-
-      this.input.setVirtualKey('KeyW', ny < -dead);
-      this.input.setVirtualKey('KeyS', ny > dead);
-      this.input.setVirtualKey('KeyA', nx < -dead);
-      this.input.setVirtualKey('KeyD', nx > dead);
-
-      // Smooth outer-ring auto-sprint when exploring on foot
-      const pullRatio = Math.min(1, dist / maxR);
-      const nextStickSprint = !this._cache.isAimMode && pullRatio > 0.82;
-      if (nextStickSprint !== this._stickSprint) {
-        this._stickSprint = nextStickSprint;
-        this._syncFootSprint();
-      }
-    };
-
-    const onDown = (e) => {
-      if (this._stickPointerId !== null) return;
-      e.preventDefault();
-      e.stopPropagation();
-      const rect = this.joystick.getBoundingClientRect();
-      this._stickCenterX = rect.left + rect.width * 0.5;
-      this._stickCenterY = rect.top + rect.height * 0.5;
-      this._stickRadius = Math.max(28, rect.width * 0.34);
-      this._stickPointerId = e.pointerId;
-      this.joystick.classList.add('active');
-      updateStickFromPoint(e.clientX, e.clientY);
-      try {
-        this.joystick.setPointerCapture(e.pointerId);
-      } catch {
-        // Ignore synthetic capture error
-      }
-    };
-
-    const onMove = (e) => {
-      if (e.pointerId !== this._stickPointerId) return;
-      e.preventDefault();
-      updateStickFromPoint(e.clientX, e.clientY);
-    };
-
-    const onUp = (e) => {
-      if (e.pointerId !== this._stickPointerId) return;
-      e.stopPropagation();
-      resetStick();
-      try {
-        if (this.joystick.hasPointerCapture?.(e.pointerId)) {
-          this.joystick.releasePointerCapture(e.pointerId);
-        }
-      } catch {
-        // Ignore release error
-      }
-    };
-
-    this.joystick.addEventListener('pointerdown', onDown);
-    this.joystick.addEventListener('pointermove', onMove);
-    this.joystick.addEventListener('pointerup', onUp);
-    this.joystick.addEventListener('pointercancel', onUp);
-    this.joystick.addEventListener('lostpointercapture', resetStick);
-    this.joystick.addEventListener('contextmenu', (e) => e.preventDefault());
-
-    this._cleanups.push(() => {
-      resetStick();
-      this.joystick.removeEventListener('pointerdown', onDown);
-      this.joystick.removeEventListener('pointermove', onMove);
-      this.joystick.removeEventListener('pointerup', onUp);
-      this.joystick.removeEventListener('pointercancel', onUp);
-      this.joystick.removeEventListener('lostpointercapture', resetStick);
-    });
-  }
-
   /**
    * Release all held touch keys cleanly (used on zone transition or vehicle enter/exit).
    */
   clearHeldInputs() {
-    this._stickPointerId = null;
-    this._stickSprint = false;
-    this._sprintBtnDown = false;
-    if (this.joystick) this.joystick.classList.remove('active', 'sprinting');
+    this._sprintToggled = false;
     if (this.btnSprint) this.btnSprint.classList.remove('active');
-    if (this.stickKnob) this.stickKnob.style.transform = 'translate3d(0px, 0px, 0px)';
     const pressedButtons = this.root?.querySelectorAll('.mc-btn.pressed');
     pressedButtons?.forEach((b) => b.classList.remove('pressed'));
     for (const code of ['KeyW', 'KeyS', 'KeyA', 'KeyD', 'ShiftLeft', 'Space', 'KeyF']) {

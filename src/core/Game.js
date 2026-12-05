@@ -625,6 +625,10 @@ export class Game {
       this.camera.setFirstPersonMode(shootingActive);
     }
 
+    const useCameraHeading = Boolean(
+      this.input && (MobileControls.isMobileScreen() || this.input.hasVirtualMovement())
+    );
+
     if (this.hero) {
       if (this.activeZone === 'city' && !inVehicleBeforeTick && !this.isDead) {
         this.hero.group.visible = !shootingActive;
@@ -640,7 +644,9 @@ export class Game {
             this.input,
             this.activeZone === 'city' ? this.carManager : null,
             this.activeZone === 'city' ? this.helicopterManager : null,
-            this.activeZone === 'city' ? this.planeManager : null
+            this.activeZone === 'city' ? this.planeManager : null,
+            this.camera ? this.camera.yaw : 0,
+            useCameraHeading
           );
         }
       }
@@ -754,7 +760,7 @@ export class Game {
         this.hero.group.visible = !m4ActiveNow;
       }
     }
-    this.camera.update(dt, this.hero, this.input, activeWorld, activeVehicle, isAimingNow);
+    this.camera.update(dt, this.hero, this.input, activeWorld, activeVehicle, isAimingNow, useCameraHeading);
 
     if (this.mobileControls) {
       let interactLabel = '';
