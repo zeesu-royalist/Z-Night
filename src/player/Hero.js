@@ -432,7 +432,7 @@ export class Hero {
           Math.sin(targetYaw - this.facingYaw),
           Math.cos(targetYaw - this.facingYaw)
         );
-        this.facingYaw += angleDiff * (1 - Math.exp(-16 * dt));
+        this.facingYaw += angleDiff * (1 - Math.exp(-22 * dt));
         this.facingYaw = Math.atan2(Math.sin(this.facingYaw), Math.cos(this.facingYaw));
         this.group.rotation.y = this.facingYaw;
         this._moveDir.set(Math.sin(cameraYaw) * fwdAxis, 0, Math.cos(cameraYaw) * fwdAxis);

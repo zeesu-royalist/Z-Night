@@ -36,7 +36,7 @@ export class InputManager {
     this._lastTouchX = 0;
     this._lastTouchY = 0;
     this._pinchDist = 0;
-    this.touchLookSensitivity = 0.0062;
+    this.touchLookSensitivity = 0.0105;
 
     // Reusable movement axis output
     this.moveInput = {
@@ -308,15 +308,16 @@ export class InputManager {
   }
 
   onTouchStart(event) {
-    if (event.touches.length === 2) {
-      const a = event.touches[0];
-      const b = event.touches[1];
+    if (event.targetTouches.length === 2 && this.virtualKeys.size === 0) {
+      const a = event.targetTouches[0];
+      const b = event.targetTouches[1];
       this._pinchDist = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
       this._lookTouchId = null;
       this.isDragging = false;
       event.preventDefault();
       return;
     }
+    this._pinchDist = 0;
     if (this._lookTouchId === null && event.changedTouches.length > 0) {
       const t = event.changedTouches[0];
       this._lookTouchId = t.identifier;
@@ -328,9 +329,9 @@ export class InputManager {
   }
 
   onTouchMove(event) {
-    if (event.touches.length === 2 && this._pinchDist > 0) {
-      const a = event.touches[0];
-      const b = event.touches[1];
+    if (event.targetTouches.length === 2 && this._pinchDist > 0 && this.virtualKeys.size === 0) {
+      const a = event.targetTouches[0];
+      const b = event.targetTouches[1];
       const dist = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
       const diff = this._pinchDist - dist;
       this._pinchDist = dist;
@@ -342,14 +343,14 @@ export class InputManager {
     for (let i = 0; i < event.changedTouches.length; i++) {
       const t = event.changedTouches[i];
       if (t.identifier === this._lookTouchId) {
-        const rawDx = Math.max(-80, Math.min(80, t.clientX - this._lastTouchX));
-        const rawDy = Math.max(-80, Math.min(80, t.clientY - this._lastTouchY));
+        const rawDx = Math.max(-85, Math.min(85, t.clientX - this._lastTouchX));
+        const rawDy = Math.max(-85, Math.min(85, t.clientY - this._lastTouchY));
         this._lastTouchX = t.clientX;
         this._lastTouchY = t.clientY;
         const rotated = document.documentElement.classList.contains('force-landscape');
         const dx = rotated ? rawDy : rawDx;
         const dy = rotated ? -rawDx : rawDy;
-        const sens = this.fpsPointerMode ? this.fpsSensitivity * 1.12 : this.touchLookSensitivity;
+        const sens = this.fpsPointerMode ? this.fpsSensitivity * 1.45 : this.touchLookSensitivity;
         this._mouseDeltaX += dx * sens;
         this._mouseDeltaY += dy * sens;
         this.isDragging = true;
@@ -360,13 +361,19 @@ export class InputManager {
   }
 
   onTouchEnd(event) {
-    if (event.touches.length < 2) {
+    if (event.targetTouches.length < 2) {
       this._pinchDist = 0;
     }
     for (let i = 0; i < event.changedTouches.length; i++) {
       if (event.changedTouches[i].identifier === this._lookTouchId) {
         this._lookTouchId = null;
-        if (!this.isLeftDown && !this.isRightDown) {
+        if (event.targetTouches.length === 1) {
+          const rem = event.targetTouches[0];
+          this._lookTouchId = rem.identifier;
+          this._lastTouchX = rem.clientX;
+          this._lastTouchY = rem.clientY;
+          this.isDragging = !this.fpsPointerMode;
+        } else if (!this.isLeftDown && !this.isRightDown) {
           this.isDragging = false;
         }
         break;
