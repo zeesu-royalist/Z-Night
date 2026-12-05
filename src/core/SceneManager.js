@@ -31,7 +31,7 @@ export class SceneManager {
    * zenith gradient, Sun/Moon discs, sunset scatter, and twinkling night stars.
    */
   _createSkyDome() {
-    const skyGeo = new THREE.SphereGeometry(460, 24, 16);
+    const skyGeo = new THREE.SphereGeometry(740, 24, 16);
     const skyMat = new THREE.ShaderMaterial({
       side: THREE.BackSide,
       depthWrite: false,
@@ -186,34 +186,48 @@ export class SceneManager {
     pmrem.compileEquirectangularShader();
 
     const envScene = new THREE.Scene();
-    envScene.background = new THREE.Color(0xc8d4de);
+    envScene.background = new THREE.Color(0x98afc4);
 
-    const skyGeo = new THREE.SphereGeometry(20, 12, 8);
-    const skyMat = new THREE.MeshBasicMaterial({ color: 0xdce8f2, side: THREE.BackSide });
+    // Rich sky-zenith -> pale horizon -> dark urban ground bounce for crisp PBR vehicle & glass reflections
+    const skyMat = new THREE.ShaderMaterial({
+      side: THREE.BackSide,
+      vertexShader: `
+        varying vec3 vDir;
+        void main() {
+          vDir = normalize(position);
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: `
+        varying vec3 vDir;
+        void main() {
+          float y = vDir.y;
+          vec3 zenith = vec3(0.28, 0.46, 0.68);
+          vec3 horizon = vec3(0.84, 0.87, 0.90);
+          vec3 ground = vec3(0.22, 0.23, 0.25);
+          vec3 col = y >= 0.0
+            ? mix(horizon, zenith, smoothstep(0.0, 0.65, y))
+            : mix(horizon * 0.72, ground, smoothstep(0.0, -0.32, y));
+          gl_FragColor = vec4(col, 1.0);
+        }
+      `
+    });
+    const skyGeo = new THREE.SphereGeometry(20, 16, 12);
     envScene.add(new THREE.Mesh(skyGeo, skyMat));
 
-    const groundGeo = new THREE.PlaneGeometry(40, 40);
-    const groundMat = new THREE.MeshBasicMaterial({ color: 0x76726a, side: THREE.DoubleSide });
-    const groundMesh = new THREE.Mesh(groundGeo, groundMat);
-    groundMesh.rotation.x = Math.PI / 2;
-    groundMesh.position.y = -4;
-    envScene.add(groundMesh);
-
-    const sunDiscGeo = new THREE.CircleGeometry(3.5, 12);
-    const sunDiscMat = new THREE.MeshBasicMaterial({ color: 0xfff3db, side: THREE.DoubleSide });
+    const sunDiscGeo = new THREE.CircleGeometry(2.8, 16);
+    const sunDiscMat = new THREE.MeshBasicMaterial({ color: 0xfff6e0, side: THREE.DoubleSide });
     const sunDisc = new THREE.Mesh(sunDiscGeo, sunDiscMat);
     sunDisc.position.set(8, 14, 10);
     sunDisc.lookAt(0, 0, 0);
     envScene.add(sunDisc);
 
-    this.envRenderTarget = pmrem.fromScene(envScene, 0.04);
+    this.envRenderTarget = pmrem.fromScene(envScene, 0.035);
     this.scene.environment = this.envRenderTarget.texture;
     this.scene.environmentIntensity = 0.88;
 
     skyGeo.dispose();
     skyMat.dispose();
-    groundGeo.dispose();
-    groundMat.dispose();
     sunDiscGeo.dispose();
     sunDiscMat.dispose();
     pmrem.dispose();

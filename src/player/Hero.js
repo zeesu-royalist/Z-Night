@@ -360,7 +360,62 @@ export class Hero {
    * @param {import('../core/InputManager.js').InputManager} input
    * @param {import('../world/CarManager.js').CarManager|null} [carManager]
    */
-  update(dt, input, carManager = null) {
+  /**
+   * First-person WASD locomotion (W/S forward/back, A/D strafe) aligned to camera yaw.
+   */
+  updateFirstPerson(dt, input, cameraYaw, carManager = null, helicopterManager = null, planeManager = null) {
+    if (this.inVehicle) return;
+
+    this.facingYaw = cameraYaw;
+    this.group.rotation.y = this.facingYaw;
+
+    const moveInput = input.getMovementInput();
+    const fwdAxis = (moveInput.forward ? 1 : 0) - (moveInput.backward ? 1 : 0);
+    const strafeAxis = (moveInput.left ? 1 : 0) - (moveInput.right ? 1 : 0);
+
+    if (fwdAxis !== 0 || strafeAxis !== 0) {
+      const sinY = Math.sin(this.facingYaw);
+      const cosY = Math.cos(this.facingYaw);
+      const dirX = sinY * fwdAxis + cosY * strafeAxis;
+      const dirZ = cosY * fwdAxis - sinY * strafeAxis;
+      const len = Math.hypot(dirX, dirZ) || 1;
+      this._moveDir.set(dirX / len, 0, dirZ / len);
+
+      const targetSpeed = moveInput.sprint ? this.sprintSpeed : this.runSpeed;
+      this.currentSpeed = THREE.MathUtils.lerp(this.currentSpeed, targetSpeed, 1 - Math.exp(-14 * dt));
+
+      this._moveDelta.copy(this._moveDir).multiplyScalar(this.currentSpeed * dt);
+      this.world.resolveHorizontalCollision(this.group.position, this._moveDelta, this.collisionRadius);
+      this.group.position.x += this._moveDelta.x;
+      this.group.position.z += this._moveDelta.z;
+
+      if (carManager) {
+        carManager.resolveCarCollisions(this.group.position, this.collisionRadius);
+      }
+      if (helicopterManager) {
+        helicopterManager.resolveCollisions(this.group.position, this.collisionRadius);
+      }
+      if (planeManager) {
+        planeManager.resolveCollisions(this.group.position, this.collisionRadius);
+      }
+
+      const groundY = this.world.getGroundHeight(
+        this.group.position.x,
+        this.group.position.z,
+        this.group.position.y + 0.85
+      );
+      if (groundY !== null) {
+        this.group.position.y = THREE.MathUtils.lerp(this.group.position.y, groundY, 1 - Math.exp(-18 * dt));
+      }
+      this.isMoving = true;
+    } else {
+      this.currentSpeed *= Math.exp(-16 * dt);
+      if (this.currentSpeed < 0.05) this.currentSpeed = 0;
+      this.isMoving = false;
+    }
+  }
+
+  update(dt, input, carManager = null, helicopterManager = null, planeManager = null) {
     if (this.inVehicle) return;
 
     const moveInput = input.getMovementInput();
@@ -409,6 +464,12 @@ export class Hero {
 
       if (carManager) {
         carManager.resolveCarCollisions(this.group.position, this.collisionRadius);
+      }
+      if (helicopterManager) {
+        helicopterManager.resolveCollisions(this.group.position, this.collisionRadius);
+      }
+      if (planeManager) {
+        planeManager.resolveCollisions(this.group.position, this.collisionRadius);
       }
 
       // Ground height follow

@@ -15,14 +15,17 @@ export class City {
    * @param {object} gltf - Loaded city GLTF
    * @param {number} [maxAnisotropy=4]
    */
-  constructor(scene, gltf, maxAnisotropy = 4) {
+  constructor(scene, gltf, maxAnisotropy = 4, autoBuildBVH = true) {
     this.scene = scene;
     this.model = gltf.scene;
     this.maxAnisotropy = maxAnisotropy;
+    this._autoBuildBVH = autoBuildBVH;
 
     this.boundingBox = new THREE.Box3();
     this.groundBVH = null;
     this.obstacleBVH = null;
+    this._groundMeshes = [];
+    this._obstacleMeshes = [];
 
     // Reusable hit struct (zero per-frame allocations)
     this._hit = { distance: 0, x: 0, y: 0, z: 0, nx: 0, ny: 1, nz: 0 };
@@ -89,18 +92,37 @@ export class City {
       }
     });
 
-    // Build O(log N) flat BVH acceleration structures once at startup
-    const t0 = performance.now();
-    this.groundBVH = new SpatialBVH(groundMeshes);
-    this.obstacleBVH = new SpatialBVH(obstacleMeshes);
-    const buildMs = (performance.now() - t0).toFixed(1);
-
-    console.log(
-      `[City] Static matrices frozen | Meshes: ${meshCount} (${groundMeshes.length} ground, ${obstacleMeshes.length} obstacles) | BVH built in ${buildMs}ms`
-    );
+    // Retain base lists cleanly so adjacent Airport expansion merges into one unified BVH
+    this._groundMeshes = groundMeshes;
+    this._obstacleMeshes = obstacleMeshes;
+    if (this._autoBuildBVH) {
+      this._rebuildBVH();
+    }
 
     this._createSafeHouseReturnMarker();
     this.scene.add(this.model);
+  }
+
+  _rebuildBVH() {
+    const t0 = performance.now();
+    this.groundBVH?.dispose();
+    this.obstacleBVH?.dispose();
+    this.groundBVH = new SpatialBVH(this._groundMeshes);
+    this.obstacleBVH = new SpatialBVH(this._obstacleMeshes);
+    const buildMs = (performance.now() - t0).toFixed(1);
+    console.log(
+      `[City] BVH rebuilt (${this._groundMeshes.length} ground, ${this._obstacleMeshes.length} obstacles) in ${buildMs}ms`
+    );
+  }
+
+  /**
+   * Merge adjacent static world zone meshes (e.g. Airport) into City's single BVH & bounds.
+   */
+  attachExternalEnvironment(extraGroundMeshes, extraObstacleMeshes, extraBounds) {
+    if (extraGroundMeshes?.length) this._groundMeshes.push(...extraGroundMeshes);
+    if (extraObstacleMeshes?.length) this._obstacleMeshes.push(...extraObstacleMeshes);
+    if (extraBounds && !extraBounds.isEmpty()) this.boundingBox.union(extraBounds);
+    this._rebuildBVH();
   }
 
   _createSafeHouseReturnMarker() {

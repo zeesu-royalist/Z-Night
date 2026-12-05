@@ -12,7 +12,29 @@ const TARGET_HEIGHTS = [0.71, 0.69, 0.67, 0.72, 0.70];
 const MIN_CAR_RAM_SPEED = 4.6;
 const KNOCKDOWN_HOLD_SECONDS = 3.6;
 const KNOCKDOWN_RISE_SECONDS = 1.1;
+const DEAD_HOLD_SECONDS = 2.8;
+const DEAD_FADE_SECONDS = 1.3;
 const GROUND_SAMPLE_DIST_SQ = 0.05; // Re-raycast terrain only after >= ~0.22m horizontal travel
+
+const HITBOX_TIERS = [
+  { yOffset: 0.60, radiusSq: 0.14 * 0.14, isHeadshot: true },
+  { yOffset: 0.41, radiusSq: 0.22 * 0.22, isHeadshot: false },
+  { yOffset: 0.21, radiusSq: 0.21 * 0.21, isHeadshot: false }
+];
+
+function raySphereDistance(ox, oy, oz, dx, dy, dz, sx, sy, sz, radiusSq, minDist, maxDist) {
+  const ocx = ox - sx;
+  const ocy = oy - sy;
+  const ocz = oz - sz;
+  const b = ocx * dx + ocy * dy + ocz * dz;
+  const c = ocx * ocx + ocy * ocy + ocz * ocz - radiusSq;
+  const disc = b * b - c;
+  if (disc < 0) return -1;
+  const sqrtD = Math.sqrt(disc);
+  let t = -b - sqrtD;
+  if (t < minDist) t = -b + sqrtD;
+  return t >= minDist && t <= maxDist ? t : -1;
+}
 
 function lerpAngle(current, target, alpha) {
   let diff = ((target - current + Math.PI) % (Math.PI * 2)) - Math.PI;
@@ -81,6 +103,8 @@ export class ZombieManager {
     this._delta = new THREE.Vector3();
     this._probe = new THREE.Vector3();
     this._side = new THREE.Vector3();
+    this._rayHitPoint = new THREE.Vector3();
+    this._rayHit = { zombie: null, distance: 0, isHeadshot: false, hitPoint: this._rayHitPoint };
     this._shadowMat4 = new THREE.Matrix4();
     this._shadowPos = new THREE.Vector3();
     this._shadowScale = new THREE.Vector3();
@@ -251,6 +275,9 @@ export class ZombieManager {
       action,
       active: false,
       state: 'inactive',
+      hp: 100,
+      maxHp: 100,
+      deadAge: 0,
       pos: new THREE.Vector3(),
       yaw: 0,
       lastGroundX: Infinity,
@@ -293,10 +320,6 @@ export class ZombieManager {
   }
 
   getActiveCount() {
-    return this._activeCount;
-  }
-
-  getTotalVisibleCount() {
     return this._activeCount;
   }
 
@@ -390,6 +413,13 @@ export class ZombieManager {
 
       z.hitCooldown = Math.max(0, z.hitCooldown - clampedDt);
 
+      // Shot dead: collapse flat onto asphalt, rest briefly, then fade smoothly back to pool
+      if (z.state === 'dead') {
+        this._updateDeadFade(z, clampedDt);
+        if (z.active) shadowCount = this._writeShadowInstance(shadowCount, z, dist);
+        continue;
+      }
+
       // Knocked down by high-speed bumper hit: slide, lie flat, then get back up cleanly
       if (z.state === 'knockdown') {
         this._updateKnockdown(z, clampedDt);
@@ -415,9 +445,9 @@ export class ZombieManager {
         z.yaw = lerpAngle(z.yaw, Math.atan2(dx, dz), Math.min(1, clampedDt * 12));
 
         if (z.attackCooldown <= 0) {
-          z.attackCooldown = inVehicle ? 1.45 : 1.25;
+          z.attackCooldown = inVehicle ? 1.55 : 1.45;
           z.attackAnimTimer = 0.42;
-          if (!inVehicle && onAttackHero) onAttackHero(13, z);
+          if (!inVehicle && onAttackHero) onAttackHero(9, z);
         }
       } else if (sensesHero) {
         z.state = 'chase';
@@ -490,6 +520,12 @@ export class ZombieManager {
       }
 
       z.retreatTimer += clampedDt;
+
+      if (z.state === 'dead') {
+        this._updateDeadFade(z, clampedDt);
+        if (z.active) shadowCount = this._writeShadowInstance(shadowCount, z, dist);
+        continue;
+      }
 
       if (z.state === 'knockdown') {
         z.knockdownFactor = Math.max(0, z.knockdownFactor - clampedDt * 2.2);
@@ -593,6 +629,125 @@ export class ZombieManager {
     z.visualRoot.rotation.x = -1.52 * f;
     z.visualRoot.position.y = 0.10 * f;
     z.visualRoot.position.z = 0.26 * f;
+  }
+
+  _updateDeadFade(z, clampedDt) {
+    z.deadAge += clampedDt;
+
+    if (z.stunVel.lengthSq() > 0.01) {
+      this._delta.copy(z.stunVel).multiplyScalar(clampedDt);
+      z.stunVel.multiplyScalar(0.82);
+      this.city.resolveHorizontalCollision(z.pos, this._delta, ZOMBIE_COLLISION_RADIUS);
+      z.pos.add(this._delta);
+      this._snapGroundHeight(z);
+      z.root.position.copy(z.pos);
+    }
+
+    if (z.deadAge < 0.36) {
+      z.knockdownFactor = Math.min(1, z.deadAge / 0.36);
+      z.action.paused = false;
+      z.action.timeScale = 0.22;
+      this._applyKnockdownPose(z, 0.92);
+      z.mixer.update(clampedDt);
+    } else if (!z.action.paused) {
+      z.knockdownFactor = 1;
+      this._applyKnockdownPose(z, 0.92);
+      z.action.paused = true;
+    }
+
+    if (z.deadAge >= DEAD_HOLD_SECONDS) {
+      const fadeT = (z.deadAge - DEAD_HOLD_SECONDS) / DEAD_FADE_SECONDS;
+      z.scaleBlend = Math.max(0, 1 - fadeT);
+      z.root.scale.setScalar(Math.max(0.001, z.scaleBlend));
+      if (fadeT >= 1.0) {
+        this._deactivateZombie(z);
+      }
+    }
+  }
+
+  /**
+   * Analytical bullet ray-vs-hitbox check (head + torso spheres) across active zombies.
+   * Uses forward XZ projection broad-phase culling and pre-allocated hit output (0 GC/frame).
+   */
+  raycastBulletHit(rayOrigin, rayDir, minDist = 0.25, maxDist = 68.0) {
+    if (this._activeCount === 0) return null;
+    let bestT = maxDist;
+    let bestZombie = null;
+    let bestIsHeadshot = false;
+
+    const ox = rayOrigin.x;
+    const oy = rayOrigin.y;
+    const oz = rayOrigin.z;
+    const dx = rayDir.x;
+    const dy = rayDir.y;
+    const dz = rayDir.z;
+
+    for (let i = 0; i < this.pool.length; i++) {
+      const z = this.pool[i];
+      if (!z.active || z.state === 'dead') continue;
+
+      const zx = z.pos.x;
+      const zy = z.pos.y;
+      const zz = z.pos.z;
+
+      // Fast broad-phase projection reject along ray direction
+      const proj = (zx - ox) * dx + (zz - oz) * dz;
+      if (proj < minDist - 0.35 || proj > bestT + 0.35) continue;
+
+      const crouchFactor = z.state === 'knockdown' ? (1 - 0.72 * z.knockdownFactor) : 1.0;
+
+      for (let k = 0; k < HITBOX_TIERS.length; k++) {
+        const tier = HITBOX_TIERS[k];
+        const t = raySphereDistance(
+          ox, oy, oz, dx, dy, dz,
+          zx, zy + tier.yOffset * crouchFactor, zz,
+          tier.radiusSq, minDist, bestT
+        );
+        if (t > 0 && t < bestT) {
+          bestT = t;
+          bestZombie = z;
+          bestIsHeadshot = tier.isHeadshot;
+        }
+      }
+    }
+
+    if (!bestZombie) return null;
+    this._rayHitPoint.set(ox + dx * bestT, oy + dy * bestT, oz + dz * bestT);
+    this._rayHit.zombie = bestZombie;
+    this._rayHit.distance = bestT;
+    this._rayHit.isHeadshot = bestIsHeadshot;
+    return this._rayHit;
+  }
+
+  /**
+   * Apply gunshot damage to a zombie; triggers stagger or fatal collapse + smooth fade-out.
+   */
+  damageZombie(z, damage, dirX = 0, dirZ = 0, isHeadshot = false) {
+    if (!z || !z.active || z.state === 'dead') {
+      return { killed: false, isHeadshot: false };
+    }
+
+    z.hp = Math.max(0, z.hp - damage);
+    if (z.hp <= 0) {
+      z.state = 'dead';
+      z.deadAge = 0;
+      z.knockdownAge = 0;
+      z.knockdownFactor = 0;
+      z.stumbleTimer = 0;
+      z.attackAnimTimer = 0;
+      const push = isHeadshot ? 3.8 : 2.8;
+      z.stunVel.set(dirX * push, 0, dirZ * push);
+      return { killed: true, isHeadshot };
+    }
+
+    if (z.state !== 'knockdown') {
+      z.stumbleTimer = 0.26;
+      this._delta.set(dirX * 0.12, 0, dirZ * 0.12);
+      this.city.resolveHorizontalCollision(z.pos, this._delta, ZOMBIE_COLLISION_RADIUS);
+      z.pos.add(this._delta);
+      if (z.state === 'wander') z.state = 'chase';
+    }
+    return { killed: false, isHeadshot };
   }
 
   _handleVehicleContact(z, index, dx, dz, dist, carBodyRadius, speedMag, carMoveX, carMoveZ) {
@@ -771,6 +926,9 @@ export class ZombieManager {
       z.active = true;
       this._activeCount++;
       z.state = 'wander';
+      z.hp = 100;
+      z.maxHp = 100;
+      z.deadAge = 0;
       z.pos.set(sx, gy, sz);
       z.lastGroundX = sx;
       z.lastGroundZ = sz;
@@ -806,6 +964,8 @@ export class ZombieManager {
     }
     z.active = false;
     z.state = 'inactive';
+    z.hp = 100;
+    z.deadAge = 0;
     z.lastGroundX = Infinity;
     z.lastGroundZ = Infinity;
     z.knockdownAge = 0;

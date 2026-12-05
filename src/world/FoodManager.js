@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { cellHash, gridHash, collectOpenCitySpots } from './CityPickupUtils.js';
 
 const FOOD_META = {
   bread: ['Rye Bread', 20, 0.11],
@@ -30,8 +31,6 @@ const FOOD_META = {
 const TARGET_FOODS = 225;
 const VISIBLE_RADIUS_SQ = 52 * 52;
 const STREAM_STEP_SQ = 10 * 10;
-const WALL_DIRS = [[1, 0], [-1, 0], [0, 1], [0, -1]];
-const gridHash = (x, z, cell) => (((Math.floor(x / cell) + 512) & 0x3ff) | (((Math.floor(z / cell) + 512) & 0x3ff) << 10));
 
 /**
  * FoodManager
@@ -66,10 +65,10 @@ export class FoodManager {
     this.rations = 0;
     this.collectedCount = 0;
 
-    this._hit = { distance: 0, x: 0, y: 0, z: 0, nx: 0, ny: 1, nz: 0 };
     this._dummy = new THREE.Object3D();
     this._lastStreamPos = new THREE.Vector3(1e6, 0, 1e6);
     this._occupiedCells = new Set();
+    this._collectDetail = { label: '', nutrition: 0, gained: 0, storedRation: false, food: 0, rations: 0, collectedCount: 0 };
     this._pickupListeners = new Set();
   }
 
@@ -147,55 +146,11 @@ export class FoodManager {
   }
 
   _buildCandidatePool() {
-    const b = this.city.boundingBox;
-    const heroSpawn = this.city.getStreetSpawnPoint();
-    const step = 9.5;
-
-    for (let gx = b.min.x + 8; gx <= b.max.x - 8; gx += step) {
-      for (let gz = b.min.z + 8; gz <= b.max.z - 8; gz += step) {
-        const x = gx + (Math.random() - 0.5) * 7.5;
-        const z = gz + (Math.random() - 0.5) * 7.5;
-        const dx = x - heroSpawn.x;
-        const dz = z - heroSpawn.z;
-        if (dx * dx + dz * dz < 14 * 14) continue;
-
-        const gy = this.city.getGroundHeight(x, z, 80);
-        if (gy !== null && this._isSpotOpen(x, gy, z)) {
-          this.candidatePool.push({ x, y: gy, z });
-        }
-      }
-    }
-  }
-
-  _isSpotOpen(x, groundY, z) {
-    // Check cheap spatial car grid first before BVH raycasts
-    if (this.carManager?.carGrid) {
-      const cx = Math.floor(x / this.carManager.carCellSize);
-      const cz = Math.floor(z / this.carManager.carCellSize);
-      for (let ox = -1; ox <= 1; ox++) {
-        for (let oz = -1; oz <= 1; oz++) {
-          const cars = this.carManager.carGrid.get((((cx + ox + 512) & 0x3ff) | (((cz + oz + 512) & 0x3ff) << 10)));
-          if (!cars) continue;
-          for (let i = 0; i < cars.length; i++) {
-            const cp = cars[i].group.position;
-            const r = cars[i].radius + 0.35;
-            const dx = x - cp.x;
-            const dz = z - cp.z;
-            if (dx * dx + dz * dz < r * r) return false;
-          }
-        }
-      }
-    }
-
-    const bvh = this.city.obstacleBVH;
-    if (!bvh) return true;
-    if (bvh.raycast(x, 80, z, 0, -1, 0, 0, 80 - (groundY + 0.12), this._hit)) return false;
-
-    const py = groundY + 0.28;
-    for (let i = 0; i < 4; i++) {
-      if (bvh.raycast(x, py, z, WALL_DIRS[i][0], 0, WALL_DIRS[i][1], 0, 0.45, this._hit)) return false;
-    }
-    return true;
+    this.candidatePool = collectOpenCitySpots(this.city, this.carManager, {
+      step: 9.5,
+      minHeroDist: 14,
+      spread: 7.5
+    });
   }
 
   /**
@@ -328,8 +283,14 @@ export class FoodManager {
   }
 
   _emitCollect(label, nutrition, gained, storedRation) {
-    const detail = { label, nutrition, gained, storedRation, food: this.food, rations: this.rations, collectedCount: this.collectedCount };
-    this._pickupListeners.forEach((cb) => cb(detail));
+    this._collectDetail.label = label;
+    this._collectDetail.nutrition = nutrition;
+    this._collectDetail.gained = gained;
+    this._collectDetail.storedRation = storedRation;
+    this._collectDetail.food = this.food;
+    this._collectDetail.rations = this.rations;
+    this._collectDetail.collectedCount = this.collectedCount;
+    for (const cb of this._pickupListeners) cb(this._collectDetail);
   }
 
   collectItem(item) {
@@ -387,7 +348,7 @@ export class FoodManager {
 
     for (let ox = -1; ox <= 1; ox++) {
       for (let oz = -1; oz <= 1; oz++) {
-        const bucket = this.foodGrid.get((((cx + ox + 512) & 0x3ff) | (((cz + oz + 512) & 0x3ff) << 10)));
+        const bucket = this.foodGrid.get(cellHash(cx + ox, cz + oz));
         if (!bucket) continue;
 
         for (let i = 0; i < bucket.length; i++) {
@@ -442,5 +403,6 @@ export class FoodManager {
     this.candidatePool = [];
     this.foodGrid.clear();
     this._occupiedCells.clear();
+    this._pickupListeners.clear();
   }
 }

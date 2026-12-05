@@ -482,6 +482,12 @@ body {
   display: none;
 }
 
+.rations-badge.medkits-badge {
+  color: #fecdd3;
+  background: rgba(244, 63, 94, 0.22);
+  border-color: rgba(244, 63, 94, 0.45);
+}
+
 .survival-track {
   width: 100%;
   height: 6px;
@@ -528,6 +534,11 @@ body {
   opacity: 0;
   transform: translateX(-50%) translateY(6px);
   pointer-events: none;
+}
+
+.food-toast.heal {
+  border-color: rgba(244, 63, 94, 0.55);
+  color: #fecdd3;
 }
 
 .survival-track-gap {
@@ -633,6 +644,254 @@ body {
   color: #fff;
 }
 
+/* Tactical Crosshair & Hitmarker */
+.crosshair {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 22px;
+  height: 22px;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+  z-index: 25;
+  transition: transform 0.08s ease-out, opacity 0.15s ease;
+}
+
+.crosshair.hidden {
+  opacity: 0;
+  visibility: hidden;
+}
+
+.crosshair.recoil {
+  transform: translate(-50%, -50%) scale(1.38);
+}
+
+.crosshair.aiming .ch-tick {
+  background: #34d399;
+}
+
+.crosshair.on-target .ch-tick {
+  background: #ef4444;
+  box-shadow: 0 0 6px rgba(239, 68, 68, 0.9);
+}
+
+.crosshair.on-target .ch-dot {
+  background: #ef4444;
+}
+
+.hit-callout {
+  position: absolute;
+  top: -22px;
+  left: 50%;
+  transform: translateX(-50%);
+  font-family: var(--font-mono);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 1px;
+  white-space: nowrap;
+  color: #fde047;
+  text-shadow: 0 1px 6px rgba(0, 0, 0, 0.95);
+  pointer-events: none;
+}
+
+.hit-callout.kill {
+  color: #f87171;
+}
+
+.hit-callout.hidden {
+  display: none;
+}
+
+.ch-tick {
+  position: absolute;
+  background: rgba(248, 250, 252, 0.86);
+  box-shadow: 0 0 4px rgba(0, 0, 0, 0.8);
+}
+
+.ch-top {
+  width: 2px;
+  height: 5px;
+  top: 0;
+  left: 10px;
+}
+
+.ch-bottom {
+  width: 2px;
+  height: 5px;
+  bottom: 0;
+  left: 10px;
+}
+
+.ch-left {
+  width: 5px;
+  height: 2px;
+  left: 0;
+  top: 10px;
+}
+
+.ch-right {
+  width: 5px;
+  height: 2px;
+  right: 0;
+  top: 10px;
+}
+
+.ch-dot {
+  position: absolute;
+  width: 3px;
+  height: 3px;
+  border-radius: 50%;
+  background: #fbbf24;
+  top: 9.5px;
+  left: 9.5px;
+}
+
+.hitmarker {
+  position: absolute;
+  inset: -4px;
+  opacity: 0.95;
+  pointer-events: none;
+}
+
+.hitmarker::before,
+.hitmarker::after {
+  content: '';
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 18px;
+  height: 2px;
+  background: #f8fafc;
+  box-shadow: 0 0 6px rgba(0, 0, 0, 0.85);
+}
+
+.hitmarker::before {
+  transform: translate(-50%, -50%) rotate(45deg);
+}
+
+.hitmarker::after {
+  transform: translate(-50%, -50%) rotate(-45deg);
+}
+
+.hitmarker.kill::before,
+.hitmarker.kill::after {
+  background: #ef4444;
+  box-shadow: 0 0 8px rgba(239, 68, 68, 0.85);
+}
+
+.hitmarker.hidden {
+  display: none;
+}
+
+/* Weapon & Ammo HUD */
+.weapon-hud {
+  position: absolute;
+  right: 28px;
+  bottom: 24px;
+  min-width: 178px;
+  padding: 10px 14px;
+  background: var(--color-panel-bg);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  font-family: var(--font-mono);
+  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.5);
+  transition: opacity 0.2s ease, transform 0.2s ease;
+}
+
+.weapon-hud.hidden {
+  opacity: 0;
+  transform: translateY(8px);
+  pointer-events: none;
+}
+
+.weapon-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 4px;
+}
+
+.weapon-name {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 1.4px;
+  color: var(--color-primary);
+}
+
+.kills-badge {
+  font-size: 9px;
+  color: #fecaca;
+  background: rgba(239, 68, 68, 0.18);
+  border: 1px solid rgba(248, 113, 113, 0.35);
+  border-radius: 3px;
+  padding: 1px 5px;
+}
+
+.weapon-ammo-row {
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+}
+
+.ammo-mag {
+  font-size: 22px;
+  font-weight: 700;
+  line-height: 1;
+  color: #f8fafc;
+}
+
+.ammo-mag.low {
+  color: #f87171;
+}
+
+.ammo-sep {
+  color: var(--color-text-muted);
+  font-size: 13px;
+}
+
+.ammo-reserve {
+  font-size: 13px;
+  color: var(--color-text-muted);
+  font-weight: 600;
+}
+
+.reload-track {
+  margin-top: 6px;
+  width: 100%;
+  height: 3px;
+  border-radius: 2px;
+  background: rgba(255, 255, 255, 0.1);
+  overflow: hidden;
+}
+
+.reload-track.hidden {
+  display: none;
+}
+
+.reload-bar {
+  height: 100%;
+  width: 0%;
+  background: #fbbf24;
+}
+
+.weapon-hint {
+  margin-top: 6px;
+  font-size: 9px;
+  color: var(--color-text-muted);
+  letter-spacing: 0.3px;
+}
+
+.weapon-hint kbd {
+  padding: 0 3px;
+  border-radius: 2px;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: var(--color-text-main);
+}
+
 /* Immersive Loading Screen */
 #loading-screen {
   position: absolute;
@@ -722,4 +981,532 @@ body {
 .loading-pct {
   color: var(--color-primary);
   font-weight: 700;
+}
+
+/* ============================================================================
+   Mobile & Touch Screen Controller HUD (Strictly Hidden on Desktop)
+   ============================================================================ */
+.mobile-controls {
+  display: none;
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 30;
+  touch-action: none;
+}
+
+@media ((hover: none) and (pointer: coarse)), (max-width: 920px) {
+  .mobile-controls {
+    display: block;
+  }
+
+  .mobile-controls[data-mode='hidden'] .mc-left-cluster,
+  .mobile-controls[data-mode='hidden'] .mc-right-cluster {
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  /* Compact, non-overlapping top HUD on mobile screens */
+  .game-badge {
+    top: max(10px, env(safe-area-inset-top));
+    left: max(12px, env(safe-area-inset-left));
+  }
+
+  .game-title {
+    font-size: 18px;
+    letter-spacing: 3px;
+  }
+
+  .game-subtitle {
+    display: none;
+  }
+
+  .survival-panel {
+    top: calc(max(10px, env(safe-area-inset-top)) + 26px);
+    left: max(12px, env(safe-area-inset-left));
+    width: 158px;
+    padding: 6px 9px;
+  }
+
+  .survival-row {
+    font-size: 9px;
+    margin-bottom: 3px;
+  }
+
+  .survival-track-gap {
+    margin-bottom: 6px;
+  }
+
+  .time-hud {
+    top: max(10px, env(safe-area-inset-top));
+    padding: 5px 11px;
+    gap: 6px;
+    font-size: 9px;
+  }
+
+  .debug-panel {
+    display: none;
+    top: calc(max(10px, env(safe-area-inset-top)) + 34px);
+    right: max(12px, env(safe-area-inset-right));
+    min-width: 162px;
+    padding: 8px 10px;
+    gap: 4px;
+    z-index: 38;
+  }
+
+  body.mobile-stats-open .debug-panel {
+    display: flex;
+  }
+
+  body.mobile-stats-open .weapon-hud {
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  .debug-controls,
+  .weapon-hint,
+  .bottom-bar {
+    display: none;
+  }
+
+  .weapon-hud {
+    top: calc(max(10px, env(safe-area-inset-top)) + 36px);
+    right: max(12px, env(safe-area-inset-right));
+    bottom: auto;
+    min-width: 124px;
+    padding: 6px 10px;
+  }
+
+  .ammo-mag {
+    font-size: 17px;
+  }
+
+  .vehicle-prompt {
+    top: calc(max(10px, env(safe-area-inset-top)) + 36px);
+    bottom: auto;
+    padding: 5px 14px;
+    font-size: 10px;
+    max-width: 66vw;
+    text-align: center;
+    background: rgba(13, 17, 23, 0.52);
+    border-color: rgba(255, 255, 255, 0.16);
+    border-radius: 999px;
+    pointer-events: auto;
+  }
+
+  .vehicle-prompt.hidden {
+    transform: translate(-50%, -6px);
+  }
+
+  .food-toast {
+    bottom: auto;
+    top: calc(max(10px, env(safe-area-inset-top)) + 68px);
+    font-size: 10px;
+  }
+
+  .phase-banner {
+    top: calc(max(10px, env(safe-area-inset-top)) + 68px);
+    font-size: 10px;
+  }
+}
+
+/* Shared Glass Button Language (Ultra-Transparent Frosted Ghost Style) */
+.mc-btn {
+  pointer-events: auto;
+  touch-action: none;
+  -webkit-tap-highlight-color: transparent;
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  border: 1px solid rgba(255, 255, 255, 0.13);
+  background: rgba(255, 255, 255, 0.045);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+  color: rgba(248, 250, 252, 0.8);
+  font-family: var(--font-heading);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 1.5px;
+  text-transform: uppercase;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.14);
+  transition: background-color 0.1s ease, border-color 0.1s ease, transform 0.08s ease, box-shadow 0.12s ease;
+  cursor: pointer;
+}
+
+.mc-btn svg {
+  width: 20px;
+  height: 20px;
+  opacity: 0.86;
+}
+
+.mc-btn.pressed {
+  background: rgba(255, 255, 255, 0.2);
+  border-color: rgba(255, 255, 255, 0.58);
+  color: #ffffff;
+  transform: scale(0.94);
+  box-shadow: 0 0 14px rgba(255, 255, 255, 0.18);
+}
+
+.mc-btn.active {
+  background: rgba(56, 189, 248, 0.18);
+  border-color: rgba(56, 189, 248, 0.55);
+  color: #e0f2fe;
+}
+
+.mc-btn.disabled {
+  opacity: 0.35;
+}
+
+/* Top-Right Compact Stats Button */
+.mc-stats-btn {
+  position: absolute;
+  top: max(10px, env(safe-area-inset-top));
+  right: max(14px, env(safe-area-inset-right));
+  flex-direction: row;
+  padding: 5px 10px;
+  border-radius: 999px;
+  gap: 5px;
+  font-size: 9px;
+  letter-spacing: 1.1px;
+  background: rgba(13, 17, 23, 0.38);
+}
+
+.mc-stats-btn svg {
+  width: 13px;
+  height: 13px;
+}
+
+/* Bottom-Left & Bottom-Right Anchors (Pulled comfortably inward toward thumb center) */
+.mc-left-cluster {
+  position: absolute;
+  left: max(clamp(30px, 6.8vw, 76px), env(safe-area-inset-left));
+  bottom: max(clamp(24px, 6.5vh, 46px), env(safe-area-inset-bottom));
+  display: flex;
+  align-items: flex-end;
+}
+
+.mc-right-cluster {
+  position: absolute;
+  right: max(clamp(30px, 6.8vw, 76px), env(safe-area-inset-right));
+  bottom: max(clamp(24px, 6.5vh, 46px), env(safe-area-inset-bottom));
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 10px;
+}
+
+/* Vehicle Steering Left / Right Circles (< >) */
+.mc-steer-pair {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+
+.mc-circle {
+  width: 68px;
+  height: 68px;
+  border-radius: 50%;
+}
+
+.mc-circle svg {
+  width: 23px;
+  height: 23px;
+}
+
+/* On-Foot Glass Virtual Joystick (Ultra-transparent + Sprint Outer Ring) */
+.mc-joystick {
+  position: relative;
+  width: 118px;
+  height: 118px;
+  border-radius: 50%;
+  pointer-events: auto;
+  touch-action: none;
+  background: rgba(255, 255, 255, 0.035);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: border-color 0.12s ease, background-color 0.12s ease, box-shadow 0.15s ease;
+}
+
+.mc-joystick::before {
+  content: '';
+  position: absolute;
+  width: 64%;
+  height: 64%;
+  border-radius: 50%;
+  border: 1px dashed rgba(255, 255, 255, 0.09);
+  pointer-events: none;
+}
+
+.mc-joystick.active {
+  border-color: rgba(255, 255, 255, 0.36);
+  background: rgba(255, 255, 255, 0.07);
+}
+
+.mc-joystick.sprinting {
+  border-color: rgba(52, 211, 153, 0.5);
+  box-shadow: 0 0 16px rgba(52, 211, 153, 0.16);
+}
+
+.mc-stick-dirs {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  color: rgba(255, 255, 255, 0.34);
+  font-size: 9px;
+}
+
+.mc-dir {
+  position: absolute;
+}
+
+.mc-dir-n { top: 7px; left: 50%; transform: translateX(-50%); }
+.mc-dir-s { bottom: 7px; left: 50%; transform: translateX(-50%); }
+.mc-dir-w { left: 9px; top: 50%; transform: translateY(-50%); }
+.mc-dir-e { right: 9px; top: 50%; transform: translateY(-50%); }
+
+.mc-stick-knob {
+  width: 46px;
+  height: 46px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.15);
+  border: 1px solid rgba(255, 255, 255, 0.38);
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.22);
+  pointer-events: none;
+  will-change: transform;
+}
+
+/* Vehicle / Aircraft Right Pedals (Inward, Balanced Z-RACE Style) */
+.mc-vehicle-grid {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 10px;
+}
+
+.mc-flight-row,
+.mc-pedal-row {
+  display: flex;
+  gap: 12px;
+}
+
+.mc-flight-btn {
+  width: 64px;
+  height: 46px;
+  border-radius: 14px;
+  font-size: 9px;
+  gap: 3px;
+}
+
+.mc-flight-btn svg {
+  width: 14px;
+  height: 14px;
+}
+
+.mc-car-top {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.mc-stop-btn {
+  flex-direction: row;
+  padding: 6px 13px;
+  border-radius: 12px;
+  font-size: 9px;
+  gap: 6px;
+}
+
+.mc-stop-btn svg {
+  width: 12px;
+  height: 12px;
+}
+
+.mc-pedal {
+  width: 64px;
+  height: 84px;
+  border-radius: 16px;
+  font-size: 10px;
+  gap: 6px;
+}
+
+.mc-pedal svg {
+  width: 17px;
+  height: 17px;
+}
+
+/* Context Interact / Exit Pill */
+.mc-interact {
+  flex-direction: row;
+  padding: 7px 14px;
+  border-radius: 999px;
+  gap: 6px;
+  font-size: 10px;
+  letter-spacing: 1.3px;
+  background: rgba(230, 162, 60, 0.14);
+  border-color: rgba(230, 162, 60, 0.45);
+  color: rgba(254, 243, 199, 0.92);
+  box-shadow: 0 2px 12px rgba(230, 162, 60, 0.14);
+}
+
+.mc-interact svg {
+  width: 14px;
+  height: 14px;
+}
+
+.mc-interact.hidden {
+  display: none;
+}
+
+.mc-interact.dimmed {
+  opacity: 0.45;
+  background: rgba(255, 255, 255, 0.03);
+  border-color: rgba(255, 255, 255, 0.14);
+  color: rgba(240, 246, 252, 0.72);
+  box-shadow: none;
+}
+
+/* On-Foot Right Action Cluster */
+.mc-foot-grid {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 10px;
+}
+
+.mc-foot-top,
+.mc-foot-bottom {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+}
+
+.mc-pill {
+  flex-direction: row;
+  padding: 7px 13px;
+  border-radius: 14px;
+  gap: 5px;
+  font-size: 9px;
+}
+
+.mc-pill svg {
+  width: 13px;
+  height: 13px;
+}
+
+.mc-action-pad {
+  width: 64px;
+  height: 64px;
+  border-radius: 50%;
+  font-size: 9px;
+  gap: 4px;
+}
+
+.mc-fire-btn {
+  width: 74px;
+  height: 74px;
+  border-color: rgba(248, 113, 113, 0.34);
+  background: rgba(239, 68, 68, 0.11);
+  color: rgba(254, 226, 226, 0.9);
+}
+
+.mc-fire-btn.pressed {
+  background: rgba(239, 68, 68, 0.34);
+  border-color: rgba(252, 165, 165, 0.78);
+}
+
+/* Mode-Based Visibility Rules */
+.mobile-controls[data-mode='home'] .mc-only-vehicle,
+.mobile-controls[data-mode='explore'] .mc-only-vehicle,
+.mobile-controls[data-mode='aim'] .mc-only-vehicle {
+  display: none;
+}
+
+.mobile-controls[data-mode='car'] .mc-only-foot,
+.mobile-controls[data-mode='aircraft'] .mc-only-foot {
+  display: none;
+}
+
+.mobile-controls[data-mode='car'] .mc-only-aircraft {
+  display: none;
+}
+
+.mobile-controls[data-mode='aircraft'] .mc-only-car {
+  display: none;
+}
+
+.mobile-controls[data-mode='home'] .mc-only-city,
+.mobile-controls[data-mode='home'] .mc-only-aim {
+  display: none;
+}
+
+.mobile-controls[data-mode='explore'] .mc-only-aim {
+  display: none;
+}
+
+.mobile-controls[data-mode='aim'] .mc-only-explore-home {
+  display: none;
+}
+
+/* Portrait phone ergonomics: cleanly stack top HUD & adjust pedal sizes on narrow screens */
+@media (max-width: 540px) {
+  .survival-panel {
+    width: 134px;
+  }
+
+  .vehicle-prompt {
+    top: calc(max(10px, env(safe-area-inset-top)) + 108px);
+    max-width: 88vw;
+  }
+
+  .food-toast,
+  .phase-banner {
+    top: calc(max(10px, env(safe-area-inset-top)) + 144px);
+  }
+}
+
+@media (max-width: 480px) {
+  .mc-left-cluster {
+    left: max(20px, env(safe-area-inset-left));
+    bottom: max(22px, env(safe-area-inset-bottom));
+  }
+
+  .mc-right-cluster {
+    right: max(20px, env(safe-area-inset-right));
+    bottom: max(22px, env(safe-area-inset-bottom));
+  }
+
+  .mc-circle {
+    width: 60px;
+    height: 60px;
+  }
+
+  .mc-joystick {
+    width: 112px;
+    height: 112px;
+  }
+
+  .mc-pedal {
+    width: 58px;
+    height: 78px;
+  }
+
+  .mc-flight-btn {
+    width: 58px;
+    height: 44px;
+  }
+
+  .mc-fire-btn {
+    width: 70px;
+    height: 70px;
+  }
+
+  .mc-action-pad {
+    width: 58px;
+    height: 58px;
+  }
 }

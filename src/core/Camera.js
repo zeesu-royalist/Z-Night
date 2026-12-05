@@ -18,8 +18,8 @@ export class Camera {
     this.instance = new THREE.PerspectiveCamera(
       58,
       window.innerWidth / window.innerHeight,
-      0.08,
-      480 // Matches 450m atmospheric fog cutoff to frustum-cull distant unseen geometry
+      0.03,
+      780 // Covers full city, airport & high-altitude airplane airspace cleanly
     );
 
     // Spherical follow parameters (proportional to city & 0.68m hero scale)
@@ -34,6 +34,15 @@ export class Camera {
     // Smooth auto-follow speed when returning behind active entity's back
     this.autoAlignSpeed = 6.0;
     this.inVehicle = false;
+    this.fpsMode = false;
+    this.fpsPitch = 0;
+    this._bobPhase = 0;
+    this._fpsEuler = new THREE.Euler(0, 0, 0, 'YXZ');
+    this._smoothDx = 0;
+    this._smoothDy = 0;
+    this._recoilRecovery = 0;
+    this._shakeTime = 0;
+    this._shakeIntensity = 0;
 
     // Center focus offset on hero upper torso/shoulders
     this.targetOffset = new THREE.Vector3(0, 0.56, 0);
@@ -45,6 +54,7 @@ export class Camera {
     this._rayDir = new THREE.Vector3();
     this._desiredCamPos = new THREE.Vector3();
     this._cachedSafeDist = this.distance;
+    this._cachedCamGroundY = null;
     this._lastCamHash = '';
 
     this.instance.position.set(7.0, 8.7, 3.8);
@@ -63,6 +73,7 @@ export class Camera {
     }
     this.currentPivot.copy(targetPosition).add(this.targetOffset);
     this._lWorld = null;
+    this._cachedCamGroundY = null;
     this.applySphericalTransform(this.distance);
   }
 
@@ -90,15 +101,71 @@ export class Camera {
     }
   }
 
+  setFirstPersonMode(enabled) {
+    const next = Boolean(enabled);
+    if (this.fpsMode === next) return;
+    this.fpsMode = next;
+    this._lWorld = null;
+    this._smoothDx = 0;
+    this._smoothDy = 0;
+    this._recoilRecovery = 0;
+    this._shakeTime = 0;
+    this._shakeIntensity = 0;
+    if (next) {
+      this.fpsPitch = THREE.MathUtils.clamp(-this.pitch * 0.4, -0.75, 0.75);
+    } else {
+      this.pitch = this.defaultPitch;
+      if (Math.abs(this.instance.fov - 58) > 0.1) {
+        this.instance.fov = 58;
+        this.instance.updateProjectionMatrix();
+      }
+    }
+  }
+
   /**
-   * Switch smoothly between third-person on-foot framing and vehicle chase framing.
-   * @param {boolean} isVehicle
+   * Apply subtle upward muzzle climb on shot that recovers smoothly.
+   * @param {number} amount
+   */
+  addRecoilPitch(amount = 0.011) {
+    this.fpsPitch = THREE.MathUtils.clamp(this.fpsPitch + amount, -1.15, 1.15);
+    this._recoilRecovery = Math.min(0.06, this._recoilRecovery + amount * 0.72);
+  }
+
+  /**
+   * Trigger a short decaying micro camera shake.
+   * @param {number} intensity
+   */
+  addShake(intensity = 0.012) {
+    this._shakeIntensity = Math.min(0.045, Math.max(this._shakeIntensity, intensity));
+    this._shakeTime = 0.14;
+  }
+
+  /**
+   * Switch smoothly between third-person on-foot framing, vehicle chase framing, or flight framing.
+   * @param {boolean|'car'|'helicopter'|'plane'} isVehicle
    * @param {THREE.Vector3} [targetPos]
    * @param {number} [yaw]
+   * @param {{ distance?: number, offsetY?: number }|null} [opts]
    */
-  setVehicleMode(isVehicle, targetPos, yaw) {
-    this.inVehicle = isVehicle;
-    if (isVehicle) {
+  setVehicleMode(isVehicle, targetPos, yaw, opts = null) {
+    this.inVehicle = Boolean(isVehicle);
+    if (isVehicle === 'plane') {
+      const dist = opts?.distance || 8.0;
+      const offY = opts?.offsetY || 1.4;
+      this.minDistance = dist * 0.65;
+      this.maxDistance = dist * 2.2;
+      this.targetDistance = dist;
+      this.defaultPitch = 0.19;
+      this.targetOffset.set(0, offY, 0);
+      this.autoAlignSpeed = 5.4;
+    } else if (isVehicle === 'helicopter') {
+      this.minDistance = 3.5;
+      this.maxDistance = 11.5;
+      this.targetDistance = 5.5;
+      this.defaultPitch = 0.25;
+      this.targetOffset.set(0, 0.95, 0);
+      this.autoAlignSpeed = 4.4;
+    } else if (isVehicle) {
       this.minDistance = 1.75;
       this.maxDistance = 6.5;
       this.targetDistance = 3.1;
@@ -126,13 +193,23 @@ export class Camera {
    * @param {import('../world/City.js').City} city
    * @param {object|null} [activeCar=null]
    */
-  update(dt, hero, input, city, activeCar = null) {
+  update(dt, hero, input, city, activeCar = null, isAiming = false) {
+    if (this.fpsMode && !activeCar && hero) {
+      this._updateFirstPerson(dt, hero, input, city, isAiming);
+      return;
+    }
+
+    if (Math.abs(this.instance.fov - 58) > 0.2) {
+      this.instance.fov = THREE.MathUtils.lerp(this.instance.fov, 58, 1 - Math.exp(-14 * Math.min(dt, 0.05)));
+      this.instance.updateProjectionMatrix();
+    }
+
     // 1. Free mouse-drag orbit around centered target + wheel zoom
     if (input) {
       input.consumeMouseDelta(this._mouseDelta);
       if (input.isDragging) {
         this.yaw -= this._mouseDelta.x;
-        this.pitch = THREE.MathUtils.clamp(this.pitch + this._mouseDelta.y, -0.22, 1.12);
+        this.pitch = THREE.MathUtils.clamp(this.pitch + this._mouseDelta.y, -0.18, 1.12);
       }
 
       const wheel = input.consumeWheelDelta();
@@ -147,7 +224,9 @@ export class Camera {
 
     const followPos = activeCar ? activeCar.group.position : (hero ? hero.getPosition() : null);
     const followYaw = activeCar ? activeCar.yaw : (hero ? hero.facingYaw : this.yaw);
-    const isMoving = activeCar ? Math.abs(activeCar.speed) > 0.12 : Boolean(hero && hero.isMoving);
+    const isMoving = activeCar
+      ? (Math.abs(activeCar.speed) > 0.12 || Math.abs(activeCar.verticalSpeed || 0) > 0.12)
+      : Boolean(hero && hero.isMoving);
 
     // 2. Smoothly swing camera behind hero/car back whenever moving/turning
     //    (yields while user is actively dragging the mouse to look around)
@@ -168,7 +247,9 @@ export class Camera {
     if (followPos) {
       this.desiredPivot.copy(followPos).add(this.targetOffset);
       const xzAlpha = 1 - Math.exp(-24 * dt);
-      const yAlpha = activeCar ? 1 - Math.exp(-9.5 * dt) : xzAlpha;
+      const yAlpha = activeCar
+        ? (activeCar.isAircraft ? 1 - Math.exp(-12.5 * dt) : 1 - Math.exp(-9.5 * dt))
+        : xzAlpha;
       this.currentPivot.x = THREE.MathUtils.lerp(this.currentPivot.x, this.desiredPivot.x, xzAlpha);
       this.currentPivot.y = THREE.MathUtils.lerp(this.currentPivot.y, this.desiredPivot.y, yAlpha);
       this.currentPivot.z = THREE.MathUtils.lerp(this.currentPivot.z, this.desiredPivot.z, xzAlpha);
@@ -206,15 +287,26 @@ export class Camera {
         this._ldist = this.distance;
         this._lWorld = city;
         this._cachedSafeDist = city.getCameraSafeDistance(this.currentPivot, this._rayDir, this.distance);
+
+        // Sample ground height at the camera XY position to prevent sinking beneath slopes/roads
+        const probeDist = Math.min(this.distance, this._cachedSafeDist);
+        const camX = this.currentPivot.x - Math.sin(this.yaw) * cosP * probeDist;
+        const camZ = this.currentPivot.z - Math.cos(this.yaw) * cosP * probeDist;
+        const gy = city.getGroundHeight(camX, camZ, this.currentPivot.y + 1.3);
+        this._cachedCamGroundY = (gy !== null && Number.isFinite(gy) && gy <= this.currentPivot.y + 1.2)
+          ? gy
+          : null;
       }
       safeDistance = Math.min(this.distance, this._cachedSafeDist);
+    } else {
+      this._cachedCamGroundY = null;
     }
 
     this.applySphericalTransform(safeDistance);
   }
 
   /**
-   * Position camera around centered hero pivot and look at hero.
+   * Position camera around centered hero pivot and clamp cleanly above terrain/floor.
    * @param {number} dist
    */
   applySphericalTransform(dist) {
@@ -225,8 +317,76 @@ export class Camera {
       this.currentPivot.z - Math.cos(this.yaw) * cosP * dist
     );
 
+    if (this._cachedCamGroundY !== null) {
+      const minCamY = this._cachedCamGroundY + 0.11;
+      if (this._desiredCamPos.y < minCamY) {
+        this._desiredCamPos.y = minCamY;
+      }
+    }
+
     this.instance.position.copy(this._desiredCamPos);
     this.instance.lookAt(this.currentPivot);
+  }
+
+  _updateFirstPerson(dt, hero, input, city, isAiming) {
+    const clampedDt = Math.min(dt, 0.05);
+    if (input) {
+      input.consumeMouseDelta(this._mouseDelta);
+      const locked = document.pointerLockElement === this.domElement;
+      if (locked || input.isDragging || input.fpsPointerMode) {
+        const adsScale = isAiming ? 0.52 : 1.0;
+        const alpha = 1 - Math.exp(-34 * clampedDt);
+        this._smoothDx = THREE.MathUtils.lerp(this._smoothDx, this._mouseDelta.x * adsScale, alpha);
+        this._smoothDy = THREE.MathUtils.lerp(this._smoothDy, this._mouseDelta.y * adsScale, alpha);
+
+        const edgeTurn = input.getEdgeTurnSpeed ? input.getEdgeTurnSpeed() : 0;
+        this.yaw -= this._smoothDx;
+        this.yaw += edgeTurn * 2.2 * clampedDt;
+        this.fpsPitch = THREE.MathUtils.clamp(this.fpsPitch - this._smoothDy, -1.15, 1.15);
+      } else {
+        this._smoothDx = 0;
+        this._smoothDy = 0;
+      }
+      input.consumeWheelDelta();
+    }
+
+    if (this._recoilRecovery > 0.0001) {
+      const recStep = this._recoilRecovery * (1 - Math.exp(-9.0 * clampedDt));
+      this.fpsPitch = THREE.MathUtils.clamp(this.fpsPitch - recStep, -1.15, 1.15);
+      this._recoilRecovery = Math.max(0, this._recoilRecovery - recStep);
+    }
+
+    let shakePitch = 0;
+    let shakeYaw = 0;
+    if (this._shakeTime > 0) {
+      this._shakeTime = Math.max(0, this._shakeTime - clampedDt);
+      const s = this._shakeIntensity * (this._shakeTime / 0.14);
+      shakePitch = Math.sin(this._shakeTime * 195) * s;
+      shakeYaw = Math.cos(this._shakeTime * 145) * s * 0.65;
+    }
+
+    const hPos = hero.getPosition();
+    if (hero.isMoving) {
+      this._bobPhase += clampedDt * (hero.currentSpeed > 3.1 ? 12.5 : 8.8);
+    }
+    const bobAmp = hero.isMoving ? (isAiming ? 0.004 : 0.011) : 0;
+    const bobY = Math.sin(this._bobPhase) * bobAmp;
+
+    this.instance.position.set(hPos.x, hPos.y + 0.59 + bobY, hPos.z);
+
+    this._fpsEuler.set(
+      THREE.MathUtils.clamp(this.fpsPitch + shakePitch, -1.15, 1.15),
+      this.yaw + Math.PI + shakeYaw,
+      0,
+      'YXZ'
+    );
+    this.instance.quaternion.setFromEuler(this._fpsEuler);
+
+    const targetFov = isAiming ? 43 : 60;
+    if (Math.abs(this.instance.fov - targetFov) > 0.05) {
+      this.instance.fov = THREE.MathUtils.lerp(this.instance.fov, targetFov, 1 - Math.exp(-16 * clampedDt));
+      this.instance.updateProjectionMatrix();
+    }
   }
 
   /**

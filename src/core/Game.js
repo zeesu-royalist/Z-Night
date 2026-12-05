@@ -2,13 +2,19 @@ import { Renderer } from './Renderer.js';
 import { SceneManager } from './SceneManager.js';
 import { Camera } from './Camera.js';
 import { InputManager } from './InputManager.js';
+import { MobileControls } from './MobileControls.js';
 import { Lighting } from '../world/Lighting.js';
 import { City } from '../world/City.js';
+import { Airport } from '../world/Airport.js';
 import { SafeHouse } from '../world/SafeHouse.js';
 import { CarManager } from '../world/CarManager.js';
+import { HelicopterManager } from '../world/HelicopterManager.js';
+import { PlaneManager } from '../world/PlaneManager.js';
 import { FoodManager } from '../world/FoodManager.js';
+import { MedicineManager } from '../world/MedicineManager.js';
 import { CorpseManager } from '../world/CorpseManager.js';
 import { ZombieManager } from '../world/ZombieManager.js';
+import { WeaponSystem } from '../weapons/WeaponSystem.js';
 import { Hero } from '../player/Hero.js';
 import { AssetLoader } from '../systems/AssetLoader.js';
 import { DayNightCycle } from '../systems/DayNightCycle.js';
@@ -53,10 +59,20 @@ export class Game {
       foodToast: document.getElementById('food-toast'),
       healthValue: document.getElementById('health-value'),
       healthBar: document.getElementById('health-bar'),
+      medkitsBadge: document.getElementById('medkits-badge'),
       damageVignette: document.getElementById('damage-vignette'),
       gameoverOverlay: document.getElementById('gameover-overlay'),
       gameoverStats: document.getElementById('gameover-stats'),
-      respawnBtn: document.getElementById('respawn-btn')
+      respawnBtn: document.getElementById('respawn-btn'),
+      crosshair: document.getElementById('crosshair'),
+      hitmarker: document.getElementById('hitmarker'),
+      hitCallout: document.getElementById('hit-callout'),
+      weaponHud: document.getElementById('weapon-hud'),
+      ammoMag: document.getElementById('ammo-mag'),
+      ammoReserve: document.getElementById('ammo-reserve'),
+      killsBadge: document.getElementById('kills-badge'),
+      reloadTrack: document.getElementById('reload-track'),
+      reloadBar: document.getElementById('reload-bar')
     };
 
     // Subsystems
@@ -64,24 +80,34 @@ export class Game {
     this.sceneManager = null;
     this.camera = null;
     this.input = null;
+    this.mobileControls = null;
     this.lighting = null;
     this.assetLoader = null;
     this.dayNight = null;
 
     // World & Entities
     this.city = null;
+    this.airport = null;
     this.safeHouse = null;
     this.carManager = null;
+    this.helicopterManager = null;
+    this.planeManager = null;
     this.foodManager = null;
+    this.medicineManager = null;
     this.corpseManager = null;
     this.zombieManager = null;
+    this.weaponSystem = null;
     this.hero = null;
     this.activeZone = 'home'; // Start game inside SafeHouse home
     this.isTransitioning = false;
+    this.isAimMode = false; // Toggled ON by Right-Click / V; stays active until Space is pressed
     this.health = 100;
     this.maxHealth = 100;
     this.isDead = false;
     this._damageFlashTimer = null;
+    this._hitmarkerTimer = null;
+    this._recoilUiTimer = null;
+    this._calloutTimer = null;
 
     // Loop & timing
     this.lastTime = 0;
@@ -99,19 +125,31 @@ export class Game {
       tris: '',
       state: '',
       prompt: '',
+      subZone: '',
       clock: '',
       day: -1,
       phase: '',
       nightBadge: '',
       food: -1,
       rations: -1,
-      health: -1
+      medkits: -1,
+      health: -1,
+      ammoMag: -1,
+      ammoReserve: -1,
+      kills: -1,
+      reloading: false,
+      reloadPct: -1,
+      crosshairVisible: null,
+      crosshairAiming: null,
+      crosshairOnTarget: null,
+      weaponHudVisible: null
     };
 
     // Bind methods
     this.tick = this.tick.bind(this);
     this.onResize = this.onResize.bind(this);
     this.onKeyDown = this.onKeyDown.bind(this);
+    this.onPointerPrewarm = this.onPointerPrewarm.bind(this);
   }
 
   /**
@@ -127,6 +165,23 @@ export class Game {
       this.sceneManager.initEnvironment(this.renderer.instance);
       this.camera = new Camera(this.canvas);
       this.input = new InputManager(this.canvas);
+      this.mobileControls = new MobileControls(this.input, {
+        onToggleStats: () => {
+          if (MobileControls.isMobileScreen()) {
+            const open = document.body.classList.toggle('mobile-stats-open');
+            this.mobileControls.statsBtn?.classList.toggle('active', open);
+          } else {
+            this.ui.debugPanel?.classList.toggle('hidden');
+          }
+        }
+      });
+      if (this.ui.vehiclePrompt) {
+        this.ui.vehiclePrompt.addEventListener('pointerdown', (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          this.input?.triggerVirtualKeyPress('KeyE');
+        });
+      }
       this.lighting = new Lighting(this.sceneManager.getScene());
       this.assetLoader = new AssetLoader();
       this.dayNight = new DayNightCycle({ cycleDurationSeconds: 240, startHour: 8.0 });
@@ -135,6 +190,7 @@ export class Game {
       // 2. Window event listeners
       window.addEventListener('resize', this.onResize);
       window.addEventListener('keydown', this.onKeyDown);
+      window.addEventListener('pointerdown', this.onPointerPrewarm, { passive: true });
 
       // 3. Load 3D City & Hero Assets
       const assets = await this.loadAssets();
@@ -171,6 +227,42 @@ export class Game {
         label: 'Abandoned City Environment'
       },
       {
+        key: 'airport',
+        url: '/models/city/low_poly_airport.glb',
+        weight: 2,
+        label: 'Z-Night International Airport'
+      },
+      {
+        key: 'helicopter',
+        url: '/models/aircrafts/animated_civilian_helicopter.glb',
+        weight: 1,
+        label: 'Civilian Airport Helicopter'
+      },
+      {
+        key: 'helicopter_bell',
+        url: '/models/aircrafts/bell_h-13.glb',
+        weight: 1,
+        label: 'Bell H-13 Helicopter'
+      },
+      {
+        key: 'plane_su27',
+        url: '/models/aircrafts/vietnam_people_air_forces_-_su-27sk.glb',
+        weight: 1,
+        label: 'Su-27SK Fighter Jet'
+      },
+      {
+        key: 'plane_a330',
+        url: '/models/aircrafts/aer_lingus_airbus_a330-200.glb',
+        weight: 2,
+        label: 'Airbus A330-200'
+      },
+      {
+        key: 'plane_n219',
+        url: '/models/aircrafts/iae_n219_prototype_1_nurtanio.glb',
+        weight: 2,
+        label: 'IAE N219 Nurtanio'
+      },
+      {
         key: 'hero',
         url: '/models/hero/swat_running.glb',
         weight: 2,
@@ -201,6 +293,12 @@ export class Game {
         label: 'Survival Food Rations'
       },
       {
+        key: 'medicine',
+        url: '/models/medicines/medicine.glb',
+        weight: 1,
+        label: 'Medical Supplies'
+      },
+      {
         key: 'corpse_hl2',
         url: '/models/dead%20body/corpse_hl2.glb',
         weight: 1,
@@ -229,6 +327,12 @@ export class Game {
         url: '/models/zombies/zombie_walker.glb',
         weight: 1,
         label: 'Infected Walker Variant'
+      },
+      {
+        key: 'm4_rifle',
+        url: '/models/gun/m4_fps.glb',
+        weight: 1,
+        label: 'M4 FPS Carbine & Arms'
       }
     ];
 
@@ -256,18 +360,41 @@ export class Game {
     const homeGLTF = assets.get('home');
     this.safeHouse = new SafeHouse(scene, homeGLTF, this.renderer.maxAnisotropy);
 
-    // 2. Initialize City environment with spatial grid & anisotropic filtering
+    // 2. Initialize City + adjacent West Airport into a single unified SpatialBVH
     const cityGLTF = assets.get('city');
-    this.city = new City(scene, cityGLTF, this.renderer.maxAnisotropy);
+    this.city = new City(scene, cityGLTF, this.renderer.maxAnisotropy, false);
+    this.airport = new Airport(scene, assets.get('airport'), this.renderer.maxAnisotropy);
+    this.city.attachExternalEnvironment(
+      this.airport.groundMeshes,
+      this.airport.obstacleMeshes,
+      this.airport.boundingBox
+    );
 
-    // 3. Extract and scatter abandoned drivable vehicles across the city
+    // 3. Extract and scatter abandoned drivable vehicles across the city + Airport Helicopter
     this.carManager = new CarManager(scene, this.city, this.renderer.maxAnisotropy);
     this.carManager.init(assets);
 
-    // 3b. Extract and scatter survival food items across the city
+    this.helicopterManager = new HelicopterManager(scene, this.city, this.airport, this.renderer.maxAnisotropy);
+    this.helicopterManager.init({
+      civilian: assets.get('helicopter'),
+      bell: assets.get('helicopter_bell')
+    });
+
+    this.planeManager = new PlaneManager(scene, this.city, this.airport, this.renderer.maxAnisotropy);
+    this.planeManager.init({
+      su27: assets.get('plane_su27'),
+      a330: assets.get('plane_a330'),
+      n219: assets.get('plane_n219')
+    });
+
+    // 3b. Extract and scatter survival food & medicine pickups across the city
     this.foodManager = new FoodManager(scene, this.city, this.carManager, this.renderer.maxAnisotropy);
     this.foodManager.init(assets.get('foods'));
     this.foodManager.onCollect((detail) => this._onFoodCollected(detail));
+
+    this.medicineManager = new MedicineManager(scene, this.city, this.carManager, this.renderer.maxAnisotropy);
+    this.medicineManager.init(assets.get('medicine'));
+    this.medicineManager.onCollect((detail) => this._onMedicineCollected(detail));
 
     // 3c. Scatter lightweight compressed corpses across streets & beside abandoned vehicles
     this.corpseManager = new CorpseManager(scene, this.city, this.carManager, this.renderer.maxAnisotropy);
@@ -280,13 +407,29 @@ export class Game {
       zombie_walker: assets.get('zombie_walker')
     });
 
-    // Pre-compile city, vehicle, food, corpse & zombie shaders once during load to prevent transition stutter
-    this.renderer.instance.compile(scene, this.camera.instance);
+    // 3e. Pre-allocate FPS M4 Carbine viewmodel, tracers & blood bursts
+    this.weaponSystem = new WeaponSystem(scene, this.camera, this.renderer.maxAnisotropy);
+    this.weaponSystem.init(assets.get('m4_rifle'));
 
-    // 4. Start inside Safe House first (suspend city, cars, foods, corpses & zombies until player exits door)
+    // Pre-compile city, vehicle, helicopter, airplanes, food, corpse, zombie, medicine & active weapon shaders once during load
+    this.weaponSystem.setShaderWarmup(true);
+    this.medicineManager.setShaderWarmup(true);
+    if (this.helicopterManager) this.helicopterManager.setShaderWarmup(true);
+    if (this.planeManager) this.planeManager.setShaderWarmup(true);
+    this.renderer.instance.compile(scene, this.camera.instance);
+    this.weaponSystem.setShaderWarmup(false);
+    this.medicineManager.setShaderWarmup(false);
+    if (this.helicopterManager) this.helicopterManager.setShaderWarmup(false);
+    if (this.planeManager) this.planeManager.setShaderWarmup(false);
+
+    // 4. Start inside Safe House first (suspend city, airport, cars, aircraft, foods, medicines, corpses & zombies)
     this.city.setActive(false);
+    this.airport.setActive(false);
     this.carManager.setSuspended(true);
+    if (this.helicopterManager) this.helicopterManager.setSuspended(true);
+    if (this.planeManager) this.planeManager.setSuspended(true);
     this.foodManager.setSuspended(true);
+    this.medicineManager.setSuspended(true);
     this.corpseManager.setSuspended(true);
     this.zombieManager.setSuspended(true);
     this.safeHouse.setActive(true);
@@ -333,8 +476,13 @@ export class Game {
       if (targetZone === 'city') {
         this.safeHouse.setActive(false);
         this.city.setActive(true);
+        if (this.airport) this.airport.setActive(true);
+        this._hudCache.subZone = '';
         this.carManager.setSuspended(false);
+        if (this.helicopterManager) this.helicopterManager.setSuspended(false);
+        if (this.planeManager) this.planeManager.setSuspended(false);
         this.foodManager.setSuspended(false);
+        this.medicineManager.setSuspended(false);
         this.corpseManager.setSuspended(false);
         if (this.zombieManager) this.zombieManager.setSuspended(false);
         this.activeZone = 'city';
@@ -345,6 +493,12 @@ export class Game {
 
         const spawn = this.city.getStreetSpawnPoint();
         this.hero.setWorld(this.city, spawn, -Math.PI / 2);
+        this.medicineManager.isNight = Boolean(atmo.isNight);
+        if (atmo.isNight) {
+          this.medicineManager.respawnAround(spawn);
+        } else {
+          this.medicineManager.clearAll();
+        }
         this.camera.setInteriorMode(false);
         this.camera.snapTo(spawn, -Math.PI / 2);
         this.lighting.update(spawn);
@@ -354,8 +508,13 @@ export class Game {
         }
       } else {
         this.city.setActive(false);
+        if (this.airport) this.airport.setActive(false);
+        this._hudCache.subZone = '';
         this.carManager.setSuspended(true);
+        if (this.helicopterManager) this.helicopterManager.setSuspended(true);
+        if (this.planeManager) this.planeManager.setSuspended(true);
         this.foodManager.setSuspended(true);
+        this.medicineManager.setSuspended(true);
         this.corpseManager.setSuspended(true);
         if (this.zombieManager) this.zombieManager.setSuspended(true);
         this.safeHouse.setActive(true);
@@ -428,14 +587,66 @@ export class Game {
       this.renderer.instance.toneMappingExposure = atmo.exposure;
     }
 
-    // 1. Update playable Hero locomotion & animations (paused on death overlay)
-    if (this.hero && !this.isTransitioning && !this.isDead) {
-      this.hero.update(dt, this.input, this.activeZone === 'city' ? this.carManager : null);
+    // 1. Persistent Aim Mode: Right-Click or [V] enters Aiming Mode & stays ON until [Space] exits!
+    const inCarBeforeTick = Boolean(this.activeZone === 'city' && this.carManager && this.carManager.activeCar);
+    const inHeliBeforeTick = Boolean(this.activeZone === 'city' && this.helicopterManager && this.helicopterManager.activeHeli);
+    const inPlaneBeforeTick = Boolean(this.activeZone === 'city' && this.planeManager && this.planeManager.activePlane);
+    const inVehicleBeforeTick = inCarBeforeTick || inHeliBeforeTick || inPlaneBeforeTick;
+    const onFootCity = Boolean(this.activeZone === 'city' && !inVehicleBeforeTick && !this.isDead && !this.isTransitioning);
+
+    let fireNow = false;
+    let aimZoomNow = false;
+    let reloadNow = false;
+
+    if (onFootCity && this.input) {
+      const spacePressed = this.input.consumeKeyPress('Space');
+      if (spacePressed) {
+        this.isAimMode = !this.isAimMode;
+      }
+
+      if (this.isAimMode) {
+        fireNow = this.input.isFirePressed();
+        aimZoomNow = this.input.isAimPressed();
+        reloadNow = this.input.consumeKeyPress('KeyR');
+      }
+    } else {
+      this.isAimMode = false;
+    }
+
+    const shootingActive = onFootCity && this.isAimMode;
+
+    if (this.input) {
+      this.input.setFirstPersonControl(shootingActive);
+    }
+    if (this.camera) {
+      this.camera.setFirstPersonMode(shootingActive);
+    }
+
+    if (this.hero) {
+      if (this.activeZone === 'city' && !inVehicleBeforeTick && !this.isDead) {
+        this.hero.group.visible = !shootingActive;
+      } else if (this.activeZone === 'home') {
+        this.hero.group.visible = true;
+      }
+      if (!this.isTransitioning && !this.isDead) {
+        if (shootingActive) {
+          this.hero.updateFirstPerson(dt, this.input, this.camera.yaw, this.carManager, this.helicopterManager, this.planeManager);
+        } else {
+          this.hero.update(
+            dt,
+            this.input,
+            this.activeZone === 'city' ? this.carManager : null,
+            this.activeZone === 'city' ? this.helicopterManager : null,
+            this.activeZone === 'city' ? this.planeManager : null
+          );
+        }
+      }
     }
 
     // 2. Handle SafeHouse <-> City door prompts, vehicle interactions & food scavenging
     let vehicleState = null;
     let doorPrompt = '';
+    let medPrompt = '';
     let foodPrompt = '';
 
     if (this.activeZone === 'home') {
@@ -454,59 +665,197 @@ export class Game {
       this._updatePromptHUD(null, doorPrompt, '');
     } else if (!this.isDead) {
       if (this.carManager && this.hero) {
-        vehicleState = this.carManager.update(dt, this.input, this.hero, this.camera);
-        if (!vehicleState.inVehicle && !vehicleState.promptLabel && this.city.isNearSafeHouseReturn(this.hero.getPosition())) {
-          doorPrompt = '<kbd>E</kbd> Enter Safe House';
-          if (this.input.consumeKeyPress('KeyE')) {
-            this.transitionZone('home');
+        let heliState = null;
+        let planeState = null;
+        if (inHeliBeforeTick && this.helicopterManager) {
+          heliState = this.helicopterManager.update(dt, this.input, this.hero, this.camera, false);
+          vehicleState = heliState;
+          if (this.planeManager) this.planeManager.update(dt, this.input, this.hero, this.camera, true);
+        } else if (inPlaneBeforeTick && this.planeManager) {
+          planeState = this.planeManager.update(dt, this.input, this.hero, this.camera, false);
+          vehicleState = planeState;
+          if (this.helicopterManager) this.helicopterManager.update(dt, this.input, this.hero, this.camera, true);
+        } else {
+          vehicleState = this.carManager.update(dt, this.input, this.hero, this.camera);
+          if (!vehicleState.inVehicle && !vehicleState.promptLabel && this.city.isNearSafeHouseReturn(this.hero.getPosition())) {
+            doorPrompt = '<kbd>E</kbd> Enter Safe House';
+            if (this.input.consumeKeyPress('KeyE')) {
+              this.transitionZone('home');
+            }
+          }
+          if (this.helicopterManager) {
+            const blockHeliBoard = Boolean(doorPrompt || vehicleState.inVehicle || vehicleState.promptLabel);
+            heliState = this.helicopterManager.update(dt, this.input, this.hero, this.camera, blockHeliBoard);
+            if (!blockHeliBoard && (heliState.inVehicle || heliState.promptLabel)) {
+              vehicleState = heliState;
+            }
+          }
+          if (this.planeManager) {
+            const blockPlaneBoard = Boolean(doorPrompt || vehicleState.inVehicle || vehicleState.promptLabel);
+            planeState = this.planeManager.update(dt, this.input, this.hero, this.camera, blockPlaneBoard);
+            if (!blockPlaneBoard && (planeState.inVehicle || planeState.promptLabel)) {
+              vehicleState = planeState;
+            }
           }
         }
         const hasHigherPriorityPrompt = Boolean(doorPrompt || vehicleState.inVehicle || vehicleState.promptLabel);
+        if (this.medicineManager) {
+          const activeVeh =
+            this.carManager.activeCar ||
+            (this.helicopterManager && this.helicopterManager.activeHeli) ||
+            (this.planeManager && this.planeManager.activePlane);
+          const medFocus = vehicleState.inVehicle && activeVeh
+            ? activeVeh.group.position
+            : this.hero.getPosition();
+          const nearMed = this.medicineManager.update(
+            dt,
+            this.hero,
+            this.input,
+            this.health,
+            this.maxHealth,
+            !hasHigherPriorityPrompt,
+            medFocus,
+            atmo.isNight
+          );
+          if (nearMed && !hasHigherPriorityPrompt) {
+            medPrompt = `<kbd>E</kbd> Use ${nearMed.label} (+${nearMed.heal}% Health)`;
+          }
+        }
         if (this.foodManager) {
-          const nearFood = this.foodManager.update(dt, this.hero, this.input, 'city', !hasHigherPriorityPrompt);
-          if (nearFood && !hasHigherPriorityPrompt) {
+          const allowFoodKeyE = !hasHigherPriorityPrompt && !medPrompt;
+          const nearFood = this.foodManager.update(dt, this.hero, this.input, 'city', allowFoodKeyE);
+          if (nearFood && allowFoodKeyE) {
             foodPrompt = `<kbd>E</kbd> Collect ${nearFood.label} (+${nearFood.nutrition}% Food)`;
           }
         }
-        this._updatePromptHUD(vehicleState, doorPrompt, foodPrompt);
+        this._updatePromptHUD(vehicleState, doorPrompt, medPrompt || foodPrompt);
       }
     }
 
-    // 3. Update third-person Camera follow, orbit & occlusion against active zone
+    // 3. Update Camera (3rd-person normal roam vs persistent FPS M4 Aiming Mode)
     const activeWorld = this.activeZone === 'home' ? this.safeHouse : this.city;
     const activeCar = (this.activeZone === 'city' && this.carManager) ? this.carManager.activeCar : null;
-    const focusPos = activeCar ? activeCar.group.position : (this.hero ? this.hero.getPosition() : null);
-    this.camera.update(dt, this.hero, this.input, activeWorld, activeCar);
+    const activeHeli = (this.activeZone === 'city' && this.helicopterManager) ? this.helicopterManager.activeHeli : null;
+    const activePlane = (this.activeZone === 'city' && this.planeManager) ? this.planeManager.activePlane : null;
+    const activeVehicle = activeCar || activeHeli || activePlane;
+    const focusPos = activeVehicle ? activeVehicle.group.position : (this.hero ? this.hero.getPosition() : null);
+    const inVehicleNow = Boolean(vehicleState && vehicleState.inVehicle);
+    const m4ActiveNow = Boolean(onFootCity && !inVehicleNow && this.isAimMode);
+    if (inVehicleNow && this.isAimMode) this.isAimMode = false;
+    const isAimingNow = Boolean(m4ActiveNow && aimZoomNow);
 
-    // 4. Stream nearby corpses, update Night Zombie horde AI & center lighting/sky
+    if (m4ActiveNow !== shootingActive) {
+      if (this.input) this.input.setFirstPersonControl(m4ActiveNow);
+      this.camera.setFirstPersonMode(m4ActiveNow);
+      if (this.hero && !inVehicleNow && this.activeZone === 'city') {
+        this.hero.group.visible = !m4ActiveNow;
+      }
+    }
+    this.camera.update(dt, this.hero, this.input, activeWorld, activeVehicle, isAimingNow);
+
+    if (this.mobileControls) {
+      let interactLabel = '';
+      let interactDimmed = false;
+      if (doorPrompt) {
+        interactLabel = this.activeZone === 'home' ? 'EXIT HOUSE' : 'ENTER HOUSE';
+      } else if (inVehicleNow && vehicleState) {
+        interactLabel = 'EXIT';
+        const airVeh = activeHeli || activePlane;
+        if (vehicleState.isAircraft && airVeh && airVeh.agl > 2.2) {
+          interactDimmed = true;
+        }
+      } else if (vehicleState && vehicleState.promptLabel) {
+        const isAirPrompt = Boolean(
+          (this.helicopterManager && this.helicopterManager.nearestHeli) ||
+          (this.planeManager && this.planeManager.nearestPlane)
+        );
+        interactLabel = isAirPrompt ? 'FLY' : 'DRIVE';
+      } else if (medPrompt) {
+        interactLabel = 'HEAL';
+      } else if (foodPrompt) {
+        interactLabel = 'COLLECT';
+      }
+
+      const canReload = Boolean(
+        this.weaponSystem &&
+        !this.weaponSystem.isReloading &&
+        this.weaponSystem.magAmmo < 30 &&
+        this.weaponSystem.reserveAmmo > 0
+      );
+
+      this.mobileControls.updateContext({
+        isDead: this.isDead,
+        isTransitioning: this.isTransitioning,
+        zone: this.activeZone,
+        inVehicle: inVehicleNow,
+        isAircraft: Boolean(vehicleState && vehicleState.isAircraft),
+        isAimMode: m4ActiveNow,
+        isAimZooming: isAimingNow,
+        canReload,
+        interactLabel,
+        interactDimmed
+      });
+    }
+
+    // 4. Stream nearby corpses, Airport beacons, Night Zombie AI & On-Demand M4 Combat
     if (this.activeZone === 'city' && focusPos) {
+      if (this.airport) {
+        this.airport.update(dt, atmo.isNight);
+        const subZone = this.airport.containsPoint(focusPos) ? 'airport' : 'city';
+        if (this._hudCache.subZone !== subZone && this.ui.bottomStatus) {
+          this._hudCache.subZone = subZone;
+          this.ui.bottomStatus.innerHTML = subZone === 'airport'
+            ? 'Z-Night Airport &bull; Runway, Terminal &amp; Helipad Zone'
+            : 'Abandoned City &bull; Approach Any Car &amp; Press E to Drive';
+        }
+      }
       if (this.corpseManager) this.corpseManager.update(focusPos);
       if (this.zombieManager && !this.isDead && this.hero) {
+        const lowAir =
+          (activeHeli && activeHeli.agl < 2.2 ? activeHeli : null) ||
+          (activePlane && activePlane.agl < 2.2 ? activePlane : null);
+        const lowVehicle = activeCar || lowAir;
         this.zombieManager.update(dt, {
           heroPos: this.hero.getPosition(),
           heroMoving: this.hero.isMoving,
           heroSprinting: this.hero.currentSpeed > 3.2,
-          inVehicle: Boolean(vehicleState && vehicleState.inVehicle),
-          carPos: activeCar ? activeCar.group.position : null,
-          carSpeed: activeCar ? (activeCar.speed || 0) : 0,
-          carYaw: activeCar ? (activeCar.yaw || 0) : 0,
-          carRadius: activeCar ? (activeCar.radius || 1.05) : 1.05,
+          inVehicle: inVehicleNow,
+          carPos: lowVehicle ? lowVehicle.group.position : null,
+          carSpeed: lowVehicle ? (lowVehicle.speed || 0) : 0,
+          carYaw: lowVehicle ? (lowVehicle.yaw || 0) : 0,
+          carRadius: lowVehicle ? (lowVehicle.radius || 1.05) : 1.05,
           isNight: atmo.isNight,
           nightFactor: atmo.nightFactor,
           onAttackHero: (dmg) => this._damageHero(dmg)
         });
       }
     }
+
+    if (this.weaponSystem) {
+      this.weaponSystem.setEquipped(m4ActiveNow);
+      this.weaponSystem.update(dt, {
+        hero: this.hero,
+        city: this.city,
+        zombieManager: this.zombieManager,
+        firePressed: m4ActiveNow && fireNow,
+        aimPressed: isAimingNow,
+        reloadPressed: m4ActiveNow && reloadNow,
+        isNight: atmo.isNight,
+        onHitFeedback: (fb) => this._onWeaponHit(fb)
+      });
+    }
+
     if (focusPos) this.lighting.update(focusPos);
     this.sceneManager.updateSkyPosition(this.camera.instance.position);
 
     // 5. Render 3D Scene
     this.renderer.render(this.sceneManager.getScene(), this.camera.instance);
 
-    // 6. Update Debug UI stats, Health/Food Meters & World Clock
+    // 6. Update Debug UI stats, Health/Food/Weapon HUDs & World Clock
     if (atmo.dirty) this._updateTimeHUD(atmo);
     this._updateFoodHUD();
     this._updateHealthHUD();
+    this._updateWeaponHUD(onFootCity, m4ActiveNow);
     this.updateStats(timestamp, vehicleState);
   }
 
@@ -529,7 +878,10 @@ export class Game {
       toneClass = 'nightfall';
     } else if (phase === 'DAWN') {
       if (this.foodManager) this.foodManager.respawnRandomly();
-      msg = `DAWN (DAY ${state.dayCount}) // Fresh Food Rations Scattered`;
+      if (this.medicineManager) {
+        this.medicineManager.clearAll();
+      }
+      msg = `DAWN (DAY ${state.dayCount}) // Fresh Food Scattered`;
       toneClass = 'dawn';
     }
 
@@ -589,11 +941,36 @@ export class Game {
       this.health = Math.min(this.maxHealth, this.health + 5);
       this._updateHealthHUD();
     }
+    if (this.weaponSystem) {
+      this.weaponSystem.refillAmmo(30);
+    }
     this._updateFoodHUD();
     if (!this.ui.foodToast) return;
     const text = detail.storedRation
       ? `${detail.label} &bull; Packed Reserve Ration (+1)`
       : `+${detail.gained}% FOOD &bull; ${detail.label}`;
+    this.ui.foodToast.classList.remove('heal');
+    this.ui.foodToast.innerHTML = text;
+    this.ui.foodToast.classList.remove('hidden');
+    clearTimeout(this._foodToastTimer);
+    this._foodToastTimer = setTimeout(() => {
+      if (this.ui.foodToast) this.ui.foodToast.classList.add('hidden');
+    }, 2200);
+  }
+
+  _onMedicineCollected(detail) {
+    if (!this.isDead && detail.healed > 0) {
+      this.health = Math.min(this.maxHealth, this.health + detail.healed);
+    }
+    if (this.weaponSystem && this.weaponSystem._audioCtx) {
+      this.weaponSystem._playTone('sine', 520, 880, 0.09, 0.06);
+    }
+    this._updateHealthHUD();
+    if (!this.ui.foodToast) return;
+    const text = detail.storedMedkit
+      ? `${detail.label} &bull; Packed Reserve Medkit (+1)`
+      : `+${detail.healed}% HEALTH &bull; ${detail.label}`;
+    this.ui.foodToast.classList.add('heal');
     this.ui.foodToast.innerHTML = text;
     this.ui.foodToast.classList.remove('hidden');
     clearTimeout(this._foodToastTimer);
@@ -604,8 +981,17 @@ export class Game {
 
   _damageHero(amount) {
     if (this.isDead || this.activeZone === 'home') return;
-    if (this.carManager && this.carManager.activeCar) return;
+    if (
+      (this.carManager && this.carManager.activeCar) ||
+      (this.helicopterManager && this.helicopterManager.activeHeli) ||
+      (this.planeManager && this.planeManager.activePlane)
+    ) {
+      return;
+    }
     this.health = Math.max(0, this.health - amount);
+    if (this.health > 0 && this.medicineManager) {
+      this.medicineManager.tryAutoHealReserve(this.health, this.maxHealth);
+    }
     this._updateHealthHUD();
 
     if (this.ui.damageVignette) {
@@ -636,8 +1022,21 @@ export class Game {
     if (this.foodManager) {
       this.foodManager.food = Math.max(this.foodManager.food, 65);
     }
+    if (this.weaponSystem) {
+      this.weaponSystem.resetForRespawn();
+    }
+    if (this.medicineManager) {
+      this.medicineManager.resetForRespawn();
+    }
+    this.isAimMode = false;
     if (this.carManager && this.carManager.activeCar && this.hero) {
       this.carManager.exitActiveCar(this.hero, this.camera);
+    }
+    if (this.helicopterManager && this.helicopterManager.activeHeli && this.hero) {
+      this.helicopterManager.exitActiveHelicopter(this.hero, this.camera, true);
+    }
+    if (this.planeManager && this.planeManager.activePlane && this.hero) {
+      this.planeManager.exitActivePlane(this.hero, this.camera, true);
     }
     if (this.ui.gameoverOverlay) {
       this.ui.gameoverOverlay.classList.add('hidden');
@@ -647,19 +1046,118 @@ export class Game {
     this.transitionZone('home');
   }
 
+  _onWeaponHit(fb) {
+    if (this.ui.crosshair) {
+      this.ui.crosshair.classList.add('recoil');
+      clearTimeout(this._recoilUiTimer);
+      this._recoilUiTimer = setTimeout(() => {
+        if (this.ui.crosshair) this.ui.crosshair.classList.remove('recoil');
+      }, 95);
+    }
+    if (fb?.hit && this.ui.hitmarker) {
+      this.ui.hitmarker.className = `hitmarker ${(fb.killed || fb.headshot) ? 'kill' : ''}`.trim();
+      clearTimeout(this._hitmarkerTimer);
+      this._hitmarkerTimer = setTimeout(() => {
+        if (this.ui.hitmarker) this.ui.hitmarker.classList.add('hidden');
+      }, 140);
+
+      if (this.camera?.addShake && (fb.headshot || fb.killed)) {
+        this.camera.addShake(fb.killed ? 0.015 : 0.011);
+      }
+      if (this.ui.hitCallout && (fb.headshot || fb.killed)) {
+        this.ui.hitCallout.textContent = fb.headshot && fb.killed
+          ? 'HEADSHOT KILL'
+          : (fb.headshot ? 'HEADSHOT' : 'ELIMINATED');
+        this.ui.hitCallout.className = `hit-callout ${fb.killed ? 'kill' : ''}`.trim();
+        clearTimeout(this._calloutTimer);
+        this._calloutTimer = setTimeout(() => {
+          if (this.ui.hitCallout) this.ui.hitCallout.classList.add('hidden');
+        }, 650);
+      }
+    }
+  }
+
+  _updateWeaponHUD(onFootCity, shootingActive) {
+    if (this.ui.crosshair) {
+      if (this._hudCache.crosshairVisible !== shootingActive) {
+        this._hudCache.crosshairVisible = shootingActive;
+        this.ui.crosshair.classList.toggle('hidden', !shootingActive);
+      }
+      const nextAiming = Boolean(shootingActive && this.input && this.input.isAimPressed());
+      if (this._hudCache.crosshairAiming !== nextAiming) {
+        this._hudCache.crosshairAiming = nextAiming;
+        this.ui.crosshair.classList.toggle('aiming', nextAiming);
+      }
+      const nextOnTarget = Boolean(
+        shootingActive && this.weaponSystem && this.weaponSystem.getHoverTarget(this.city, this.zombieManager)
+      );
+      if (this._hudCache.crosshairOnTarget !== nextOnTarget) {
+        this._hudCache.crosshairOnTarget = nextOnTarget;
+        this.ui.crosshair.classList.toggle('on-target', nextOnTarget);
+      }
+    }
+    if (!this.ui.weaponHud || !this.weaponSystem) return;
+    if (this._hudCache.weaponHudVisible !== onFootCity) {
+      this._hudCache.weaponHudVisible = onFootCity;
+      this.ui.weaponHud.classList.toggle('hidden', !onFootCity);
+    }
+    if (!onFootCity) return;
+
+    const { magAmmo, reserveAmmo, kills, isReloading, reloadTimer } = this.weaponSystem;
+    if (this._hudCache.ammoMag !== magAmmo && this.ui.ammoMag) {
+      this._hudCache.ammoMag = magAmmo;
+      this.ui.ammoMag.textContent = String(magAmmo);
+      this.ui.ammoMag.classList.toggle('low', magAmmo <= 6);
+    }
+    if (this._hudCache.ammoReserve !== reserveAmmo && this.ui.ammoReserve) {
+      this._hudCache.ammoReserve = reserveAmmo;
+      this.ui.ammoReserve.textContent = String(reserveAmmo);
+    }
+    if (this._hudCache.kills !== kills && this.ui.killsBadge) {
+      this._hudCache.kills = kills;
+      this.ui.killsBadge.textContent = `${kills} ${kills === 1 ? 'KILL' : 'KILLS'}`;
+    }
+    if (this.ui.reloadTrack && this.ui.reloadBar) {
+      if (isReloading) {
+        if (!this._hudCache.reloading) this.ui.reloadTrack.classList.remove('hidden');
+        const pct = Math.min(100, Math.max(0, Math.round((1 - reloadTimer / 1.45) * 100)));
+        if (this._hudCache.reloadPct !== pct) {
+          this._hudCache.reloadPct = pct;
+          this.ui.reloadBar.style.width = `${pct}%`;
+        }
+      } else if (this._hudCache.reloading) {
+        this.ui.reloadTrack.classList.add('hidden');
+        this._hudCache.reloadPct = -1;
+      }
+      this._hudCache.reloading = isReloading;
+    }
+  }
+
   _updateHealthHUD() {
     const pct = Math.round(this.health);
-    if (this._hudCache.health === pct) return;
-    this._hudCache.health = pct;
+    if (this._hudCache.health !== pct) {
+      this._hudCache.health = pct;
 
-    const tier = pct < 25 ? 'critical' : (pct < 55 ? 'low' : '');
-    if (this.ui.healthValue) {
-      this.ui.healthValue.textContent = `${pct}%`;
-      this.ui.healthValue.className = `survival-value ${tier}`.trim();
+      const tier = pct < 25 ? 'critical' : (pct < 55 ? 'low' : '');
+      if (this.ui.healthValue) {
+        this.ui.healthValue.textContent = `${pct}%`;
+        this.ui.healthValue.className = `survival-value ${tier}`.trim();
+      }
+      if (this.ui.healthBar) {
+        this.ui.healthBar.style.width = `${pct}%`;
+        this.ui.healthBar.className = `survival-bar health-bar ${tier}`.trim();
+      }
     }
-    if (this.ui.healthBar) {
-      this.ui.healthBar.style.width = `${pct}%`;
-      this.ui.healthBar.className = `survival-bar health-bar ${tier}`.trim();
+
+    const medkits = this.medicineManager ? this.medicineManager.medkits : 0;
+    if (this._hudCache.medkits !== medkits && this.ui.medkitsBadge) {
+      this._hudCache.medkits = medkits;
+      if (medkits > 0) {
+        this.ui.medkitsBadge.textContent = `MED +${medkits}`;
+        this.ui.medkitsBadge.classList.remove('hidden');
+      } else {
+        this.ui.medkitsBadge.classList.add('hidden');
+      }
     }
   }
 
@@ -696,14 +1194,41 @@ export class Game {
     if (!this.ui.vehiclePrompt || !this.ui.vehiclePromptText) return;
 
     let nextPrompt = '';
+    const isMobile = MobileControls.isMobileScreen();
+
     if (doorPrompt) {
-      nextPrompt = doorPrompt;
+      nextPrompt = isMobile ? doorPrompt.replace('<kbd>E</kbd>', 'Tap') : doorPrompt;
+    } else if (vehicleState && vehicleState.customPrompt) {
+      if (isMobile) {
+        const raw = vehicleState.customPrompt;
+        if (vehicleState.inVehicle) {
+          if (raw.includes('Spooling Rotors') || raw.includes('Runway Roll') || raw.includes('Descend closer') || raw.includes('slow down')) {
+            nextPrompt = raw
+              .replace(/<kbd>W<\/kbd>/g, '<strong>GAS</strong>')
+              .replace(/<kbd>S<\/kbd>/g, '<strong>BRAKE</strong>')
+              .replace(/<kbd>Space<\/kbd>/g, '<strong>CLIMB</strong>')
+              .replace(/<kbd>Shift<\/kbd>\/<kbd>C<\/kbd>|<kbd>Shift<\/kbd>/g, '<strong>DOWN</strong>')
+              .replace(/&bull;\s*<kbd>E<\/kbd>\s*Exit/g, '');
+          } else {
+            const altPart = vehicleState.isAircraft ? ` &bull; Alt ${vehicleState.altitudeM ?? 0}m` : '';
+            nextPrompt = `${vehicleState.vehicleLabel} &bull; ${vehicleState.speedKmh} km/h${altPart}`;
+          }
+        } else {
+          nextPrompt = raw.replace('<kbd>E</kbd>', 'Tap');
+        }
+      } else {
+        nextPrompt = vehicleState.customPrompt;
+      }
     } else if (vehicleState && vehicleState.inVehicle) {
-      nextPrompt = `${vehicleState.vehicleLabel} &bull; ${vehicleState.speedKmh} km/h &bull; <kbd>E</kbd> Exit`;
+      nextPrompt = isMobile
+        ? `${vehicleState.vehicleLabel} &bull; ${vehicleState.speedKmh} km/h`
+        : `${vehicleState.vehicleLabel} &bull; ${vehicleState.speedKmh} km/h &bull; <kbd>E</kbd> Exit`;
     } else if (vehicleState && vehicleState.promptLabel) {
-      nextPrompt = `<kbd>E</kbd> Drive ${vehicleState.promptLabel}`;
+      nextPrompt = isMobile
+        ? `Tap <strong>DRIVE</strong> ${vehicleState.promptLabel}`
+        : `<kbd>E</kbd> Drive ${vehicleState.promptLabel}`;
     } else if (foodPrompt) {
-      nextPrompt = foodPrompt;
+      nextPrompt = isMobile ? foodPrompt.replace('<kbd>E</kbd>', 'Tap') : foodPrompt;
     }
 
     if (this._hudCache.prompt !== nextPrompt) {
@@ -751,7 +1276,7 @@ export class Game {
 
     if (this.ui.stateValue && this.hero) {
       const stateText = vehicleState && vehicleState.inVehicle
-        ? 'DRIVE'
+        ? (vehicleState.isAircraft ? 'FLY' : 'DRIVE')
         : (!this.hero.isMoving ? 'IDLE' : (this.hero.currentSpeed > 3.3 ? 'SPRINT' : 'RUN'));
       if (this._hudCache.state !== stateText) {
         this._hudCache.state = stateText;
@@ -771,13 +1296,22 @@ export class Game {
     if (this.renderer) this.renderer.resize(width, height);
   }
 
+  onPointerPrewarm() {
+    if (this.weaponSystem && !this.weaponSystem._audioCtx) {
+      this.weaponSystem.prewarmAudio();
+    }
+  }
+
   /**
    * Handle keyboard shortcuts.
    * @param {KeyboardEvent} event
    */
   onKeyDown(event) {
-    // [F] Toggle Debug Panel
-    if (event.code === 'KeyF') {
+    if (this.weaponSystem && !this.weaponSystem._audioCtx) {
+      this.weaponSystem.prewarmAudio();
+    }
+    // [H] Toggle Debug Panel (kept separate so [F] stays dedicated to shooting)
+    if (event.code === 'KeyH') {
       if (this.ui.debugPanel) {
         this.ui.debugPanel.classList.toggle('hidden');
       }
@@ -797,15 +1331,30 @@ export class Game {
       cancelAnimationFrame(this.animationFrameId);
     }
 
+    clearTimeout(this._damageFlashTimer);
+    clearTimeout(this._hitmarkerTimer);
+    clearTimeout(this._recoilUiTimer);
+    clearTimeout(this._calloutTimer);
+    clearTimeout(this._phaseBannerTimer);
+    clearTimeout(this._foodToastTimer);
+
     window.removeEventListener('resize', this.onResize);
     window.removeEventListener('keydown', this.onKeyDown);
+    window.removeEventListener('pointerdown', this.onPointerPrewarm);
+
+    if (this.mobileControls) this.mobileControls.dispose();
 
     if (this.hero) this.hero.dispose();
+    if (this.weaponSystem) this.weaponSystem.dispose();
     if (this.zombieManager) this.zombieManager.dispose();
     if (this.corpseManager) this.corpseManager.dispose();
     if (this.foodManager) this.foodManager.dispose();
+    if (this.medicineManager) this.medicineManager.dispose();
     if (this.carManager) this.carManager.dispose();
+    if (this.helicopterManager) this.helicopterManager.dispose();
+    if (this.planeManager) this.planeManager.dispose();
     if (this.safeHouse) this.safeHouse.dispose();
+    if (this.airport) this.airport.dispose();
     if (this.city) this.city.dispose();
     if (this.lighting) this.lighting.dispose();
     if (this.input) this.input.dispose();

@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 
 /**
  * KHRMaterialsPbrSpecularGlossinessPlugin
@@ -65,6 +66,7 @@ export class AssetLoader {
   constructor() {
     this.loadingManager = new THREE.LoadingManager();
     this.gltfLoader = new GLTFLoader(this.loadingManager);
+    this.gltfLoader.setMeshoptDecoder(MeshoptDecoder);
     this.gltfLoader.register((parser) => new KHRMaterialsPbrSpecularGlossinessPlugin(parser));
     this.cache = new Map();
   }

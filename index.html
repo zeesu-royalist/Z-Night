@@ -1,142 +1,322 @@
 <!DOCTYPE html>
 <html lang="en">
-  <head>
-    <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
-    <title>Z-NIGHT | 3D Survival Game</title>
-    <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🧟</text></svg>" />
-    <link rel="stylesheet" href="/src/styles/main.css" />
-  </head>
-  <body>
-    <!-- 3D WebGL Canvas -->
-    <canvas id="game-canvas"></canvas>
 
-    <!-- UI Overlay Layer -->
-    <div id="ui-root">
-      <!-- Title Badge -->
-      <div class="game-badge">
-        <h1 class="game-title">Z-<span>NIGHT</span></h1>
-        <span class="game-subtitle">Phase 1 // 3D Survival Foundation</span>
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
+  <title>Z-NIGHT | 3D Survival Game</title>
+  <link rel="icon" type="image/svg+xml"
+    href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🧟</text></svg>" />
+  <link rel="stylesheet" href="/src/styles/main.css" />
+</head>
+
+<body>
+  <!-- 3D WebGL Canvas -->
+  <canvas id="game-canvas"></canvas>
+
+  <!-- UI Overlay Layer -->
+  <div id="ui-root">
+    <!-- Title Badge -->
+    <div class="game-badge">
+      <h1 class="game-title">Z-<span>NIGHT</span></h1>
+      <span class="game-subtitle">Phase 1 // 3D Survival Foundation</span>
+    </div>
+
+    <!-- Survival Health & Food Meter -->
+    <div id="survival-panel" class="survival-panel">
+      <div class="survival-row">
+        <span class="survival-label">HEALTH</span>
+        <span class="survival-meta">
+          <span id="medkits-badge" class="rations-badge medkits-badge hidden">+0</span>
+          <span id="health-value" class="survival-value">100%</span>
+        </span>
+      </div>
+      <div class="survival-track survival-track-gap">
+        <div id="health-bar" class="survival-bar health-bar" style="width: 100%"></div>
       </div>
 
-      <!-- Survival Health & Food Meter -->
-      <div id="survival-panel" class="survival-panel">
-        <div class="survival-row">
-          <span class="survival-label">HEALTH</span>
-          <span class="survival-meta">
-            <span id="health-value" class="survival-value">100%</span>
-          </span>
-        </div>
-        <div class="survival-track survival-track-gap">
-          <div id="health-bar" class="survival-bar health-bar" style="width: 100%"></div>
-        </div>
-
-        <div class="survival-row">
-          <span class="survival-label">FOOD</span>
-          <span class="survival-meta">
-            <span id="rations-badge" class="rations-badge hidden">+0</span>
-            <span id="food-value" class="survival-value">75%</span>
-          </span>
-        </div>
-        <div class="survival-track">
-          <div id="food-bar" class="survival-bar" style="width: 75%"></div>
-        </div>
+      <div class="survival-row">
+        <span class="survival-label">FOOD</span>
+        <span class="survival-meta">
+          <span id="rations-badge" class="rations-badge hidden">+0</span>
+          <span id="food-value" class="survival-value">75%</span>
+        </span>
       </div>
-
-      <!-- Food Collect Toast -->
-      <div id="food-toast" class="food-toast hidden"></div>
-
-      <!-- World Day-Night Clock Pill -->
-      <div id="time-hud" class="time-hud" data-phase="MORNING">
-        <span id="time-phase-orb" class="time-orb"></span>
-        <span id="day-count-value" class="time-day">DAY 01</span>
-        <span class="time-sep">&bull;</span>
-        <span id="clock-value" class="time-clock">08:00</span>
-        <span id="time-phase-value" class="time-phase">MORNING</span>
-        <span id="night-threat-badge" class="night-threat hidden">NIGHT RISK</span>
+      <div class="survival-track">
+        <div id="food-bar" class="survival-bar" style="width: 75%"></div>
       </div>
+    </div>
 
-      <!-- Automatic Phase Transition Toast (Nightfall / Dawn) -->
-      <div id="phase-banner" class="phase-banner hidden"></div>
+    <!-- Food Collect Toast -->
+    <div id="food-toast" class="food-toast hidden"></div>
 
-      <!-- Debug & Stats HUD -->
-      <div id="debug-panel" class="debug-panel">
-        <div class="debug-header">
-          <span class="debug-title">Engine Metrics</span>
-          <span class="debug-badge">3RD PERSON</span>
-        </div>
-        <div class="debug-row">
-          <span>FPS:</span>
-          <span id="fps-value" class="debug-value">60</span>
-        </div>
-        <div class="debug-row">
-          <span>State:</span>
-          <span id="hero-state-value" class="debug-value">IDLE</span>
-        </div>
-        <div class="debug-row">
-          <span>Draw Calls:</span>
-          <span id="calls-value" class="debug-value">-</span>
-        </div>
-        <div class="debug-row">
-          <span>Triangles:</span>
-          <span id="triangles-value" class="debug-value">-</span>
-        </div>
-        <div class="debug-controls">
-          <div><kbd>W</kbd> Forward &bull; <kbd>S</kbd> Reverse / Turn</div>
-          <div><kbd>A / D</kbd> Steer Left / Right</div>
-          <div><kbd>Shift</kbd> Sprint &bull; <kbd>E</kbd> Drive / Exit Car</div>
-          <div><kbd>Space</kbd> Handbrake &bull; <kbd>Mouse</kbd> Look</div>
-          <div><kbd>Scroll</kbd> Zoom &bull; <kbd>F</kbd> Toggle HUD</div>
-        </div>
+    <!-- World Day-Night Clock Pill -->
+    <div id="time-hud" class="time-hud" data-phase="MORNING">
+      <span id="time-phase-orb" class="time-orb"></span>
+      <span id="day-count-value" class="time-day">DAY 01</span>
+      <span class="time-sep">&bull;</span>
+      <span id="clock-value" class="time-clock">08:00</span>
+      <span id="time-phase-value" class="time-phase">MORNING</span>
+      <span id="night-threat-badge" class="night-threat hidden">NIGHT RISK</span>
+    </div>
+
+    <!-- Automatic Phase Transition Toast (Nightfall / Dawn) -->
+    <div id="phase-banner" class="phase-banner hidden"></div>
+
+    <!-- Debug & Stats HUD -->
+    <div id="debug-panel" class="debug-panel">
+      <div class="debug-header">
+        <span class="debug-title">Engine Metrics</span>
+        <span class="debug-badge">3RD PERSON</span>
       </div>
-
-      <!-- Vehicle / Door Interaction Prompt -->
-      <div id="vehicle-prompt" class="vehicle-prompt hidden">
-        <span id="vehicle-prompt-text"></span>
+      <div class="debug-row">
+        <span>FPS:</span>
+        <span id="fps-value" class="debug-value">60</span>
       </div>
+      <div class="debug-row">
+        <span>State:</span>
+        <span id="hero-state-value" class="debug-value">IDLE</span>
+      </div>
+      <div class="debug-row">
+        <span>Draw Calls:</span>
+        <span id="calls-value" class="debug-value">-</span>
+      </div>
+      <div class="debug-row">
+        <span>Triangles:</span>
+        <span id="triangles-value" class="debug-value">-</span>
+      </div>
+      <div class="debug-controls">
+        <div><kbd>W / S</kbd> Move &bull; <kbd>A / D</kbd> Turn / Strafe</div>
+        <div><kbd>Shift</kbd> Sprint &bull; <kbd>E</kbd> Drive / Door</div>
+        <div><kbd>Space</kbd> Aim On/Off &bull; <kbd>F / Shift</kbd> Shoot</div>
+        <div><kbd>R</kbd> Reload &bull; <kbd>Mouse</kbd> Look &bull; <kbd>H</kbd> HUD</div>
+      </div>
+    </div>
 
-      <!-- Zone Fade Transition Overlay -->
-      <div id="zone-fade" class="zone-fade"></div>
+    <!-- Tactical Crosshair & Hitmarker (Shown Only While Aiming/Shooting) -->
+    <div id="crosshair" class="crosshair hidden">
+      <span class="ch-tick ch-top"></span>
+      <span class="ch-tick ch-right"></span>
+      <span class="ch-tick ch-bottom"></span>
+      <span class="ch-tick ch-left"></span>
+      <span class="ch-dot"></span>
+      <span id="hitmarker" class="hitmarker hidden"></span>
+      <div id="hit-callout" class="hit-callout hidden"></div>
+    </div>
 
-      <!-- Zombie Hit Blood Vignette -->
-      <div id="damage-vignette" class="damage-vignette"></div>
+    <!-- Bottom-Right M4 Rifle & Ammo HUD -->
+    <div id="weapon-hud" class="weapon-hud hidden">
+      <div class="weapon-header">
+        <span class="weapon-name">M4 CARBINE</span>
+        <span id="kills-badge" class="kills-badge">0 KILLS</span>
+      </div>
+      <div class="weapon-ammo-row">
+        <span id="ammo-mag" class="ammo-mag">30</span>
+        <span class="ammo-sep">/</span>
+        <span id="ammo-reserve" class="ammo-reserve">180</span>
+      </div>
+      <div id="reload-track" class="reload-track hidden">
+        <div id="reload-bar" class="reload-bar"></div>
+      </div>
+      <div class="weapon-hint"><kbd>Space</kbd> Aim On/Off &bull; <kbd>F / Shift</kbd> Shoot &bull; <kbd>R</kbd> Reload</div>
+    </div>
 
-      <!-- Game Over Overlay -->
-      <div id="gameover-overlay" class="gameover-overlay hidden">
-        <div class="gameover-card">
-          <div class="gameover-kicker">SIGNAL LOST // SURVIVOR DOWN</div>
-          <h2 class="gameover-title">YOU WERE OVERRUN</h2>
-          <p id="gameover-stats" class="gameover-stats">Survived 1 Day in Z-Night</p>
-          <button id="respawn-btn" class="respawn-btn" type="button">
-            Respawn in Safe House <kbd>R</kbd>
+    <!-- Vehicle / Door Interaction Prompt -->
+    <div id="vehicle-prompt" class="vehicle-prompt hidden">
+      <span id="vehicle-prompt-text"></span>
+    </div>
+
+    <!-- Zone Fade Transition Overlay -->
+    <div id="zone-fade" class="zone-fade"></div>
+
+    <!-- Zombie Hit Blood Vignette -->
+    <div id="damage-vignette" class="damage-vignette"></div>
+
+    <!-- Game Over Overlay -->
+    <div id="gameover-overlay" class="gameover-overlay hidden">
+      <div class="gameover-card">
+        <div class="gameover-kicker">SIGNAL LOST // SURVIVOR DOWN</div>
+        <h2 class="gameover-title">YOU WERE OVERRUN</h2>
+        <p id="gameover-stats" class="gameover-stats">Survived 1 Day in Z-Night</p>
+        <button id="respawn-btn" class="respawn-btn" type="button">
+          Respawn in Safe House <kbd>R</kbd>
+        </button>
+      </div>
+    </div>
+
+    <!-- Mobile Touch Controller Overlay (Visible ONLY on mobile/touch screens) -->
+    <div id="mobile-controls" class="mobile-controls" data-mode="hidden" aria-label="Mobile Controls">
+      <!-- Top-Right Mobile Stats Toggle -->
+      <button id="mc-stats" class="mc-btn mc-stats-btn" type="button" aria-label="Toggle Engine Stats">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M3 12h4l3-7 4 14 3-7h4" />
+        </svg>
+        <span>STATS</span>
+      </button>
+
+      <!-- Bottom-Left Zone: On-Foot Joystick OR Vehicle Steer Left/Right (< >) -->
+      <div class="mc-left-cluster">
+        <div id="mc-joystick" class="mc-joystick mc-only-foot" role="slider" aria-label="Move Joystick">
+          <div class="mc-stick-dirs" aria-hidden="true">
+            <span class="mc-dir mc-dir-n">&#9652;</span>
+            <span class="mc-dir mc-dir-e">&#9656;</span>
+            <span class="mc-dir mc-dir-s">&#9662;</span>
+            <span class="mc-dir mc-dir-w">&#9666;</span>
+          </div>
+          <div id="mc-stick-knob" class="mc-stick-knob"></div>
+        </div>
+
+        <div class="mc-steer-pair mc-only-vehicle">
+          <button id="mc-left" class="mc-btn mc-circle" type="button" aria-label="Steer Left">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="15 18 9 12 15 6" />
+            </svg>
+          </button>
+          <button id="mc-right" class="mc-btn mc-circle" type="button" aria-label="Steer Right">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="9 18 15 12 9 6" />
+            </svg>
           </button>
         </div>
       </div>
 
-      <!-- Bottom Status Pill -->
-      <div class="bottom-bar">
-        <div class="bottom-pill">
-          <div class="dot"></div>
-          <span id="bottom-status-text">Initializing Engine...</span>
+      <!-- Bottom-Right Zone: Interact Pill + On-Foot Combat/Explore OR Vehicle Pedals/Flight -->
+      <div class="mc-right-cluster">
+        <button id="mc-interact" class="mc-btn mc-interact hidden" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="9" />
+            <path d="M12 8v8M8 12h8" />
+          </svg>
+          <span id="mc-interact-label">ACTION</span>
+        </button>
+
+        <!-- Aircraft & Car Grid (Matches Z-RACE glass button style) -->
+        <div class="mc-vehicle-grid mc-only-vehicle">
+          <!-- Aircraft Top Row: DOWN / CLIMB -->
+          <div class="mc-flight-row mc-only-aircraft">
+            <button id="mc-down" class="mc-btn mc-flight-btn" type="button" aria-label="Descend or Pitch Down">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <line x1="12" y1="5" x2="12" y2="19" />
+                <polyline points="17 14 12 19 7 14" />
+              </svg>
+              <span>DOWN</span>
+            </button>
+            <button id="mc-climb" class="mc-btn mc-flight-btn" type="button" aria-label="Climb or Pitch Up">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <line x1="12" y1="19" x2="12" y2="5" />
+                <polyline points="7 10 12 5 17 10" />
+              </svg>
+              <span>CLIMB</span>
+            </button>
+          </div>
+
+          <!-- Car Handbrake Row -->
+          <div class="mc-car-top mc-only-car">
+            <button id="mc-stop" class="mc-btn mc-stop-btn" type="button" aria-label="Handbrake">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="6" y="6" width="12" height="12" rx="2" />
+              </svg>
+              <span>HANDBRAKE</span>
+            </button>
+          </div>
+
+          <!-- Shared Pedals Row: BRAKE / GAS -->
+          <div class="mc-pedal-row">
+            <button id="mc-brake" class="mc-btn mc-pedal" type="button" aria-label="Brake or Reverse">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+                <line x1="12" y1="5" x2="12" y2="19" />
+                <polyline points="17 14 12 19 7 14" />
+              </svg>
+              <span>BRAKE</span>
+            </button>
+            <button id="mc-gas" class="mc-btn mc-pedal" type="button" aria-label="Gas or Thrust">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+                <line x1="12" y1="19" x2="12" y2="5" />
+                <polyline points="7 10 12 5 17 10" />
+              </svg>
+              <span>GAS</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- On-Foot Explore & M4 Combat Cluster -->
+        <div class="mc-foot-grid mc-only-foot">
+          <div class="mc-foot-top">
+            <button id="mc-reload" class="mc-btn mc-pill mc-only-aim" type="button" aria-label="Reload M4">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+                <polyline points="21 3 21 9 15 9" />
+              </svg>
+              <span>RELOAD</span>
+            </button>
+            <button id="mc-scope" class="mc-btn mc-pill mc-only-aim" type="button" aria-label="Toggle Scope">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="11" cy="11" r="7" />
+                <line x1="21" y1="21" x2="16.65" y2="16.65" />
+                <line x1="11" y1="8" x2="11" y2="14" />
+                <line x1="8" y1="11" x2="14" y2="11" />
+              </svg>
+              <span>SCOPE</span>
+            </button>
+            <button id="mc-sprint" class="mc-btn mc-pill mc-only-explore-home" type="button" aria-label="Hold to Sprint">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <polyline points="17 11 12 6 7 11" />
+                <polyline points="17 18 12 13 7 18" />
+              </svg>
+              <span>SPRINT</span>
+            </button>
+          </div>
+
+          <div class="mc-foot-bottom mc-only-city">
+            <button id="mc-aim" class="mc-btn mc-action-pad" type="button" aria-label="Toggle Aim Mode">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="12" cy="12" r="8" />
+                <line x1="12" y1="2" x2="12" y2="6" />
+                <line x1="12" y1="18" x2="12" y2="22" />
+                <line x1="2" y1="12" x2="6" y2="12" />
+                <line x1="18" y1="12" x2="22" y2="12" />
+                <circle cx="12" cy="12" r="1.5" fill="currentColor" />
+              </svg>
+              <span id="mc-aim-label">AIM</span>
+            </button>
+            <button id="mc-fire" class="mc-btn mc-action-pad mc-fire-btn" type="button" aria-label="Fire M4 Rifle">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M12 2v4M12 18v4M2 12h4M18 12h4" />
+                <circle cx="12" cy="12" r="4.5" />
+                <circle cx="12" cy="12" r="1.2" fill="currentColor" />
+              </svg>
+              <span>FIRE</span>
+            </button>
+          </div>
         </div>
       </div>
     </div>
 
-    <!-- Immersive Loading Screen -->
-    <div id="loading-screen">
-      <div class="loading-container">
-        <h1 class="loading-title">Z-<span>NIGHT</span></h1>
-        <div class="loading-subtitle">Loading Abandoned City &amp; Survivor</div>
-        <div class="progress-track">
-          <div id="progress-bar" class="progress-bar"></div>
-        </div>
-        <div class="loading-meta">
-          <span id="loading-status" class="loading-status">Connecting asset pipeline...</span>
-          <span id="loading-pct" class="loading-pct">0%</span>
-        </div>
+    <!-- Bottom Status Pill -->
+    <div class="bottom-bar">
+      <div class="bottom-pill">
+        <div class="dot"></div>
+        <span id="bottom-status-text">Initializing Engine...</span>
       </div>
     </div>
+  </div>
 
-    <script type="module" src="/src/main.js"></script>
-  </body>
+  <!-- Immersive Loading Screen -->
+  <div id="loading-screen">
+    <div class="loading-container">
+      <h1 class="loading-title">Z-<span>NIGHT</span></h1>
+      <div class="loading-subtitle">Loading Abandoned City &amp; Survivor</div>
+      <div class="progress-track">
+        <div id="progress-bar" class="progress-bar"></div>
+      </div>
+      <div class="loading-meta">
+        <span id="loading-status" class="loading-status">Connecting asset pipeline...</span>
+        <span id="loading-pct" class="loading-pct">0%</span>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="/src/main.js"></script>
+</body>
+
 </html>
