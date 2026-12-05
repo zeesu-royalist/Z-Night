@@ -334,10 +334,13 @@ export class InputManager {
     for (let i = 0; i < event.changedTouches.length; i++) {
       const t = event.changedTouches[i];
       if (t.identifier === this._lookTouchId) {
-        const dx = Math.max(-80, Math.min(80, t.clientX - this._lastTouchX));
-        const dy = Math.max(-80, Math.min(80, t.clientY - this._lastTouchY));
+        const rawDx = Math.max(-80, Math.min(80, t.clientX - this._lastTouchX));
+        const rawDy = Math.max(-80, Math.min(80, t.clientY - this._lastTouchY));
         this._lastTouchX = t.clientX;
         this._lastTouchY = t.clientY;
+        const rotated = document.documentElement.classList.contains('force-landscape');
+        const dx = rotated ? rawDy : rawDx;
+        const dy = rotated ? -rawDx : rawDy;
         const sens = this.fpsPointerMode ? this.fpsSensitivity * 1.12 : this.touchLookSensitivity;
         this._mouseDeltaX += dx * sens;
         this._mouseDeltaY += dy * sens;

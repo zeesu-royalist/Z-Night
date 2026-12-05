@@ -159,11 +159,13 @@ export class Game {
     console.log('[Game] Initializing Z-Night 3D Engine...');
 
     try {
-      // 1. Initialize core subsystems
+      // 1. Sync mobile 90deg landscape orientation BEFORE sizing renderer & camera
+      MobileControls.syncLandscapeOrientation();
       this.renderer = new Renderer(this.canvas);
       this.sceneManager = new SceneManager();
       this.sceneManager.initEnvironment(this.renderer.instance);
       this.camera = new Camera(this.canvas);
+      this.onResize();
       this.input = new InputManager(this.canvas);
       this.mobileControls = new MobileControls(this.input, {
         onToggleStats: () => {
@@ -189,6 +191,7 @@ export class Game {
 
       // 2. Window event listeners
       window.addEventListener('resize', this.onResize);
+      window.addEventListener('orientationchange', this.onResize);
       window.addEventListener('keydown', this.onKeyDown);
       window.addEventListener('pointerdown', this.onPointerPrewarm, { passive: true });
 
@@ -1289,16 +1292,19 @@ export class Game {
    * Handle window resize event.
    */
   onResize() {
-    const width = window.innerWidth;
-    const height = window.innerHeight;
+    const vp = MobileControls.syncLandscapeOrientation();
 
-    if (this.camera) this.camera.resize(width, height);
-    if (this.renderer) this.renderer.resize(width, height);
+    if (this.camera) this.camera.resize(vp.width, vp.height);
+    if (this.renderer) this.renderer.resize(vp.width, vp.height);
   }
 
   onPointerPrewarm() {
     if (this.weaponSystem && !this.weaponSystem._audioCtx) {
       this.weaponSystem.prewarmAudio();
+    }
+    if (!this._triedOrientationLock && MobileControls.isMobileScreen()) {
+      this._triedOrientationLock = true;
+      window.screen?.orientation?.lock?.('landscape')?.catch?.(() => {});
     }
   }
 
@@ -1339,6 +1345,7 @@ export class Game {
     clearTimeout(this._foodToastTimer);
 
     window.removeEventListener('resize', this.onResize);
+    window.removeEventListener('orientationchange', this.onResize);
     window.removeEventListener('keydown', this.onKeyDown);
     window.removeEventListener('pointerdown', this.onPointerPrewarm);
 

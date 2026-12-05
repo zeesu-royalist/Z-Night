@@ -68,6 +68,26 @@ export class MobileControls {
     return window.matchMedia('((hover: none) and (pointer: coarse)), (max-width: 920px)').matches;
   }
 
+  /**
+   * Enforce widescreen landscape viewport on mobile screens (rotates 90deg in portrait).
+   * @returns {{ width: number, height: number, rotated: boolean }}
+   */
+  static syncLandscapeOrientation() {
+    const rawW = window.innerWidth || 1280;
+    const rawH = window.innerHeight || 720;
+    const rotate = MobileControls.isMobileScreen() && rawH > rawW;
+    document.documentElement.classList.toggle('force-landscape', rotate);
+    return {
+      width: rotate ? rawH : rawW,
+      height: rotate ? rawW : rawH,
+      rotated: rotate
+    };
+  }
+
+  static isRotatedLandscape() {
+    return document.documentElement.classList.contains('force-landscape');
+  }
+
   _bindAll() {
     // Vehicle steering & pedals (exact Z-RACE style bindings)
     this._bindHoldButton(this.btnLeft, 'KeyA');
@@ -181,10 +201,13 @@ export class MobileControls {
     const onMove = (e) => {
       if (!opts.dragLook || e.pointerId !== dragId) return;
       e.preventDefault();
-      const dx = Math.max(-65, Math.min(65, e.clientX - lastX));
-      const dy = Math.max(-65, Math.min(65, e.clientY - lastY));
+      const rawDx = Math.max(-65, Math.min(65, e.clientX - lastX));
+      const rawDy = Math.max(-65, Math.min(65, e.clientY - lastY));
       lastX = e.clientX;
       lastY = e.clientY;
+      const rotated = MobileControls.isRotatedLandscape();
+      const dx = rotated ? rawDy : rawDx;
+      const dy = rotated ? -rawDx : rawDy;
       this.input.addLookDelta(dx * 0.0062, dy * 0.0062);
     };
 
@@ -251,8 +274,11 @@ export class MobileControls {
     };
 
     const updateStickFromPoint = (clientX, clientY) => {
-      let dx = clientX - this._stickCenterX;
-      let dy = clientY - this._stickCenterY;
+      const rawDx = clientX - this._stickCenterX;
+      const rawDy = clientY - this._stickCenterY;
+      const rotated = MobileControls.isRotatedLandscape();
+      let dx = rotated ? rawDy : rawDx;
+      let dy = rotated ? -rawDx : rawDy;
       const dist = Math.hypot(dx, dy);
       const maxR = this._stickRadius;
       if (dist > maxR && dist > 0.001) {

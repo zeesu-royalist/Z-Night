@@ -32,12 +32,33 @@ body {
   font-family: var(--font-heading);
 }
 
+#game-viewport {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background-color: var(--color-bg);
+}
+
+/* Rotate entire game 90 degrees into widescreen landscape when mobile is held vertically */
+html.force-landscape #game-viewport {
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  width: 100vh;
+  height: 100vw;
+  width: 100dvh;
+  height: 100dvw;
+  transform: translate(-50%, -50%) rotate(90deg);
+  transform-origin: center center;
+}
+
 #game-canvas {
   position: absolute;
   top: 0;
   left: 0;
-  width: 100vw;
-  height: 100vh;
+  width: 100%;
+  height: 100%;
   display: block;
   z-index: 1;
   cursor: grab;
@@ -249,7 +270,7 @@ body {
 
 /* Smooth black fade when entering/exiting Safe House */
 .zone-fade {
-  position: fixed;
+  position: absolute;
   inset: 0;
   background: #05070a;
   opacity: 0;
@@ -591,7 +612,7 @@ body {
   border: 1px solid rgba(239, 68, 68, 0.45);
   border-radius: 10px;
   box-shadow: 0 18px 50px rgba(0, 0, 0, 0.75);
-  max-width: 90vw;
+  max-width: 90%;
 }
 
 .gameover-kicker {
@@ -897,8 +918,8 @@ body {
   position: absolute;
   top: 0;
   left: 0;
-  width: 100vw;
-  height: 100vh;
+  width: 100%;
+  height: 100%;
   background: radial-gradient(circle at center, #161b22 0%, #090d13 100%);
   display: flex;
   flex-direction: column;
@@ -917,7 +938,7 @@ body {
 
 .loading-container {
   width: 380px;
-  max-width: 90vw;
+  max-width: 90%;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -1086,7 +1107,7 @@ body {
     bottom: auto;
     padding: 5px 14px;
     font-size: 10px;
-    max-width: 66vw;
+    max-width: 66%;
     text-align: center;
     background: rgba(13, 17, 23, 0.52);
     border-color: rgba(255, 255, 255, 0.16);
@@ -1181,16 +1202,16 @@ body {
 /* Bottom-Left & Bottom-Right Anchors (Pulled comfortably inward toward thumb center) */
 .mc-left-cluster {
   position: absolute;
-  left: max(clamp(30px, 6.8vw, 76px), env(safe-area-inset-left));
-  bottom: max(clamp(24px, 6.5vh, 46px), env(safe-area-inset-bottom));
+  left: max(clamp(30px, 6.8%, 76px), env(safe-area-inset-left));
+  bottom: max(clamp(22px, 6.5%, 46px), env(safe-area-inset-bottom));
   display: flex;
   align-items: flex-end;
 }
 
 .mc-right-cluster {
   position: absolute;
-  right: max(clamp(30px, 6.8vw, 76px), env(safe-area-inset-right));
-  bottom: max(clamp(24px, 6.5vh, 46px), env(safe-area-inset-bottom));
+  right: max(clamp(30px, 6.8%, 76px), env(safe-area-inset-right));
+  bottom: max(clamp(22px, 6.5%, 46px), env(safe-area-inset-bottom));
   display: flex;
   flex-direction: column;
   align-items: flex-end;
@@ -1452,60 +1473,60 @@ body {
   display: none;
 }
 
-/* Portrait phone ergonomics: cleanly stack top HUD & adjust pedal sizes on narrow screens */
+/* Only apply narrow-width tweaks if NOT already rotated 90deg into landscape */
 @media (max-width: 540px) {
-  .survival-panel {
+  html:not(.force-landscape) .survival-panel {
     width: 134px;
   }
 
-  .vehicle-prompt {
+  html:not(.force-landscape) .vehicle-prompt {
     top: calc(max(10px, env(safe-area-inset-top)) + 108px);
     max-width: 88vw;
   }
 
-  .food-toast,
-  .phase-banner {
+  html:not(.force-landscape) .food-toast,
+  html:not(.force-landscape) .phase-banner {
     top: calc(max(10px, env(safe-area-inset-top)) + 144px);
   }
 }
 
 @media (max-width: 480px) {
-  .mc-left-cluster {
+  html:not(.force-landscape) .mc-left-cluster {
     left: max(20px, env(safe-area-inset-left));
     bottom: max(22px, env(safe-area-inset-bottom));
   }
 
-  .mc-right-cluster {
+  html:not(.force-landscape) .mc-right-cluster {
     right: max(20px, env(safe-area-inset-right));
     bottom: max(22px, env(safe-area-inset-bottom));
   }
 
-  .mc-circle {
+  html:not(.force-landscape) .mc-circle {
     width: 60px;
     height: 60px;
   }
 
-  .mc-joystick {
+  html:not(.force-landscape) .mc-joystick {
     width: 112px;
     height: 112px;
   }
 
-  .mc-pedal {
+  html:not(.force-landscape) .mc-pedal {
     width: 58px;
     height: 78px;
   }
 
-  .mc-flight-btn {
+  html:not(.force-landscape) .mc-flight-btn {
     width: 58px;
     height: 44px;
   }
 
-  .mc-fire-btn {
+  html:not(.force-landscape) .mc-fire-btn {
     width: 70px;
     height: 70px;
   }
 
-  .mc-action-pad {
+  html:not(.force-landscape) .mc-action-pad {
     width: 58px;
     height: 58px;
   }
