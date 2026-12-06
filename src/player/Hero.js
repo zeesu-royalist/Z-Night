@@ -55,6 +55,7 @@ export class Hero {
     // Pre-allocated scratch objects (zero per-frame allocations)
     this._moveDir = new THREE.Vector3();
     this._moveDelta = new THREE.Vector3();
+    this._worldPos = new THREE.Vector3();
 
     this.init();
   }
@@ -94,8 +95,8 @@ export class Hero {
     this.group.add(this.model);
 
     // Subtle grounded contact shadow so boots never appear floating indoors or in shade
-    const contactShadow = createContactShadowMesh(0.38, 0.38, 0.62);
-    this.group.add(contactShadow);
+    this.contactShadow = createContactShadowMesh(0.38, 0.38, 0.62);
+    this.group.add(this.contactShadow);
 
     // 3. Position hero at initial world spawn
     const spawnPoint = this.world.getSpawnPoint
@@ -146,10 +147,42 @@ export class Hero {
     idleAction.enabled = true;
     this.actions.idle = idleAction;
 
+    // Build Ducati XDiavel S seated riding clip (butt in saddle pocket, hands wrapped on grips, boots on pegs)
+    const rideClip = this.createBikeRideClip(runClip, 'ride', {
+      hipY: 93.8,
+      hipPitch: 0.16,
+      spinePitch: 0.34,
+      neckPitch: -0.30,
+      armX: -1.15,
+      armY: 0.70,
+      armZ: 0.84,
+      elbowY: 0.32,
+      thighX: -1.36,
+      thighZ: 0.23,
+      kneeX: 1.28,
+      ankleX: -0.20
+    });
+    const rideAction = this.mixer.clipAction(rideClip);
+    rideAction.setLoop(THREE.LoopRepeat, Infinity);
+    rideAction.enabled = true;
+    this.actions.ride = rideAction;
+
     // Start in Idle state cleanly (evaluated immediately so no frame-1 T-pose)
     this.actions.idle.play();
     this.activeActionName = 'idle';
     this.mixer.update(0);
+  }
+
+  _copyHandAndFaceTracks(sourceClip, tracks, times2) {
+    for (const srcTrack of sourceClip.tracks) {
+      if (
+        (srcTrack.name.includes('Hand') || srcTrack.name.includes('Eye') || srcTrack.name.includes('Jaw')) &&
+        srcTrack.name.endsWith('.quaternion')
+      ) {
+        const q0 = srcTrack.values.slice(0, 4);
+        tracks.push(new THREE.QuaternionKeyframeTrack(srcTrack.name, times2, [...q0, ...q0]));
+      }
+    }
   }
 
   /**
@@ -163,19 +196,7 @@ export class Hero {
     const times2 = [0, duration];
     const times3 = [0, duration * 0.5, duration];
     const tracks = [];
-
-    // Copy relaxed hand/finger/face quaternions from frame 0 of the source clip
-    for (const srcTrack of sourceClip.tracks) {
-      if (
-        (srcTrack.name.includes('Hand') || srcTrack.name.includes('Eye') || srcTrack.name.includes('Jaw')) &&
-        srcTrack.name.endsWith('.quaternion')
-      ) {
-        const q0 = srcTrack.values.slice(0, 4);
-        tracks.push(
-          new THREE.QuaternionKeyframeTrack(srcTrack.name, times2, [...q0, ...q0])
-        );
-      }
-    }
+    this._copyHandAndFaceTracks(sourceClip, tracks, times2);
 
     const addQuatTrack = (boneName, eulers) => {
       const values = [];
@@ -296,6 +317,125 @@ export class Hero {
   }
 
   /**
+   * Build a realistic seated motorcycle riding AnimationClip calibrated for Ducati XDiavel S.
+   * @param {THREE.AnimationClip} sourceClip
+   * @param {string} clipName
+   * @param {object} p
+   * @returns {THREE.AnimationClip}
+   */
+  createBikeRideClip(sourceClip, clipName, p) {
+    const duration = 2.2;
+    const times2 = [0, duration];
+    const times3 = [0, duration * 0.5, duration];
+    const tracks = [];
+    this._copyHandAndFaceTracks(sourceClip, tracks, times2);
+
+    const addQuatTrack = (boneName, eulers) => {
+      const values = [];
+      const q = new THREE.Quaternion();
+      for (const e of eulers) {
+        q.setFromEuler(e);
+        values.push(q.x, q.y, q.z, q.w);
+      }
+      const times = eulers.length === 3 ? times3 : times2;
+      tracks.push(new THREE.QuaternionKeyframeTrack(`${boneName}.quaternion`, times, values));
+    };
+
+    tracks.push(
+      new THREE.VectorKeyframeTrack('swatHips_01.position', times3, [
+        0, p.hipY, 0,
+        0, p.hipY + 0.35, 0,
+        0, p.hipY, 0
+      ])
+    );
+    addQuatTrack('swatHips_01', [
+      new THREE.Euler(p.hipPitch, 0, 0),
+      new THREE.Euler(p.hipPitch + 0.015, 0, 0),
+      new THREE.Euler(p.hipPitch, 0, 0)
+    ]);
+
+    const s = p.spinePitch;
+    addQuatTrack('swatSpine_02', [
+      new THREE.Euler(s * 0.42, 0, 0),
+      new THREE.Euler(s * 0.38, 0, 0),
+      new THREE.Euler(s * 0.42, 0, 0)
+    ]);
+    addQuatTrack('swatSpine1_03', [
+      new THREE.Euler(s * 0.34, 0, 0),
+      new THREE.Euler(s * 0.30, 0, 0),
+      new THREE.Euler(s * 0.34, 0, 0)
+    ]);
+    addQuatTrack('swatSpine2_04', [
+      new THREE.Euler(s * 0.24, 0, 0),
+      new THREE.Euler(s * 0.20, 0, 0),
+      new THREE.Euler(s * 0.24, 0, 0)
+    ]);
+
+    addQuatTrack('swatNeck_05', [
+      new THREE.Euler(p.neckPitch * 0.55, 0, 0),
+      new THREE.Euler(p.neckPitch * 0.52, 0, 0),
+      new THREE.Euler(p.neckPitch * 0.55, 0, 0)
+    ]);
+    addQuatTrack('swatHead_07', [
+      new THREE.Euler(p.neckPitch * 0.55, 0, 0),
+      new THREE.Euler(p.neckPitch * 0.52, 0, 0),
+      new THREE.Euler(p.neckPitch * 0.55, 0, 0)
+    ]);
+
+    addQuatTrack('swatLeftShoulder_012', [
+      new THREE.Euler(0.06, 0, -0.08),
+      new THREE.Euler(0.06, 0, -0.08)
+    ]);
+    addQuatTrack('swatRightShoulder_036', [
+      new THREE.Euler(0.06, 0, 0.08),
+      new THREE.Euler(0.06, 0, 0.08)
+    ]);
+    addQuatTrack('swatLeftArm_013', [
+      new THREE.Euler(p.armX, -p.armY, -p.armZ),
+      new THREE.Euler(p.armX, -p.armY, -p.armZ)
+    ]);
+    addQuatTrack('swatRightArm_037', [
+      new THREE.Euler(p.armX, p.armY, p.armZ),
+      new THREE.Euler(p.armX, p.armY, p.armZ)
+    ]);
+    addQuatTrack('swatLeftForeArm_014', [
+      new THREE.Euler(0, -p.elbowY, 0),
+      new THREE.Euler(0, -p.elbowY, 0)
+    ]);
+    addQuatTrack('swatRightForeArm_038', [
+      new THREE.Euler(0, p.elbowY, 0),
+      new THREE.Euler(0, p.elbowY, 0)
+    ]);
+
+    addQuatTrack('swatLeftUpLeg_059', [
+      new THREE.Euler(p.thighX, 0.08, p.thighZ),
+      new THREE.Euler(p.thighX, 0.08, p.thighZ)
+    ]);
+    addQuatTrack('swatRightUpLeg_064', [
+      new THREE.Euler(p.thighX, -0.08, -p.thighZ),
+      new THREE.Euler(p.thighX, -0.08, -p.thighZ)
+    ]);
+    addQuatTrack('swatLeftLeg_060', [
+      new THREE.Euler(p.kneeX, 0, 0),
+      new THREE.Euler(p.kneeX, 0, 0)
+    ]);
+    addQuatTrack('swatRightLeg_065', [
+      new THREE.Euler(p.kneeX, 0, 0),
+      new THREE.Euler(p.kneeX, 0, 0)
+    ]);
+    addQuatTrack('swatLeftFoot_061', [
+      new THREE.Euler(p.ankleX, 0, 0),
+      new THREE.Euler(p.ankleX, 0, 0)
+    ]);
+    addQuatTrack('swatRightFoot_066', [
+      new THREE.Euler(p.ankleX, 0, 0),
+      new THREE.Euler(p.ankleX, 0, 0)
+    ]);
+
+    return new THREE.AnimationClip(clipName, duration, tracks);
+  }
+
+  /**
    * Crossfade cleanly between animation states ('idle' | 'run').
    * @param {'idle'|'run'} targetName
    * @param {number} [fadeDuration=0.16]
@@ -338,16 +478,39 @@ export class Hero {
 
   /**
    * Toggle hero visibility & movement lock when entering or exiting a vehicle.
+   * Motorcycles keep Hero visibly seated on the saddle with the riding animation.
    * @param {boolean} inVehicle
+   * @param {string|null} [rideClipName=null]
    */
-  setInVehicle(inVehicle) {
+  setInVehicle(inVehicle, rideClipName = null) {
     this.inVehicle = inVehicle;
-    this.group.visible = !inVehicle;
+    const rideVisible = Boolean(inVehicle && rideClipName);
+    this.group.visible = !inVehicle || rideVisible;
+    if (this.contactShadow) {
+      this.contactShadow.visible = !inVehicle;
+    }
     this.isMoving = false;
     this.currentSpeed = 0;
     this._settledOnLand = false;
-    if (!inVehicle) {
+    if (rideVisible) {
+      this.isSwimming = false;
+      this.isInWater = false;
+      this.waterDepth = 0;
+      this.isSubmerged = false;
+      this.transitionTo(rideClipName, 0.02);
+      if (this.mixer) this.mixer.update(0.05);
+    } else if (!inVehicle) {
       this.transitionTo('idle', 0.05);
+    }
+  }
+
+  /**
+   * Advance seated rider breathing animation while mounted on the motorcycle.
+   * @param {number} dt
+   */
+  updateMountedMixer(dt) {
+    if (this.mixer) {
+      this.mixer.update(dt);
     }
   }
 
@@ -356,10 +519,14 @@ export class Hero {
    * Ensures exits over open water automatically float at surface swim height.
    */
   exitVehicleAt(x, y, z, yaw) {
+    if (this.group.parent !== this.scene) {
+      this.scene.add(this.group);
+    }
+    this.group.scale.set(1, 1, 1);
     const os = this.oceanSystem;
     let safeY = Number.isFinite(y) ? y : 1.0;
     this.group.position.set(x, safeY, z);
-    if (os?.mesh?.visible && os.isExteriorSeaPoint(x, z)) {
+    if (os?.mesh?.visible && os.isExteriorSeaPoint(x, z) && safeY < os.seaLevel + 0.12) {
       os.clampSwimmerBounds(this.group.position);
       const swimY = os.getSwimSurfaceY(this.group.position.x, this.group.position.z);
       if (this.group.position.y < swimY) {
@@ -373,7 +540,7 @@ export class Hero {
     }
     this._settledOnLand = false;
     this.facingYaw = yaw;
-    this.group.rotation.y = yaw;
+    this.group.rotation.set(0, yaw, 0);
     this.setInVehicle(false);
     if (this.mixer) this.mixer.update(0);
   }
@@ -422,18 +589,19 @@ export class Hero {
   /**
    * Apply shared speed lerp, wall-sliding collision, vehicle avoidance & terrain/swim settling.
    */
-  _applyMovementStep(dt, targetSpeed, carManager, helicopterManager, planeManager) {
+  _applyMovementStep(dt, targetSpeed, carManager, helicopterManager, planeManager, bikeManager = null) {
     this.currentSpeed = THREE.MathUtils.lerp(this.currentSpeed, targetSpeed, 1 - Math.exp(-14 * dt));
     this._moveDelta.copy(this._moveDir).multiplyScalar(this.currentSpeed * dt);
     this.world.resolveHorizontalCollision(this.group.position, this._moveDelta, this.collisionRadius);
 
     this.group.position.x += this._moveDelta.x;
     this.group.position.z += this._moveDelta.z;
-    if (this.oceanSystem?.mesh?.visible) {
+    if (this.oceanSystem?.mesh?.visible && this.group.position.y < this.oceanSystem.seaLevel + 0.25) {
       this.oceanSystem.clampSwimmerBounds(this.group.position);
     }
 
     if (carManager) carManager.resolveCarCollisions(this.group.position, this.collisionRadius);
+    if (bikeManager) bikeManager.resolveBikeCollisions(this.group.position, this.collisionRadius);
     if (helicopterManager) helicopterManager.resolveCollisions(this.group.position, this.collisionRadius);
     if (planeManager) planeManager.resolveCollisions(this.group.position, this.collisionRadius);
 
@@ -504,7 +672,7 @@ export class Hero {
   /**
    * First-person WASD locomotion (W/S forward/back, A/D strafe) aligned to camera yaw.
    */
-  updateFirstPerson(dt, input, cameraYaw, carManager = null, helicopterManager = null, planeManager = null) {
+  updateFirstPerson(dt, input, cameraYaw, carManager = null, helicopterManager = null, planeManager = null, bikeManager = null) {
     if (this.inVehicle) return;
 
     this.facingYaw = cameraYaw;
@@ -529,7 +697,8 @@ export class Hero {
         speedBase * this._getWaterSpeedFactor(),
         carManager,
         helicopterManager,
-        planeManager
+        planeManager,
+        bikeManager
       );
     } else {
       this.isMoving = false;
@@ -541,7 +710,7 @@ export class Hero {
     }
   }
 
-  update(dt, input, carManager = null, helicopterManager = null, planeManager = null, cameraYaw = 0, useCameraHeading = false) {
+  update(dt, input, carManager = null, helicopterManager = null, planeManager = null, cameraYaw = 0, useCameraHeading = false, bikeManager = null) {
     if (this.inVehicle) return;
 
     const moveInput = input.getMovementInput();
@@ -591,7 +760,7 @@ export class Hero {
 
       const targetSpeed = (moveInput.sprint ? this.sprintSpeed : this.runSpeed) * this._getWaterSpeedFactor();
       this.isMoving = true;
-      this._applyMovementStep(dt, targetSpeed, carManager, helicopterManager, planeManager);
+      this._applyMovementStep(dt, targetSpeed, carManager, helicopterManager, planeManager, bikeManager);
 
       // Trigger & sync Run / Swim animation speed
       this.transitionTo('run', 0.14);
@@ -630,6 +799,9 @@ export class Hero {
    * @returns {THREE.Vector3}
    */
   getPosition() {
+    if (this.group.parent && this.group.parent !== this.scene) {
+      return this.group.getWorldPosition(this._worldPos);
+    }
     return this.group.position;
   }
 

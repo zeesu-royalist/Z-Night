@@ -27,6 +27,7 @@ export class City {
     this._groundMeshes = [];
     this._obstacleMeshes = [];
     this._coastalHeightFn = null;
+    this._dynamicSurfaceFn = null;
     this._isExteriorSeaFn = null;
 
     // Reusable hit struct (zero per-frame allocations)
@@ -169,8 +170,16 @@ export class City {
   }
 
   /**
+   * Register an O(1) dynamic surface sampler (e.g. walkable ship decks & stairs).
+   * @param {(x:number, z:number, refY:number) => number|null} fn
+   */
+  setDynamicSurfaceSampler(fn) {
+    this._dynamicSurfaceFn = typeof fn === 'function' ? fn : null;
+  }
+
+  /**
    * O(log N) BVH raycast down to find ground elevation at (x, z).
-   * Falls back seamlessly to O(1) coastal/hole heightfield and a hairline road-crack micro-bridge.
+   * Falls back seamlessly to O(1) coastal/hole heightfield, dynamic decks, and micro-bridges.
    * @param {number} x
    * @param {number} z
    * @param {number} [referenceY=58]
@@ -185,7 +194,13 @@ export class City {
     if (this._coastalHeightFn) {
       const coastY = this._coastalHeightFn(x, z);
       if (coastY !== null && coastY <= referenceY && (bvhY === null || coastY > bvhY)) {
-        return coastY;
+        bvhY = coastY;
+      }
+    }
+    if (this._dynamicSurfaceFn) {
+      const dynY = this._dynamicSurfaceFn(x, z, referenceY);
+      if (dynY !== null && dynY <= referenceY + 0.15 && (bvhY === null || dynY > bvhY)) {
+        return dynY;
       }
     }
     if (bvhY === null && this.groundBVH && this._isExteriorSeaFn && !this._isExteriorSeaFn(x, z)) {

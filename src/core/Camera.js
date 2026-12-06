@@ -144,14 +144,23 @@ export class Camera {
 
   /**
    * Switch smoothly between third-person on-foot framing, vehicle chase framing, or flight framing.
-   * @param {boolean|'car'|'helicopter'|'plane'} isVehicle
+   * @param {boolean|'car'|'helicopter'|'plane'|'boat'} isVehicle
    * @param {THREE.Vector3} [targetPos]
    * @param {number} [yaw]
    * @param {{ distance?: number, offsetY?: number }|null} [opts]
    */
   setVehicleMode(isVehicle, targetPos, yaw, opts = null) {
     this.inVehicle = Boolean(isVehicle);
-    if (isVehicle === 'plane') {
+    if (isVehicle === 'boat') {
+      const dist = opts?.distance || 6.4;
+      const offY = opts?.offsetY || 1.45;
+      this.minDistance = dist * 0.6;
+      this.maxDistance = dist * 2.2;
+      this.targetDistance = dist;
+      this.defaultPitch = 0.24;
+      this.targetOffset.set(0, offY, 0);
+      this.autoAlignSpeed = 4.6;
+    } else if (isVehicle === 'plane') {
       const dist = opts?.distance || 8.0;
       const offY = opts?.offsetY || 1.4;
       this.minDistance = dist * 0.65;
@@ -167,6 +176,13 @@ export class Camera {
       this.defaultPitch = 0.25;
       this.targetOffset.set(0, 0.95, 0);
       this.autoAlignSpeed = 4.4;
+    } else if (isVehicle === 'bike') {
+      this.minDistance = 1.25;
+      this.maxDistance = 4.6;
+      this.targetDistance = 2.15;
+      this.defaultPitch = 0.23;
+      this.targetOffset.set(0, 0.44, 0);
+      this.autoAlignSpeed = 5.6;
     } else if (isVehicle) {
       this.minDistance = 1.75;
       this.maxDistance = 6.5;

@@ -7,6 +7,8 @@ import { Lighting } from '../world/Lighting.js';
 import { City } from '../world/City.js';
 import { Airport } from '../world/Airport.js';
 import { OceanSystem } from '../world/OceanSystem.js';
+import { BoatManager } from '../world/BoatManager.js';
+import { BikeManager } from '../world/BikeManager.js';
 import { SafeHouse } from '../world/SafeHouse.js';
 import { CarManager } from '../world/CarManager.js';
 import { HelicopterManager } from '../world/HelicopterManager.js';
@@ -94,6 +96,7 @@ export class Game {
     this.oceanSystem = null;
     this.safeHouse = null;
     this.carManager = null;
+    this.bikeManager = null;
     this.helicopterManager = null;
     this.planeManager = null;
     this.foodManager = null;
@@ -271,6 +274,36 @@ export class Game {
         label: 'IAE N219 Nurtanio'
       },
       {
+        key: 'boat_49',
+        url: '/models/boats/boat_49.glb',
+        weight: 2,
+        label: 'Coastline Sailboat'
+      },
+      {
+        key: 'fishing_boat',
+        url: '/models/boats/fishing_boat.glb',
+        weight: 2,
+        label: 'Fishing Trawler'
+      },
+      {
+        key: 'ship',
+        url: '/models/boats/ship.glb',
+        weight: 2,
+        label: 'Coastal Utility Ship'
+      },
+      {
+        key: 'viking_line',
+        url: '/models/boats/viking_line_ms_cinderella_1989.glb',
+        weight: 2,
+        label: 'Viking Line Cruise Ferry'
+      },
+      {
+        key: 'moskva_carrier',
+        url: '/models/boats/moskva_helicopter_carrier.glb',
+        weight: 2,
+        label: 'Moskva Helicopter Carrier'
+      },
+      {
         key: 'hero',
         url: '/models/hero/swat_running.glb',
         weight: 2,
@@ -293,6 +326,12 @@ export class Game {
         url: '/models/cars/low-poly_cars.glb',
         weight: 1,
         label: 'Abandoned Street Cruisers'
+      },
+      {
+        key: 'bike_ducati',
+        url: '/models/bikes/ducati_xdiavel_s.glb',
+        weight: 1,
+        label: 'Ducati XDiavel S'
       },
       {
         key: 'foods',
@@ -382,6 +421,9 @@ export class Game {
     this.carManager = new CarManager(scene, this.city, this.renderer.maxAnisotropy);
     this.carManager.init(assets);
 
+    this.bikeManager = new BikeManager(scene, this.city, this.renderer.maxAnisotropy, this.carManager);
+    this.bikeManager.init(assets);
+
     this.helicopterManager = new HelicopterManager(scene, this.city, this.airport, this.renderer.maxAnisotropy);
     this.helicopterManager.init({
       civilian: assets.get('helicopter'),
@@ -431,28 +473,50 @@ export class Game {
       this.oceanSystem?.mesh?.visible ? this.oceanSystem.isExteriorSeaPoint(x, z) : false
     ));
     this.carManager.setOceanSystem(this.oceanSystem);
+    this.bikeManager?.setOceanSystem(this.oceanSystem);
     this.helicopterManager?.setOceanSystem(this.oceanSystem);
     this.planeManager?.setOceanSystem(this.oceanSystem);
 
-    // Pre-compile city, vehicle, helicopter, airplanes, ocean, food, corpse, zombie, medicine & active weapon shaders once during load
+    // 3g. Moor all 4 coastal vessels + flagship Moskva Helicopter Carrier (with 4 built-in flyable Ka-25 helicopters)
+    this.boatManager = new BoatManager(scene, this.city, assets, this.oceanSystem);
+    if (this.boatManager?.carrierBoat) {
+      this.city.setDynamicSurfaceSampler(this.boatManager.sampleCarrierDeckBound);
+      if (this.helicopterManager) {
+        for (const spec of this.boatManager.getCarrierHelicopterSpecs()) {
+          this.helicopterManager.mountCarrierHelicopter({
+            ...spec,
+            carrier: this.boatManager.carrierBoat
+          });
+        }
+        this.boatManager.setCarrierSyncCallback((carrier, sampleDeckFn) => {
+          this.helicopterManager.syncCarrierDeck(carrier, sampleDeckFn);
+        });
+      }
+    }
+
+    // Pre-compile city, vehicle, helicopter, airplanes, boats, ocean, food, corpse, zombie, medicine & active weapon shaders once during load
     this.weaponSystem.setShaderWarmup(true);
     this.medicineManager.setShaderWarmup(true);
     if (this.helicopterManager) this.helicopterManager.setShaderWarmup(true);
     if (this.planeManager) this.planeManager.setShaderWarmup(true);
+    if (this.boatManager) this.boatManager.setShaderWarmup(true);
     if (this.oceanSystem) this.oceanSystem.setActive(true);
     this.renderer.instance.compile(scene, this.camera.instance);
     this.weaponSystem.setShaderWarmup(false);
     this.medicineManager.setShaderWarmup(false);
     if (this.helicopterManager) this.helicopterManager.setShaderWarmup(false);
     if (this.planeManager) this.planeManager.setShaderWarmup(false);
+    if (this.boatManager) this.boatManager.setShaderWarmup(false);
 
-    // 4. Start inside Safe House first (suspend city, airport, ocean, cars, aircraft, foods, medicines, corpses & zombies)
+    // 4. Start inside Safe House first (suspend city, airport, ocean, cars, aircraft, boats, foods, medicines, corpses & zombies)
     this.city.setActive(false);
     this.airport.setActive(false);
     if (this.oceanSystem) this.oceanSystem.setActive(false);
     this.carManager.setSuspended(true);
+    if (this.bikeManager) this.bikeManager.setSuspended(true);
     if (this.helicopterManager) this.helicopterManager.setSuspended(true);
     if (this.planeManager) this.planeManager.setSuspended(true);
+    if (this.boatManager) this.boatManager.setSuspended(true);
     this.foodManager.setSuspended(true);
     this.medicineManager.setSuspended(true);
     this.corpseManager.setSuspended(true);
@@ -493,7 +557,8 @@ export class Game {
   transitionZone(targetZone) {
     if (this.isTransitioning || this.activeZone === targetZone) return;
     this.isTransitioning = true;
-    this.input.justPressed.clear();
+    this.isAimMode = false;
+    this.input.endFrame();
 
     const fadeEl = this.ui.zoneFade;
     if (fadeEl) fadeEl.classList.add('active');
@@ -506,8 +571,10 @@ export class Game {
         if (this.oceanSystem) this.oceanSystem.setActive(true);
         this._hudCache.subZone = '';
         this.carManager.setSuspended(false);
+        if (this.bikeManager) this.bikeManager.setSuspended(false);
         if (this.helicopterManager) this.helicopterManager.setSuspended(false);
         if (this.planeManager) this.planeManager.setSuspended(false);
+        if (this.boatManager) this.boatManager.setSuspended(false);
         this.foodManager.setSuspended(false);
         this.medicineManager.setSuspended(false);
         this.corpseManager.setSuspended(false);
@@ -539,8 +606,10 @@ export class Game {
         if (this.oceanSystem) this.oceanSystem.setActive(false);
         this._hudCache.subZone = '';
         this.carManager.setSuspended(true);
+        if (this.bikeManager) this.bikeManager.setSuspended(true);
         if (this.helicopterManager) this.helicopterManager.setSuspended(true);
         if (this.planeManager) this.planeManager.setSuspended(true);
+        if (this.boatManager) this.boatManager.setSuspended(true);
         this.foodManager.setSuspended(true);
         this.medicineManager.setSuspended(true);
         this.corpseManager.setSuspended(true);
@@ -617,9 +686,11 @@ export class Game {
 
     // 1. Persistent Aim Mode: Right-Click or [V] enters Aiming Mode & stays ON until [Space] exits!
     const inCarBeforeTick = Boolean(this.activeZone === 'city' && this.carManager && this.carManager.activeCar);
+    const inBikeBeforeTick = Boolean(this.activeZone === 'city' && this.bikeManager && this.bikeManager.activeBike);
     const inHeliBeforeTick = Boolean(this.activeZone === 'city' && this.helicopterManager && this.helicopterManager.activeHeli);
     const inPlaneBeforeTick = Boolean(this.activeZone === 'city' && this.planeManager && this.planeManager.activePlane);
-    const inVehicleBeforeTick = inCarBeforeTick || inHeliBeforeTick || inPlaneBeforeTick;
+    const inBoatBeforeTick = Boolean(this.activeZone === 'city' && this.boatManager && this.boatManager.activeBoat);
+    const inVehicleBeforeTick = inCarBeforeTick || inBikeBeforeTick || inHeliBeforeTick || inPlaneBeforeTick || inBoatBeforeTick;
     const onFootCity = Boolean(this.activeZone === 'city' && !inVehicleBeforeTick && !this.isDead && !this.isTransitioning);
 
     let fireNow = false;
@@ -662,7 +733,7 @@ export class Game {
       }
       if (!this.isTransitioning && !this.isDead) {
         if (shootingActive) {
-          this.hero.updateFirstPerson(dt, this.input, this.camera.yaw, this.carManager, this.helicopterManager, this.planeManager);
+          this.hero.updateFirstPerson(dt, this.input, this.camera.yaw, this.carManager, this.helicopterManager, this.planeManager, this.bikeManager);
         } else {
           this.hero.update(
             dt,
@@ -671,8 +742,12 @@ export class Game {
             this.activeZone === 'city' ? this.helicopterManager : null,
             this.activeZone === 'city' ? this.planeManager : null,
             this.camera ? this.camera.yaw : 0,
-            useCameraHeading
+            useCameraHeading,
+            this.activeZone === 'city' ? this.bikeManager : null
           );
+        }
+        if (onFootCity && this.boatManager) {
+          this.boatManager.resolveHeroCollision(this.hero.group.position, 0.25);
         }
       }
     }
@@ -701,20 +776,45 @@ export class Game {
       if (this.carManager && this.hero) {
         let heliState = null;
         let planeState = null;
-        if (inHeliBeforeTick && this.helicopterManager) {
+        let boatState = null;
+        let bikeState = null;
+        if (inBikeBeforeTick && this.bikeManager) {
+          bikeState = this.bikeManager.update(dt, this.input, this.hero, this.camera, false);
+          vehicleState = bikeState;
+          if (this.helicopterManager) this.helicopterManager.update(dt, this.input, this.hero, this.camera, true);
+          if (this.planeManager) this.planeManager.update(dt, this.input, this.hero, this.camera, true);
+          if (this.boatManager) this.boatManager.update(dt, this.input, this.hero, this.camera, true);
+        } else if (inHeliBeforeTick && this.helicopterManager) {
           heliState = this.helicopterManager.update(dt, this.input, this.hero, this.camera, false);
           vehicleState = heliState;
+          if (this.bikeManager) this.bikeManager.update(dt, this.input, this.hero, this.camera, true);
           if (this.planeManager) this.planeManager.update(dt, this.input, this.hero, this.camera, true);
+          if (this.boatManager) this.boatManager.update(dt, this.input, this.hero, this.camera, true);
         } else if (inPlaneBeforeTick && this.planeManager) {
           planeState = this.planeManager.update(dt, this.input, this.hero, this.camera, false);
           vehicleState = planeState;
+          if (this.bikeManager) this.bikeManager.update(dt, this.input, this.hero, this.camera, true);
           if (this.helicopterManager) this.helicopterManager.update(dt, this.input, this.hero, this.camera, true);
+          if (this.boatManager) this.boatManager.update(dt, this.input, this.hero, this.camera, true);
+        } else if (inBoatBeforeTick && this.boatManager) {
+          boatState = this.boatManager.update(dt, this.input, this.hero, this.camera, false);
+          vehicleState = boatState;
+          if (this.bikeManager) this.bikeManager.update(dt, this.input, this.hero, this.camera, true);
+          if (this.helicopterManager) this.helicopterManager.update(dt, this.input, this.hero, this.camera, true);
+          if (this.planeManager) this.planeManager.update(dt, this.input, this.hero, this.camera, true);
         } else {
           vehicleState = this.carManager.update(dt, this.input, this.hero, this.camera);
           if (!vehicleState.inVehicle && !vehicleState.promptLabel && this.city.isNearSafeHouseReturn(this.hero.getPosition())) {
             doorPrompt = '<kbd>E</kbd> Enter Safe House';
             if (this.input.consumeKeyPress('KeyE')) {
               this.transitionZone('home');
+            }
+          }
+          if (this.bikeManager) {
+            const blockBikeBoard = Boolean(doorPrompt || vehicleState.inVehicle || vehicleState.promptLabel);
+            bikeState = this.bikeManager.update(dt, this.input, this.hero, this.camera, blockBikeBoard);
+            if (!blockBikeBoard && (bikeState.inVehicle || bikeState.promptLabel)) {
+              vehicleState = bikeState;
             }
           }
           if (this.helicopterManager) {
@@ -731,13 +831,22 @@ export class Game {
               vehicleState = planeState;
             }
           }
+          if (this.boatManager) {
+            const blockBoatBoard = Boolean(doorPrompt || vehicleState.inVehicle || vehicleState.promptLabel);
+            boatState = this.boatManager.update(dt, this.input, this.hero, this.camera, blockBoatBoard);
+            if (!blockBoatBoard && (boatState.inVehicle || boatState.promptLabel)) {
+              vehicleState = boatState;
+            }
+          }
         }
         const hasHigherPriorityPrompt = Boolean(doorPrompt || vehicleState.inVehicle || vehicleState.promptLabel);
         if (this.medicineManager) {
           const activeVeh =
             this.carManager.activeCar ||
+            (this.bikeManager && this.bikeManager.activeBike) ||
             (this.helicopterManager && this.helicopterManager.activeHeli) ||
-            (this.planeManager && this.planeManager.activePlane);
+            (this.planeManager && this.planeManager.activePlane) ||
+            (this.boatManager && this.boatManager.activeBoat);
           const medFocus = vehicleState.inVehicle && activeVeh
             ? activeVeh.group.position
             : this.hero.getPosition();
@@ -772,13 +881,15 @@ export class Game {
     // 3. Update Camera (3rd-person normal roam vs persistent FPS M4 Aiming Mode)
     const activeWorld = this.activeZone === 'home' ? this.safeHouse : this.city;
     const activeCar = (this.activeZone === 'city' && this.carManager) ? this.carManager.activeCar : null;
+    const activeBike = (this.activeZone === 'city' && this.bikeManager) ? this.bikeManager.activeBike : null;
     const activeHeli = (this.activeZone === 'city' && this.helicopterManager) ? this.helicopterManager.activeHeli : null;
     const activePlane = (this.activeZone === 'city' && this.planeManager) ? this.planeManager.activePlane : null;
-    const activeVehicle = activeCar || activeHeli || activePlane;
+    const activeBoat = (this.activeZone === 'city' && this.boatManager) ? this.boatManager.activeBoat : null;
+    const activeVehicle = activeCar || activeBike || activeHeli || activePlane || activeBoat;
     const focusPos = activeVehicle ? activeVehicle.group.position : (this.hero ? this.hero.getPosition() : null);
     const inVehicleNow = Boolean(vehicleState && vehicleState.inVehicle);
     const m4ActiveNow = Boolean(onFootCity && !inVehicleNow && this.isAimMode);
-    if (inVehicleNow && this.isAimMode) this.isAimMode = false;
+    if ((inVehicleNow || inVehicleBeforeTick) && this.isAimMode) this.isAimMode = false;
     const isAimingNow = Boolean(m4ActiveNow && aimZoomNow);
 
     if (m4ActiveNow !== shootingActive) {
@@ -806,7 +917,9 @@ export class Game {
           (this.helicopterManager && this.helicopterManager.nearestHeli) ||
           (this.planeManager && this.planeManager.nearestPlane)
         );
-        interactLabel = isAirPrompt ? 'FLY' : 'DRIVE';
+        const isBoatPrompt = Boolean(vehicleState.isBoat || (this.boatManager && this.boatManager.nearestBoat));
+        const isBikePrompt = Boolean(vehicleState.isBike || (this.bikeManager && this.bikeManager.nearestBike));
+        interactLabel = isAirPrompt ? 'FLY' : (isBoatPrompt ? 'SAIL' : (isBikePrompt ? 'RIDE' : 'DRIVE'));
       } else if (medPrompt) {
         interactLabel = 'HEAL';
       } else if (foodPrompt) {
@@ -851,7 +964,7 @@ export class Game {
         const lowAir =
           (activeHeli && activeHeli.agl < 2.2 ? activeHeli : null) ||
           (activePlane && activePlane.agl < 2.2 ? activePlane : null);
-        const lowVehicle = activeCar || lowAir;
+        const lowVehicle = activeCar || activeBike || lowAir;
         this.zombieManager.update(dt, {
           heroPos: this.hero.getPosition(),
           heroMoving: this.hero.isMoving,
@@ -911,6 +1024,7 @@ export class Game {
     this._updateHealthHUD();
     this._updateWeaponHUD(onFootCity, m4ActiveNow);
     this.updateStats(timestamp, vehicleState);
+    if (this.input) this.input.endFrame();
   }
 
   /**
@@ -1092,11 +1206,17 @@ export class Game {
     if (this.carManager && this.carManager.activeCar && this.hero) {
       this.carManager.exitActiveCar(this.hero, this.camera);
     }
+    if (this.bikeManager && this.bikeManager.activeBike && this.hero) {
+      this.bikeManager.exitActiveBike(this.hero, this.camera);
+    }
     if (this.helicopterManager && this.helicopterManager.activeHeli && this.hero) {
       this.helicopterManager.exitActiveHelicopter(this.hero, this.camera, true);
     }
     if (this.planeManager && this.planeManager.activePlane && this.hero) {
       this.planeManager.exitActivePlane(this.hero, this.camera, true);
+    }
+    if (this.boatManager && this.boatManager.activeBoat && this.hero) {
+      this.boatManager.exitActiveBoat(this.hero, this.camera, true);
     }
     if (this.ui.gameoverOverlay) {
       this.ui.gameoverOverlay.classList.add('hidden');
@@ -1284,9 +1404,10 @@ export class Game {
         ? `${vehicleState.vehicleLabel} &bull; ${vehicleState.speedKmh} km/h`
         : `${vehicleState.vehicleLabel} &bull; ${vehicleState.speedKmh} km/h &bull; <kbd>E</kbd> Exit`;
     } else if (vehicleState && vehicleState.promptLabel) {
+      const actionWord = vehicleState.isBike ? 'Ride' : 'Drive';
       nextPrompt = isMobile
-        ? `Tap <strong>DRIVE</strong> ${vehicleState.promptLabel}`
-        : `<kbd>E</kbd> Drive ${vehicleState.promptLabel}`;
+        ? `Tap <strong>${vehicleState.isBike ? 'RIDE' : 'DRIVE'}</strong> ${vehicleState.promptLabel}`
+        : `<kbd>E</kbd> ${actionWord} ${vehicleState.promptLabel}`;
     } else if (foodPrompt) {
       nextPrompt = isMobile ? foodPrompt.replace('<kbd>E</kbd>', 'Tap') : foodPrompt;
     }
@@ -1336,8 +1457,8 @@ export class Game {
 
     if (this.ui.stateValue && this.hero) {
       const stateText = vehicleState && vehicleState.inVehicle
-        ? (vehicleState.isAircraft ? 'FLY' : 'DRIVE')
-        : (!this.hero.isMoving ? 'IDLE' : (this.hero.currentSpeed > 3.3 ? 'SPRINT' : 'RUN'));
+        ? (vehicleState.isAircraft ? 'FLY' : (vehicleState.isBoat ? 'SAIL' : (vehicleState.isBike ? 'RIDE' : 'DRIVE')))
+        : (this.hero.isSwimming ? 'SWIM' : (!this.hero.isMoving ? 'IDLE' : (this.hero.currentSpeed > 3.3 ? 'SPRINT' : 'RUN')));
       if (this._hudCache.state !== stateText) {
         this._hudCache.state = stateText;
         this.ui.stateValue.textContent = stateText;
@@ -1415,8 +1536,10 @@ export class Game {
     if (this.foodManager) this.foodManager.dispose();
     if (this.medicineManager) this.medicineManager.dispose();
     if (this.carManager) this.carManager.dispose();
+    if (this.bikeManager) this.bikeManager.dispose();
     if (this.helicopterManager) this.helicopterManager.dispose();
     if (this.planeManager) this.planeManager.dispose();
+    if (this.boatManager) this.boatManager.dispose();
     if (this.safeHouse) this.safeHouse.dispose();
     if (this.airport) this.airport.dispose();
     if (this.oceanSystem) this.oceanSystem.dispose();

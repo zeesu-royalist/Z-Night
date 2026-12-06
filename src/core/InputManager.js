@@ -230,6 +230,16 @@ export class InputManager {
     return false;
   }
 
+  /**
+   * Flush unconsumed single-frame edge presses at the end of each frame so keys
+   * pressed inside a vehicle or non-combat zone (e.g. Space brake/ascend) never leak out.
+   */
+  endFrame() {
+    if (this.justPressed.size > 0) {
+      this.justPressed.clear();
+    }
+  }
+
   onMouseDown(event) {
     this._lastMouseX = event.clientX;
     this._lastMouseY = event.clientY;

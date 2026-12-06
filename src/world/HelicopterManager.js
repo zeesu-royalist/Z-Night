@@ -516,6 +516,162 @@ export class HelicopterManager {
   }
 
   /**
+   * Mount an extracted coaxial carrier-deck helicopter (shares carrier material, zero extra GLB/VRAM).
+   */
+  mountCarrierHelicopter({
+    id,
+    label,
+    carrier,
+    bodyGeo,
+    upperRotorGeo,
+    lowerRotorGeo,
+    material,
+    localX,
+    localZ,
+    upperOffsetY,
+    lowerOffsetY
+  }) {
+    if (!carrier?.group || !bodyGeo) return null;
+
+    const group = new THREE.Group();
+    group.name = id;
+    group.isAircraft = true;
+
+    const bodyPivot = new THREE.Group();
+    bodyPivot.name = `${id}_BodyPivot`;
+    const bodyMesh = new THREE.Mesh(bodyGeo, material);
+    bodyMesh.castShadow = true;
+    bodyMesh.receiveShadow = true;
+    bodyPivot.add(bodyMesh);
+    this._disposables.push(bodyGeo);
+
+    let mainRotorPivot = null;
+    if (upperRotorGeo) {
+      mainRotorPivot = new THREE.Group();
+      mainRotorPivot.name = `${id}_MainRotorPivot`;
+      mainRotorPivot.position.set(0, upperOffsetY, 0);
+      const uMesh = new THREE.Mesh(upperRotorGeo, material);
+      uMesh.castShadow = true;
+      mainRotorPivot.add(uMesh);
+      bodyPivot.add(mainRotorPivot);
+      this._disposables.push(upperRotorGeo);
+    }
+
+    let coaxLowerPivot = null;
+    if (lowerRotorGeo) {
+      coaxLowerPivot = new THREE.Group();
+      coaxLowerPivot.name = `${id}_CoaxLowerPivot`;
+      coaxLowerPivot.position.set(0, lowerOffsetY, 0);
+      const lMesh = new THREE.Mesh(lowerRotorGeo, material);
+      lMesh.castShadow = true;
+      coaxLowerPivot.add(lMesh);
+      bodyPivot.add(coaxLowerPivot);
+      this._disposables.push(lowerRotorGeo);
+    }
+
+    group.add(bodyPivot);
+    bodyGeo.computeBoundingBox();
+    const bSize = bodyGeo.boundingBox.getSize(new THREE.Vector3());
+
+    const contactShadow = createContactShadowMesh(bSize.x * 1.15, bSize.z * 0.98, 0.62);
+    contactShadow.name = `${id}_ContactShadow`;
+    contactShadow.position.y = 0.015;
+    group.add(contactShadow);
+    this._disposables.push(contactShadow.geometry, contactShadow.material);
+
+    const sinC = Math.sin(carrier.yaw);
+    const cosC = Math.cos(carrier.yaw);
+    const wx = carrier.group.position.x + sinC * localZ + cosC * localX;
+    const wz = carrier.group.position.z + cosC * localZ - sinC * localX;
+    const deckY = this.city?.getGroundHeight(wx, wz, carrier.group.position.y + 10.0) ?? (carrier.group.position.y + 2.95);
+
+    group.position.set(wx, deckY, wz);
+    group.rotation.y = carrier.yaw;
+    group.visible = !this.isSuspended;
+    this.scene.add(group);
+
+    const heli = {
+      id,
+      label,
+      isAircraft: true,
+      group,
+      bodyPivot,
+      contactShadow,
+      mixer: null,
+      mainRotorPivot,
+      coaxLowerPivot,
+      tailRotorPivot: null,
+      yaw: carrier.yaw,
+      yawRate: 0,
+      vx: 0,
+      vz: 0,
+      speed: 0,
+      verticalSpeed: 0,
+      pitchAngle: 0,
+      rollAngle: 0,
+      squatOffset: 0,
+      squatVel: 0,
+      rotorRpm: 0,
+      rpmTarget: 0,
+      hoverPhase: 0,
+      groundY: deckY,
+      agl: 0,
+      wasAirborne: false,
+      radius: Math.max(1.05, Math.min(bSize.x, bSize.z) * 0.38),
+      halfWidth: Math.max(0.75, bSize.x * 0.42),
+      boardRadiusSq: 1.70 * 1.70,
+      topSpeed: 21.0,
+      isDriven: false,
+      carrierBoat: carrier,
+      carrierLocalX: localX,
+      carrierLocalZ: localZ,
+      carrierLocalYaw: 0
+    };
+
+    this.helicopters.push(heli);
+    return heli;
+  }
+
+  /**
+   * Synchronizes unpiloted helicopters resting on Moskva flight deck with ship motion & waves.
+   */
+  syncCarrierDeck(carrier, sampleDeckFn) {
+    if (!carrier || !sampleDeckFn) return;
+    const cp = carrier.group.position;
+    const sinC = Math.sin(carrier.yaw);
+    const cosC = Math.cos(carrier.yaw);
+
+    for (let i = 0; i < this.helicopters.length; i++) {
+      const h = this.helicopters[i];
+      if (h.isDriven) continue;
+
+      const hp = h.group.position;
+      if (h.carrierBoat === carrier) {
+        const wx = cp.x + sinC * h.carrierLocalZ + cosC * h.carrierLocalX;
+        const wz = cp.z + cosC * h.carrierLocalZ - sinC * h.carrierLocalX;
+        const deckY = sampleDeckFn(wx, wz, cp.y + 8.0);
+        if (deckY !== null) {
+          hp.set(wx, deckY, wz);
+          h.groundY = deckY;
+          h.agl = 0;
+          h.yaw = carrier.yaw + h.carrierLocalYaw;
+          h.group.rotation.y = h.yaw;
+        }
+      } else if (h.agl <= 0.15) {
+        const deckY = sampleDeckFn(hp.x, hp.z, hp.y + 1.0);
+        if (deckY !== null && Math.abs(hp.y - deckY) < 0.35) {
+          const rx = hp.x - cp.x;
+          const rz = hp.z - cp.z;
+          h.carrierBoat = carrier;
+          h.carrierLocalZ = rx * sinC + rz * cosC;
+          h.carrierLocalX = rx * cosC - rz * sinC;
+          h.carrierLocalYaw = h.yaw - carrier.yaw;
+        }
+      }
+    }
+  }
+
+  /**
    * Toggle visibility temporarily during startup renderer.compile() shader warmup.
    * @param {boolean} enabled
    */
@@ -570,6 +726,7 @@ export class HelicopterManager {
 
     const heli = this.nearestHeli;
     heli.isDriven = true;
+    heli.carrierBoat = null;
     heli.rpmTarget = 0.78;
     this.activeHeli = heli;
     this.nearestHeli = null;
@@ -715,7 +872,8 @@ export class HelicopterManager {
       const dx = hp.x - pos.x;
       const dz = hp.z - pos.z;
       const dSq = dx * dx + dz * dz;
-      if (dSq < bestDistSq) {
+      const limitSq = h.boardRadiusSq || BOARD_DISTANCE_SQ;
+      if (dSq < limitSq && dSq < bestDistSq) {
         bestDistSq = dSq;
         bestHeli = h;
       }
@@ -747,6 +905,9 @@ export class HelicopterManager {
     }
     if (heli.mainRotorPivot) {
       heli.mainRotorPivot.rotation.y += dt * heli.rotorRpm * 22.0;
+    }
+    if (heli.coaxLowerPivot) {
+      heli.coaxLowerPivot.rotation.y -= dt * heli.rotorRpm * 22.0;
     }
     if (heli.tailRotorPivot) {
       heli.tailRotorPivot.rotation.x += dt * heli.rotorRpm * 29.0;

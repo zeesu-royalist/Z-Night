@@ -7,6 +7,15 @@ const OCEAN_SEGMENTS = 48;
 const SNAP_STEP = OCEAN_SIZE / OCEAN_SEGMENTS;
 const COAST_STEP = 2; // Ultra-fine 2m coastline eliminates 2m road cracks & hugs every road curb flush
 
+const MOORING_ANGLES = 20;
+const MOORING_COS = new Float32Array(MOORING_ANGLES);
+const MOORING_SIN = new Float32Array(MOORING_ANGLES);
+for (let i = 0; i < MOORING_ANGLES; i++) {
+  const ang = (i * Math.PI * 2) / MOORING_ANGLES;
+  MOORING_COS[i] = Math.cos(ang);
+  MOORING_SIN[i] = Math.sin(ang);
+}
+
 /**
  * Computes analytical multi-directional ocean wave height offset at world XZ and time t.
  * Kept shared between JS physics queries and GLSL vertex displacement.
@@ -700,7 +709,8 @@ function buildCoastalEnvironment(city, seaLevel) {
       nz,
       finalY,
       isSea,
-      isHole
+      isHole,
+      distToLand
     }
   };
 }
@@ -1029,6 +1039,186 @@ export class OceanSystem {
   isWaterPoint(x, z, city = this.city) {
     const gy = city?.getGroundHeight(x, z, 75);
     return gy === null || gy < this.seaLevel;
+  }
+
+  /**
+   * Returns positive water depth (meters below seaLevel) at (x, z) using O(1) coastal grid lookup.
+   * Returns 0 on dry land/beaches and deep floor depth in outer ocean.
+   * @param {number} x
+   * @param {number} z
+   * @returns {number}
+   */
+  getWaterDepth(x, z) {
+    const g = this._coastGrid;
+    if (!g || !Number.isFinite(x) || !Number.isFinite(z)) return 0;
+    const fxRaw = (x - g.minX) / g.step;
+    const fzRaw = (z - g.minZ) / g.step;
+    if (fxRaw < 0 || fzRaw < 0 || fxRaw >= g.nx - 1 || fzRaw >= g.nz - 1) {
+      return this.seaLevel - this.seaFloorY;
+    }
+    const gy = this.getCoastalGroundY(x, z);
+    if (gy === null) return 0;
+    return Math.max(0, this.seaLevel - gy);
+  }
+
+  /**
+   * O(1) distance (meters) from interior City/Airport landmass edge into the sea.
+   * Returns 0 on dry land and a large value outside the coastal grid.
+   * @param {number} x
+   * @param {number} z
+   * @returns {number}
+   */
+  getSeawardDistance(x, z) {
+    const g = this._coastGrid;
+    if (!g || !Number.isFinite(x) || !Number.isFinite(z)) return 999;
+    const fxRaw = (x - g.minX) / g.step;
+    const fzRaw = (z - g.minZ) / g.step;
+    if (fxRaw < 0 || fzRaw < 0 || fxRaw >= g.nx - 1 || fzRaw >= g.nz - 1) {
+      return 64;
+    }
+    const ix = Math.floor(fxRaw);
+    const iz = Math.floor(fzRaw);
+    const fx = fxRaw - ix;
+    const fz = fzRaw - iz;
+    const i00 = iz * g.nx + ix;
+    const d0 = g.distToLand[i00] + (g.distToLand[i00 + 1] - g.distToLand[i00]) * fx;
+    const d1 = g.distToLand[i00 + g.nx] + (g.distToLand[i00 + g.nx + 1] - g.distToLand[i00 + g.nx]) * fx;
+    return d0 + (d1 - d0) * fz;
+  }
+
+  /**
+   * Returns outward seaward gradient unit vector (dx, dz) pointing away from shore into deep water.
+   * Accepts optional `out` object to avoid allocations in tight physics loops.
+   * @param {number} x
+   * @param {number} z
+   * @param {{ dx: number, dz: number }} [out]
+   * @returns {{ dx: number, dz: number }}
+   */
+  getSeawardNormal(x, z, out = null) {
+    const res = out || { dx: 0, dz: 0 };
+    const s = 3.0;
+    let dx = this.getSeawardDistance(x + s, z) - this.getSeawardDistance(x - s, z);
+    let dz = this.getSeawardDistance(x, z + s) - this.getSeawardDistance(x, z - s);
+    const len = Math.hypot(dx, dz);
+    if (len > 1e-4) {
+      res.dx = dx / len;
+      res.dz = dz / len;
+      return res;
+    }
+    const cx = this.city?.center ? this.city.center.x : 0;
+    const cz = this.city?.center ? this.city.center.z : 0;
+    const rx = x - cx;
+    const rz = z - cz;
+    const rLen = Math.hypot(rx, rz) || 1;
+    res.dx = rx / rLen;
+    res.dz = rz / rLen;
+    return res;
+  }
+
+  /**
+   * Find the nearest valid coastal mooring spot in open exterior ocean near (x, z)
+   * matching vessel draft (`minDepth`) and hull clearance, oriented neatly parallel to shore.
+   * @param {number} x
+   * @param {number} z
+   * @param {object} [opts]
+   * @returns {{ x: number, z: number, yaw: number, depth: number, shoreDist: number }|null}
+   */
+  findCoastalMooring(x, z, opts = null) {
+    const g = this._coastGrid;
+    if (!g || !Number.isFinite(x) || !Number.isFinite(z)) return null;
+
+    const minDepth = opts?.minDepth ?? 0.65;
+    const clearance = opts?.clearance ?? 2.4;
+    const minDist = opts?.minDist ?? 4.0;
+    const maxRadius = opts?.maxRadius ?? 64.0;
+    const avoidBoats = opts?.avoidBoats ?? null;
+    const ignoreBoat = opts?.ignoreBoat ?? null;
+    const idealExtra = opts?.idealStandoff ?? 5.0;
+
+    let bestScore = Infinity;
+    let bestX = 0;
+    let bestZ = 0;
+    let bestDepth = 0;
+    let bestShore = 0;
+    let found = false;
+
+    const radStep = 3.5;
+    const clearSub = clearance * 0.7;
+
+    for (let r = minDist; r <= maxRadius; r += radStep) {
+      for (let ai = 0; ai < MOORING_ANGLES; ai++) {
+        const cx = x + MOORING_COS[ai] * r;
+        const cz = z + MOORING_SIN[ai] * r;
+
+        if (!this.isExteriorSeaPoint(cx, cz)) continue;
+        const depth = this.getWaterDepth(cx, cz);
+        if (depth < minDepth) continue;
+
+        if (
+          !this.isExteriorSeaPoint(cx + clearance, cz) ||
+          !this.isExteriorSeaPoint(cx - clearance, cz) ||
+          !this.isExteriorSeaPoint(cx, cz + clearance) ||
+          !this.isExteriorSeaPoint(cx, cz - clearance)
+        ) {
+          continue;
+        }
+        if (
+          this.getWaterDepth(cx + clearSub, cz) < 0.28 ||
+          this.getWaterDepth(cx - clearSub, cz) < 0.28 ||
+          this.getWaterDepth(cx, cz + clearSub) < 0.28 ||
+          this.getWaterDepth(cx, cz - clearSub) < 0.28
+        ) {
+          continue;
+        }
+
+        let overlaps = false;
+        if (avoidBoats) {
+          for (let bi = 0; bi < avoidBoats.length; bi++) {
+            const other = avoidBoats[bi];
+            if (!other || other === ignoreBoat) continue;
+            const op = other.group.position;
+            const minSep = clearance + (other.beamRadius || 2.5) + 3.0;
+            const dxB = cx - op.x;
+            const dzB = cz - op.z;
+            if (dxB * dxB + dzB * dzB < minSep * minSep) {
+              overlaps = true;
+              break;
+            }
+          }
+        }
+        if (overlaps) continue;
+
+        const shoreDist = this.getSeawardDistance(cx, cz);
+        const idealStandoff = clearance + idealExtra;
+        const standoffPenalty = Math.abs(shoreDist - idealStandoff) * 0.45;
+        const score = r + standoffPenalty;
+
+        if (score < bestScore) {
+          bestScore = score;
+          bestX = cx;
+          bestZ = cz;
+          bestDepth = depth;
+          bestShore = shoreDist;
+          found = true;
+        }
+      }
+      if (found && r > bestScore + 4) break;
+    }
+
+    if (!found) return null;
+
+    const n = this.getSeawardNormal(bestX, bestZ);
+    const yaw = Math.atan2(-n.dz, n.dx);
+    const out = opts?.out;
+    if (out) {
+      out.x = bestX;
+      out.z = bestZ;
+      out.yaw = yaw;
+      out.depth = bestDepth;
+      out.shoreDist = bestShore;
+      return out;
+    }
+    return { x: bestX, z: bestZ, yaw, depth: bestDepth, shoreDist: bestShore };
   }
 
   setActive(visible) {
