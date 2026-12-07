@@ -742,7 +742,7 @@ export class HelicopterManager {
 
     const heli = this.activeHeli;
     const hp = heli.group.position;
-    const groundY = this.city?.getGroundHeight(hp.x, hp.z, hp.y + 1.0) ?? heli.groundY;
+    const groundY = this.city?.getSupportHeight(hp.x, hp.z, 1.0, hp.y + 1.0, hp.y) ?? heli.groundY;
     const agl = hp.y - groundY;
 
     if (!forceExit && agl > MAX_EXIT_AGL) {
@@ -773,19 +773,13 @@ export class HelicopterManager {
     this.activeHeli = null;
     this.exitWarningTimer = 0;
 
-    const cosY = Math.cos(heli.yaw);
-    const sinY = Math.sin(heli.yaw);
-    const sideOffset = heli.halfWidth + 0.48;
-
-    let exitX = hp.x + cosY * sideOffset;
-    let exitZ = hp.z - sinY * sideOffset;
-    if (!this._isSpotClear(exitX, groundY, exitZ, 0.3)) {
-      exitX = hp.x - cosY * sideOffset;
-      exitZ = hp.z + sinY * sideOffset;
-    }
-
-    const exitGroundY = this.city?.getGroundHeight(exitX, exitZ, groundY + 1.0) ?? groundY;
-    hero.exitVehicleAt(exitX, exitGroundY, exitZ, heli.yaw);
+    const exitPt = this.city
+      ? this.city.resolveAircraftExitPoint(
+        hp.x, groundY, hp.z, heli.yaw, heli.halfWidth + 0.48,
+        (x, y, z, r) => this._isSpotClear(x, y, z, r), 0.3
+      )
+      : { x: hp.x + Math.cos(heli.yaw) * (heli.halfWidth + 0.48), y: groundY, z: hp.z - Math.sin(heli.yaw) * (heli.halfWidth + 0.48) };
+    hero.exitVehicleAt(exitPt.x, exitPt.y, exitPt.z, heli.yaw);
     camera.setVehicleMode(false, hero.getPosition(), hero.facingYaw);
     return true;
   }
@@ -1002,7 +996,7 @@ export class HelicopterManager {
     hp.x += this._moveDelta.x;
     hp.z += this._moveDelta.z;
 
-    const sampledGround = this.city?.getGroundHeight(hp.x, hp.z, hp.y + 1.1);
+    const sampledGround = this.city?.getSupportHeight(hp.x, hp.z, 1.0, hp.y + 1.1, hp.y);
     if (sampledGround !== null) {
       heli.groundY = sampledGround;
     } else if (this.oceanSystem?.mesh?.visible) {

@@ -579,9 +579,11 @@ export class Hero {
     const pos = this.group.position;
     const os = this.oceanSystem;
     const queryRefY = (this.isInWater || this.waterDepth > 0.05) && os
-      ? Math.max(pos.y + 0.85, os.seaLevel + 1.8)
-      : pos.y + 0.85;
-    const worldY = this.world.getGroundHeight(pos.x, pos.z, queryRefY);
+      ? Math.max(pos.y + 0.48, os.seaLevel + 1.8)
+      : pos.y + 0.48;
+    const worldY = this.world.getSupportHeight
+      ? this.world.getSupportHeight(pos.x, pos.z, 0.24, queryRefY, pos.y)
+      : this.world.getGroundHeight(pos.x, pos.z, queryRefY, true);
     if (worldY !== null) return worldY;
     return (os?.mesh?.visible && this.world !== os.city) ? os.getCoastalGroundY(pos.x, pos.z) : null;
   }

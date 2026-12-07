@@ -569,7 +569,7 @@ export class PlaneManager {
 
     const plane = this.activePlane;
     const pp = plane.group.position;
-    const groundY = this.city?.getGroundHeight(pp.x, pp.z, pp.y + 1.5) ?? plane.groundY;
+    const groundY = this.city?.getSupportHeight(pp.x, pp.z, 1.4, pp.y + 1.5, pp.y) ?? plane.groundY;
     const agl = pp.y - groundY;
 
     if (!forceExit && (agl > 1.4 || plane.speed > 5.0)) {
@@ -599,18 +599,13 @@ export class PlaneManager {
     this.activePlane = null;
     this.exitWarningTimer = 0;
 
-    const cosY = Math.cos(plane.yaw);
-    const sinY = Math.sin(plane.yaw);
-    const sideOffset = plane.exitOffset;
-    let exitX = pp.x + cosY * sideOffset;
-    let exitZ = pp.z - sinY * sideOffset;
-    if (!this._isSpotClear(exitX, groundY, exitZ, 0.35)) {
-      exitX = pp.x - cosY * sideOffset;
-      exitZ = pp.z + sinY * sideOffset;
-    }
-
-    const exitGroundY = this.city?.getGroundHeight(exitX, exitZ, groundY + 1.5) ?? groundY;
-    hero.exitVehicleAt(exitX, exitGroundY, exitZ, plane.yaw);
+    const exitPt = this.city
+      ? this.city.resolveAircraftExitPoint(
+        pp.x, groundY, pp.z, plane.yaw, plane.exitOffset,
+        (x, y, z, r) => this._isSpotClear(x, y, z, r), 0.35
+      )
+      : { x: pp.x + Math.cos(plane.yaw) * plane.exitOffset, y: groundY, z: pp.z - Math.sin(plane.yaw) * plane.exitOffset };
+    hero.exitVehicleAt(exitPt.x, exitPt.y, exitPt.z, plane.yaw);
     camera.setVehicleMode(false, hero.getPosition(), hero.facingYaw);
     return true;
   }
@@ -736,7 +731,9 @@ export class PlaneManager {
     if (isAirborne) {
       const targetSpeed = throttle > 0
         ? plane.topSpeed
-        : (throttle < 0 ? plane.takeoffSpeed * 0.72 : Math.max(plane.speed * 0.996, plane.cruiseFloor));
+        : (throttle < 0
+          ? plane.takeoffSpeed * (plane.agl < 6.0 ? 0.32 : 0.72)
+          : Math.max(plane.speed * 0.996, plane.cruiseFloor));
       const accelRate = throttle > 0 ? 1.55 : (throttle < 0 ? 1.9 : 0.45);
       plane.speed = THREE.MathUtils.lerp(plane.speed, targetSpeed, 1 - Math.exp(-accelRate * dt));
       this._setAfterburners(plane, throttle > 0 || plane.speed > plane.topSpeed * 0.72);
@@ -852,7 +849,7 @@ export class PlaneManager {
     pp.x += this._moveDelta.x;
     pp.z += this._moveDelta.z;
 
-    const sampledGround = this.city?.getGroundHeight(pp.x, pp.z, pp.y + 1.5);
+    const sampledGround = this.city?.getSupportHeight(pp.x, pp.z, 1.4, pp.y + 1.5, pp.y);
     if (sampledGround !== null) {
       plane.groundY = sampledGround;
     } else if (this.oceanSystem?.mesh?.visible) {

@@ -185,11 +185,42 @@ export class City {
    * @param {number} [referenceY=58]
    * @returns {number|null}
    */
-  getGroundHeight(x, z, referenceY = 58) {
+  /**
+   * Sample top-most walkable horizontal rooftop surface (ny >= 0.72) from obstacleBVH,
+   * skipping up to two thin vertical obstructions (parapets/antennas) along the downward ray.
+   * @private
+   */
+  _sampleRooftopY(x, z, referenceY) {
+    if (!this.obstacleBVH) return null;
+    let cursorY = referenceY;
+    for (let i = 0; i < 3; i++) {
+      if (!this.obstacleBVH.raycast(x, cursorY, z, 0, -1, 0, 0, 120, this._hit)) return null;
+      if (this._hit.ny >= 0.72) return this._hit.y;
+      cursorY = this._hit.y - 0.06;
+    }
+    return null;
+  }
+
+  /**
+   * Sample surface height beneath (x, z) from referenceY downward.
+   * Pass includeRooftops=true for hero locomotion and aircraft landing so building roofs act as solid ground.
+   * @param {number} x
+   * @param {number} z
+   * @param {number} [referenceY=58]
+   * @param {boolean} [includeRooftops=false]
+   * @returns {number|null}
+   */
+  getGroundHeight(x, z, referenceY = 58, includeRooftops = false) {
     let bvhY = null;
     if (this.groundBVH) {
       const hit = this.groundBVH.raycast(x, referenceY, z, 0, -1, 0, 0, 120, this._hit);
       if (hit) bvhY = this._hit.y;
+    }
+    if (includeRooftops) {
+      const roofY = this._sampleRooftopY(x, z, referenceY);
+      if (roofY !== null && (bvhY === null || roofY > bvhY)) {
+        bvhY = roofY;
+      }
     }
     if (this._coastalHeightFn) {
       const coastY = this._coastalHeightFn(x, z);
@@ -221,6 +252,57 @@ export class City {
       }
     }
     return bvhY;
+  }
+
+  /**
+   * Sample rooftop-aware support height across a gear/skid/foot radius so aircraft
+   * and hero stay supported cleanly over narrow roof seams or skylights without snapping up side obstacles.
+   * @param {number} x
+   * @param {number} z
+   * @param {number} radius
+   * @param {number} referenceY
+   * @param {number|null} [currentY=null]
+   * @returns {number|null}
+   */
+  getSupportHeight(x, z, radius, referenceY, currentY = null) {
+    const centerY = this.getGroundHeight(x, z, referenceY, true);
+    if (radius <= 0 || (currentY !== null && centerY !== null && centerY >= currentY - 1.25)) {
+      return centerY;
+    }
+    const maxAllowedY = currentY !== null ? currentY + 0.35 : referenceY;
+    let bestY = centerY;
+    const offsX = [radius, -radius, 0, 0];
+    const offsZ = [0, 0, radius, -radius];
+    for (let i = 0; i < 4; i++) {
+      const py = this.getGroundHeight(x + offsX[i], z + offsZ[i], maxAllowedY, true);
+      if (py !== null && (bestY === null || py > bestY)) {
+        bestY = py;
+      }
+    }
+    return bestY;
+  }
+
+  /**
+   * Pick a clear exit position on either side of an aircraft that stays on the same rooftop/ground level.
+   * @returns {{ x: number, y: number, z: number }}
+   */
+  resolveAircraftExitPoint(cx, cy, cz, yaw, sideOffset, spotClearFn, actorRadius = 0.35) {
+    const cosY = Math.cos(yaw);
+    const sinY = Math.sin(yaw);
+    const candidates = [
+      [cx + cosY * sideOffset, cz - sinY * sideOffset],
+      [cx - cosY * sideOffset, cz + sinY * sideOffset],
+      [cx, cz]
+    ];
+    let fallback = null;
+    for (let i = 0; i < candidates.length; i++) {
+      const [ex, ez] = candidates[i];
+      if (!spotClearFn(ex, cy, ez, actorRadius)) continue;
+      const ey = this.getGroundHeight(ex, ez, cy + 1.5, true) ?? cy;
+      if (Math.abs(ey - cy) <= 1.5) return { x: ex, y: ey, z: ez };
+      if (!fallback) fallback = { x: ex, y: ey, z: ez };
+    }
+    return fallback ?? { x: cx, y: cy, z: cz };
   }
 
   /**

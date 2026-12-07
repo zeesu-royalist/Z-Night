@@ -310,7 +310,7 @@ export class Camera {
         const probeDist = Math.min(this.distance, this._cachedSafeDist);
         const camX = this.currentPivot.x - Math.sin(this.yaw) * cosP * probeDist;
         const camZ = this.currentPivot.z - Math.cos(this.yaw) * cosP * probeDist;
-        const gy = city.getGroundHeight(camX, camZ, this.currentPivot.y + 1.3);
+        const gy = city.getGroundHeight(camX, camZ, this.currentPivot.y + 1.3, true);
         const validGround = gy !== null && Number.isFinite(gy) && gy <= this.currentPivot.y + 1.2;
         const oceanCamFloor = this.currentPivot.y < 0.05 ? 0.56 : 0.62;
         if (validGround) {
