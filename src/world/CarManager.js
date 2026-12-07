@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { prepareCleanGeometry, mergeCleanGeometries } from '../systems/AssetLoader.js';
 import { createContactShadowMesh } from '../systems/ContactShadow.js';
 
 /**
@@ -297,15 +297,7 @@ export class CarManager {
         bucket.isBodyShadow = true;
       }
 
-      const clonedGeo = node.geometry.clone();
-      clonedGeo.applyMatrix4(node.matrixWorld);
-      // Strip extra UV/color attributes if mismatched across merged meshes, keep standard attrs
-      for (const attrName of Object.keys(clonedGeo.attributes)) {
-        if (attrName !== 'position' && attrName !== 'normal' && attrName !== 'uv') {
-          clonedGeo.deleteAttribute(attrName);
-        }
-      }
-      bucket.geos.push(clonedGeo.index ? clonedGeo.toNonIndexed() : clonedGeo);
+      bucket.geos.push(prepareCleanGeometry(node.geometry, node.matrixWorld));
       staticMeshesToRemove.push(node);
     });
 
@@ -315,15 +307,7 @@ export class CarManager {
         m.parent?.remove(m);
       }
       for (const bucket of staticGroups.values()) {
-        // Ensure compatible attributes (all must have or lack uv/normal)
-        const allHaveUv = bucket.geos.every((g) => Boolean(g.attributes.uv));
-        const allHaveNorm = bucket.geos.every((g) => Boolean(g.attributes.normal));
-        for (const g of bucket.geos) {
-          if (!allHaveUv && g.attributes.uv) g.deleteAttribute('uv');
-          if (!allHaveNorm && g.attributes.normal) g.deleteAttribute('normal');
-        }
-        const merged = mergeGeometries(bucket.geos, false);
-        bucket.geos.forEach((g) => g.dispose());
+        const merged = mergeCleanGeometries(bucket.geos);
         if (merged) {
           const batchMesh = new THREE.Mesh(merged, bucket.material);
           batchMesh.castShadow = bucket.isBodyShadow;

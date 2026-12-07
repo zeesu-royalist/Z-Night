@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { prepareCleanGeometry, mergeCleanGeometries } from '../systems/AssetLoader.js';
 import { createContactShadowMesh } from '../systems/ContactShadow.js';
 
 const DUCATI_SPEC = {
@@ -150,19 +150,6 @@ export class BikeManager {
       bucket.meshes.push(n);
     });
 
-    const toF32 = (geo, key) => {
-      const a = geo.attributes[key];
-      if (!a || a.array instanceof Float32Array) return;
-      const arr = new Float32Array(a.count * a.itemSize);
-      for (let i = 0; i < a.count; i++) {
-        const idx = i * a.itemSize;
-        arr[idx] = a.getX(i);
-        if (a.itemSize > 1) arr[idx + 1] = a.getY(i);
-        if (a.itemSize > 2) arr[idx + 2] = a.getZ(i);
-      }
-      geo.setAttribute(key, new THREE.BufferAttribute(arr, a.itemSize, false));
-    };
-
     for (const bucket of batches.values()) {
       if (bucket.meshes.length === 1) {
         const m = bucket.meshes[0];
@@ -170,23 +157,8 @@ export class BikeManager {
         leanPivot.attach(m);
         continue;
       }
-      const geos = bucket.meshes.map((m) => {
-        const g = m.geometry.clone();
-        g.applyMatrix4(m.matrixWorld);
-        for (const attr of Object.keys(g.attributes)) {
-          if (attr !== 'position' && attr !== 'normal' && attr !== 'uv') g.deleteAttribute(attr);
-        }
-        return g.index ? g.toNonIndexed() : g;
-      });
-      const hasUv = geos.every((g) => Boolean(g.attributes.uv));
-      const hasNorm = geos.every((g) => Boolean(g.attributes.normal));
-      for (const g of geos) {
-        toF32(g, 'position');
-        if (hasUv) toF32(g, 'uv'); else if (g.attributes.uv) g.deleteAttribute('uv');
-        if (hasNorm) toF32(g, 'normal'); else if (g.attributes.normal) g.deleteAttribute('normal');
-      }
-      const merged = mergeGeometries(geos, false);
-      geos.forEach((g) => g.dispose());
+      const geos = bucket.meshes.map((m) => prepareCleanGeometry(m.geometry, m.matrixWorld));
+      const merged = mergeCleanGeometries(geos);
       if (merged) {
         for (const m of bucket.meshes) m.parent?.remove(m);
         const batch = new THREE.Mesh(merged, bucket.material);

@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { prepareCleanGeometry, mergeCleanGeometries } from '../systems/AssetLoader.js';
 import { SpatialBVH } from '../systems/SpatialBVH.js';
 import { createModernDoor } from './DoorBuilder.js';
 
@@ -152,14 +152,7 @@ export class SafeHouse {
         groups.set(key, bucket);
       }
 
-      const geo = child.geometry.clone();
-      geo.applyMatrix4(child.matrixWorld);
-      for (const attr of Object.keys(geo.attributes)) {
-        if (attr !== 'position' && attr !== 'normal' && attr !== 'uv') {
-          geo.deleteAttribute(attr);
-        }
-      }
-      bucket.geos.push(geo.index ? geo.toNonIndexed() : geo);
+      bucket.geos.push(prepareCleanGeometry(child.geometry, child.matrixWorld));
       toRemove.push(child);
     });
 
@@ -174,14 +167,7 @@ export class SafeHouse {
     batchedGroup.matrixAutoUpdate = false;
 
     for (const bucket of groups.values()) {
-      const allUv = bucket.geos.every((g) => Boolean(g.attributes.uv));
-      const allNorm = bucket.geos.every((g) => Boolean(g.attributes.normal));
-      for (const g of bucket.geos) {
-        if (!allUv && g.attributes.uv) g.deleteAttribute('uv');
-        if (!allNorm && g.attributes.normal) g.deleteAttribute('normal');
-      }
-      const merged = mergeGeometries(bucket.geos, false);
-      bucket.geos.forEach((g) => g.dispose());
+      const merged = mergeCleanGeometries(bucket.geos);
       if (merged) {
         const batchMesh = new THREE.Mesh(merged, bucket.material);
         batchMesh.castShadow = bucket.castShadow;

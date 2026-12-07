@@ -1,68 +1,9 @@
 import * as THREE from 'three';
-import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { prepareCleanGeometry, mergeCleanGeometries } from '../systems/AssetLoader.js';
 import { createContactShadowMesh } from '../systems/ContactShadow.js';
 
 const MAX_ALTITUDE = 155.0;
 const AIRSPACE_PAD = 185.0;
-
-/**
- * Decodes any normalized/quantized attribute into a clean Float32BufferAttribute so mergeGeometries never fails.
- * @param {THREE.BufferAttribute} attr
- * @param {number} itemSize
- */
-function toFloat32Attribute(attr, itemSize) {
-  const count = attr.count;
-  const arr = new Float32Array(count * itemSize);
-  for (let i = 0; i < count; i++) {
-    const o = i * itemSize;
-    arr[o] = attr.getX(i);
-    if (itemSize >= 2) arr[o + 1] = attr.getY(i);
-    if (itemSize >= 3) arr[o + 2] = attr.getZ(i);
-  }
-  return new THREE.Float32BufferAttribute(arr, itemSize);
-}
-
-/**
- * Extracts decoded Float32 attributes and transforms a source mesh geometry into `invRoot` space.
- * @param {THREE.Mesh} node
- * @param {THREE.Matrix4} invRoot
- * @param {THREE.Matrix4} relMat
- * @returns {THREE.BufferGeometry}
- */
-function createTransformedCleanGeometry(node, invRoot, relMat) {
-  const baseGeo = node.geometry.index ? node.geometry.toNonIndexed() : node.geometry;
-  const posFloat = toFloat32Attribute(baseGeo.attributes.position, 3);
-  const normFloat = baseGeo.attributes.normal ? toFloat32Attribute(baseGeo.attributes.normal, 3) : null;
-  const uvFloat = baseGeo.attributes.uv ? toFloat32Attribute(baseGeo.attributes.uv, 2) : null;
-  if (baseGeo !== node.geometry) baseGeo.dispose();
-
-  const cleanGeo = new THREE.BufferGeometry();
-  cleanGeo.setAttribute('position', posFloat);
-  if (normFloat) cleanGeo.setAttribute('normal', normFloat);
-  if (uvFloat) cleanGeo.setAttribute('uv', uvFloat);
-  relMat.multiplyMatrices(invRoot, node.matrixWorld);
-  cleanGeo.applyMatrix4(relMat);
-  if (!cleanGeo.attributes.normal) cleanGeo.computeVertexNormals();
-  return cleanGeo;
-}
-
-/**
- * Normalizes optional UV attribute presence and merges geometry parts into one BufferGeometry.
- * @param {THREE.BufferGeometry[]} geos
- * @returns {THREE.BufferGeometry|null}
- */
-function mergeBucketGeometries(geos) {
-  if (!geos || geos.length === 0) return null;
-  if (geos.length === 1) return geos[0];
-
-  const allHaveUv = geos.every((g) => Boolean(g.attributes.uv));
-  if (!allHaveUv) {
-    for (const g of geos) g.deleteAttribute('uv');
-  }
-  const merged = mergeGeometries(geos, false);
-  for (const g of geos) g.dispose();
-  return merged || null;
-}
 
 /**
  * Merges static non-animated meshes by material UUID for high-part-count SketchUp/Collada aircraft
@@ -88,7 +29,8 @@ function mergeStaticAircraftMeshes(root, skipSet) {
     }
 
     bucket.sources.push(node);
-    bucket.geos.push(createTransformedCleanGeometry(node, invRoot, relMat));
+    relMat.multiplyMatrices(invRoot, node.matrixWorld);
+    bucket.geos.push(prepareCleanGeometry(node.geometry, relMat));
   });
 
   const createdGeos = [];
@@ -98,7 +40,7 @@ function mergeStaticAircraftMeshes(root, skipSet) {
       continue;
     }
 
-    const merged = mergeBucketGeometries(bucket.geos);
+    const merged = mergeCleanGeometries(bucket.geos);
     if (!merged) continue; // Keep original meshes untouched if merge fails
 
     for (const src of bucket.sources) src.parent?.remove(src);
@@ -136,7 +78,8 @@ function buildPropellerPivot(name, sourceMeshes, root, disposables) {
     if (!node.isMesh || !node.visible || !node.geometry || Array.isArray(node.material)) continue;
     if (!node.geometry.attributes.position || node.geometry.attributes.position.count < 3) continue;
 
-    const cleanGeo = createTransformedCleanGeometry(node, invRoot, relMat);
+    relMat.multiplyMatrices(invRoot, node.matrixWorld);
+    const cleanGeo = prepareCleanGeometry(node.geometry, relMat);
     cleanGeo.computeBoundingBox();
     partBox.copy(cleanGeo.boundingBox);
     bounds.union(partBox);
@@ -159,7 +102,7 @@ function buildPropellerPivot(name, sourceMeshes, root, disposables) {
 
   let addedMesh = false;
   for (const bucket of byMat.values()) {
-    const merged = mergeBucketGeometries(bucket.geos);
+    const merged = mergeCleanGeometries(bucket.geos);
     if (!merged) continue;
 
     merged.translate(-center.x, -center.y, -center.z);

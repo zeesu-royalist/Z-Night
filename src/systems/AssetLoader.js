@@ -1,6 +1,63 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+
+function _toFloat32Attr(attr, itemSize) {
+  if (!attr) return null;
+  if (attr.array instanceof Float32Array && !attr.normalized && attr.itemSize === itemSize) {
+    return new THREE.Float32BufferAttribute(new Float32Array(attr.array), itemSize);
+  }
+  const count = attr.count;
+  const arr = new Float32Array(count * itemSize);
+  for (let i = 0; i < count; i++) {
+    const o = i * itemSize;
+    arr[o] = attr.getX(i);
+    if (itemSize >= 2) arr[o + 1] = attr.getY(i);
+    if (itemSize >= 3) arr[o + 2] = attr.getZ(i);
+  }
+  return new THREE.Float32BufferAttribute(arr, itemSize);
+}
+
+/**
+ * Decode quantized/normalized geometry into a clean non-indexed Float32 BufferGeometry before applying matrix.
+ * @param {THREE.BufferGeometry} srcGeo
+ * @param {THREE.Matrix4|null} [matrix=null]
+ * @returns {THREE.BufferGeometry}
+ */
+export function prepareCleanGeometry(srcGeo, matrix = null) {
+  const baseGeo = srcGeo.index ? srcGeo.toNonIndexed() : srcGeo;
+  const cleanGeo = new THREE.BufferGeometry();
+  const pos = _toFloat32Attr(baseGeo.attributes.position, 3);
+  const norm = _toFloat32Attr(baseGeo.attributes.normal, 3);
+  const uv = _toFloat32Attr(baseGeo.attributes.uv, 2);
+  if (pos) cleanGeo.setAttribute('position', pos);
+  if (norm) cleanGeo.setAttribute('normal', norm);
+  if (uv) cleanGeo.setAttribute('uv', uv);
+  if (baseGeo !== srcGeo) baseGeo.dispose();
+  if (matrix) cleanGeo.applyMatrix4(matrix);
+  if (!cleanGeo.attributes.normal && cleanGeo.attributes.position) cleanGeo.computeVertexNormals();
+  return cleanGeo;
+}
+
+/**
+ * Normalize optional attribute presence across clean Float32 geometries and merge cleanly.
+ * @param {THREE.BufferGeometry[]} geos
+ * @returns {THREE.BufferGeometry|null}
+ */
+export function mergeCleanGeometries(geos) {
+  if (!geos || geos.length === 0) return null;
+  if (geos.length === 1) return geos[0];
+  const allUv = geos.every((g) => Boolean(g.attributes.uv));
+  const allNorm = geos.every((g) => Boolean(g.attributes.normal));
+  for (const g of geos) {
+    if (!allUv && g.attributes.uv) g.deleteAttribute('uv');
+    if (!allNorm && g.attributes.normal) g.deleteAttribute('normal');
+  }
+  const merged = mergeGeometries(geos, false);
+  for (const g of geos) g.dispose();
+  return merged || null;
+}
 
 /**
  * KHRMaterialsPbrSpecularGlossinessPlugin
@@ -72,33 +129,108 @@ export class AssetLoader {
   }
 
   /**
+   * Fetch an ArrayBuffer with streaming byte progress, per-chunk stall detection, and retries.
+   * Falls back seamlessly if chunked/gzipped CDN responses omit Content-Length.
+   * @private
+   */
+  async _fetchBufferWithRetry(url, onProgress, estimatedBytes = 0, maxRetries = 3) {
+    const STALL_MS = 18000;
+    let lastError = null;
+
+    for (let attempt = 0; attempt < maxRetries; attempt++) {
+      const controller = new AbortController();
+      let stallTimer = null;
+      const bumpStallTimer = () => {
+        if (stallTimer) clearTimeout(stallTimer);
+        stallTimer = setTimeout(() => controller.abort(new Error(`Stalled downloading ${url}`)), STALL_MS);
+      };
+
+      try {
+        bumpStallTimer();
+        const requestUrl = attempt === 0
+          ? url
+          : `${url}${url.includes('?') ? '&' : '?'}retry=${attempt}`;
+        const res = await fetch(requestUrl, {
+          signal: controller.signal,
+          cache: attempt === 0 ? 'default' : 'no-store'
+        });
+        if (!res.ok) {
+          throw new Error(`HTTP ${res.status} (${res.statusText || 'Failed'})`);
+        }
+
+        const headerLen = Number(res.headers.get('content-length')) || 0;
+        const expectedTotal = headerLen > 0 ? headerLen : estimatedBytes;
+
+        if (!res.body?.getReader) {
+          const buf = await res.arrayBuffer();
+          if (onProgress) onProgress(100);
+          return buf;
+        }
+
+        const reader = res.body.getReader();
+        const chunks = [];
+        let received = 0;
+
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          bumpStallTimer();
+          chunks.push(value);
+          received += value.byteLength;
+          if (expectedTotal > 0 && onProgress) {
+            onProgress(Math.min(99, Math.round((received / expectedTotal) * 100)));
+          }
+        }
+
+        const merged = new Uint8Array(received);
+        let offset = 0;
+        for (let i = 0; i < chunks.length; i++) {
+          merged.set(chunks[i], offset);
+          offset += chunks[i].byteLength;
+        }
+        return merged.buffer;
+      } catch (err) {
+        lastError = err;
+        console.warn(`[AssetLoader] Attempt ${attempt + 1}/${maxRetries} failed for "${url}":`, err?.message || err);
+        if (attempt + 1 < maxRetries) {
+          await new Promise((r) => setTimeout(r, 450 * Math.pow(3, attempt)));
+        }
+      } finally {
+        if (stallTimer) clearTimeout(stallTimer);
+      }
+    }
+
+    throw new Error(`Failed to load 3D model: ${url} (${lastError?.message || lastError})`);
+  }
+
+  /**
    * Load a single GLTF/GLB file.
    * @param {string} url
    * @param {Function} [onProgress]
+   * @param {number} [estimatedBytes=0]
    * @returns {Promise<object>}
    */
-  loadGLTF(url, onProgress) {
+  async loadGLTF(url, onProgress, estimatedBytes = 0) {
     if (this.cache.has(url)) {
       if (onProgress) onProgress(100);
-      return Promise.resolve(this.cache.get(url));
+      return this.cache.get(url);
     }
 
+    const buffer = await this._fetchBufferWithRetry(url, onProgress, estimatedBytes);
+    const resourcePath = url.slice(0, url.lastIndexOf('/') + 1);
+
     return new Promise((resolve, reject) => {
-      this.gltfLoader.load(
-        url,
+      this.gltfLoader.parse(
+        buffer,
+        resourcePath,
         (gltf) => {
           this.cache.set(url, gltf);
           if (onProgress) onProgress(100);
           resolve(gltf);
         },
-        (xhr) => {
-          if (xhr.lengthComputable && xhr.total > 0 && onProgress) {
-            onProgress(Math.min(100, Math.round((xhr.loaded / xhr.total) * 100)));
-          }
-        },
         (error) => {
-          console.error(`[AssetLoader] Failed to load "${url}":`, error);
-          reject(new Error(`Failed to load 3D model: ${url} (${error.message || error})`));
+          console.error(`[AssetLoader] Failed to parse "${url}":`, error);
+          reject(new Error(`Failed to parse 3D model: ${url} (${error?.message || error})`));
         }
       );
     });
@@ -106,7 +238,7 @@ export class AssetLoader {
 
   /**
    * Load multiple assets with unified weighted progress reporting.
-   * @param {Array<{ key: string, url: string, fallbackUrl?: string, weight?: number, label?: string }>} manifest
+   * @param {Array<{ key: string, url: string, fallbackUrl?: string, weight?: number, bytes?: number, label?: string }>} manifest
    * @param {Function} [onProgress]
    * @returns {Promise<Map<string, object>>}
    */
@@ -130,28 +262,37 @@ export class AssetLoader {
     }
     emitProgress('Initializing asset loader...');
 
-    // Stream large GLB downloads with bounded concurrency (largest first) for smooth live CDN loading
+    // Stream compressed GLBs with 4 balanced workers (largest first) to prevent CDN socket starvation
     const queue = [...manifest].sort((a, b) => (b.weight || 1) - (a.weight || 1));
-    const workerCount = Math.min(6, queue.length);
+    const workerCount = Math.min(4, queue.length);
     const runWorker = async () => {
       while (queue.length > 0) {
         const item = queue.shift();
         const label = item.label || item.key;
+        const estBytes = item.bytes || (item.weight || 1) * 1024 * 1024;
         emitProgress(`Loading ${label}...`);
 
         try {
-          const gltf = await this.loadGLTF(item.url, (pct) => {
-            progressMap.set(item.key, pct);
-            emitProgress(`Loading ${label} (${pct}%)...`);
-          });
+          const gltf = await this.loadGLTF(
+            item.url,
+            (pct) => {
+              progressMap.set(item.key, pct);
+              emitProgress(`Loading ${label} (${pct}%)...`);
+            },
+            estBytes
+          );
           results.set(item.key, gltf);
         } catch (err) {
           if (!item.fallbackUrl) throw err;
           console.warn(`[AssetLoader] Primary URL "${item.url}" failed, trying fallback...`);
-          const gltf = await this.loadGLTF(item.fallbackUrl, (pct) => {
-            progressMap.set(item.key, pct);
-            emitProgress(`Loading ${label} (${pct}%)...`);
-          });
+          const gltf = await this.loadGLTF(
+            item.fallbackUrl,
+            (pct) => {
+              progressMap.set(item.key, pct);
+              emitProgress(`Loading ${label} (${pct}%)...`);
+            },
+            estBytes
+          );
           results.set(item.key, gltf);
         }
       }

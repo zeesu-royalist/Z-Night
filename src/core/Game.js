@@ -205,6 +205,8 @@ export class Game {
 
       // 3. Load 3D City & Hero Assets
       const assets = await this.loadAssets();
+      this._setLoadingProgress(100, 'Constructing City & Vehicles...');
+      await new Promise((r) => requestAnimationFrame(r));
 
       // 4. Construct 3D World & Hero
       this.setupWorld(assets);
@@ -214,8 +216,10 @@ export class Game {
     } catch (error) {
       console.error('[Game] Initialization failed:', error);
       if (this.ui.loadingStatus) {
-        this.ui.loadingStatus.textContent = `Error: ${error.message}`;
+        this.ui.loadingStatus.textContent = `Error: ${error.message} — Click here to retry`;
         this.ui.loadingStatus.style.color = '#f56c6c';
+        this.ui.loadingStatus.style.cursor = 'pointer';
+        this.ui.loadingStatus.onclick = () => window.location.reload();
       }
     }
   }
@@ -228,19 +232,22 @@ export class Game {
       {
         key: 'home',
         url: '/models/homes/interior_20.glb',
-        weight: 2,
+        weight: 1,
+        bytes: 925000,
         label: 'Safe House Interior'
       },
       {
         key: 'city',
         url: '/models/city/city_3d_model.glb',
-        weight: 5,
+        weight: 12,
+        bytes: 12400000,
         label: 'Abandoned City Environment'
       },
       {
         key: 'airport',
         url: '/models/city/low_poly_airport.glb',
-        weight: 2,
+        weight: 1,
+        bytes: 890000,
         label: 'Z-Night International Airport'
       },
       {
@@ -306,7 +313,8 @@ export class Game {
       {
         key: 'hero',
         url: '/models/hero/swat_running.glb',
-        weight: 2,
+        weight: 8,
+        bytes: 7850000,
         label: 'SWAT Hero Character'
       },
       {
@@ -384,16 +392,20 @@ export class Game {
     ];
 
     return await this.assetLoader.loadManifest(manifest, (percent, statusText) => {
-      if (this.ui.progressBar) {
-        this.ui.progressBar.style.width = `${percent}%`;
-      }
-      if (this.ui.loadingPct) {
-        this.ui.loadingPct.textContent = `${percent}%`;
-      }
-      if (this.ui.loadingStatus) {
-        this.ui.loadingStatus.textContent = statusText;
-      }
+      this._setLoadingProgress(percent, statusText);
     });
+  }
+
+  _setLoadingProgress(percent, statusText) {
+    if (this.ui.progressBar) {
+      this.ui.progressBar.style.width = `${percent}%`;
+    }
+    if (this.ui.loadingPct) {
+      this.ui.loadingPct.textContent = `${percent}%`;
+    }
+    if (this.ui.loadingStatus) {
+      this.ui.loadingStatus.textContent = statusText;
+    }
   }
 
   /**
