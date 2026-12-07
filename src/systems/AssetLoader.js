@@ -130,8 +130,12 @@ export class AssetLoader {
     }
     emitProgress('Initializing asset loader...');
 
-    await Promise.all(
-      manifest.map(async (item) => {
+    // Stream large GLB downloads with bounded concurrency (largest first) for smooth live CDN loading
+    const queue = [...manifest].sort((a, b) => (b.weight || 1) - (a.weight || 1));
+    const workerCount = Math.min(6, queue.length);
+    const runWorker = async () => {
+      while (queue.length > 0) {
+        const item = queue.shift();
         const label = item.label || item.key;
         emitProgress(`Loading ${label}...`);
 
@@ -150,8 +154,10 @@ export class AssetLoader {
           });
           results.set(item.key, gltf);
         }
-      })
-    );
+      }
+    };
+
+    await Promise.all(Array.from({ length: workerCount }, runWorker));
 
     emitProgress('All assets loaded successfully.');
     return results;
