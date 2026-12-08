@@ -411,6 +411,14 @@ export class BikeManager {
 
   _setFrozen(bike, freeze) {
     bike.group.traverse((n) => {
+      if (freeze && (n.name === 'HeroRoot' || n.name === 'HeroineRoot')) return;
+      if (freeze && n.parent && (n.parent.name === 'HeroRoot' || n.parent.name === 'HeroineRoot')) return;
+      // Never freeze dynamic characters mounted on riderMount
+      let p = n.parent;
+      while (p) {
+        if (p === bike.riderMount) return;
+        p = p.parent;
+      }
       n.matrixAutoUpdate = !freeze;
       if (freeze) n.updateMatrix();
     });

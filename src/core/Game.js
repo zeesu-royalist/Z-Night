@@ -17,6 +17,7 @@ import { FoodManager } from '../world/FoodManager.js';
 import { MedicineManager } from '../world/MedicineManager.js';
 import { CorpseManager } from '../world/CorpseManager.js';
 import { ZombieManager } from '../world/ZombieManager.js';
+import { HeroineManager } from '../world/HeroineManager.js';
 import { WeaponSystem } from '../weapons/WeaponSystem.js';
 import { Hero } from '../player/Hero.js';
 import { AssetLoader } from '../systems/AssetLoader.js';
@@ -77,7 +78,14 @@ export class Game {
       ammoReserve: document.getElementById('ammo-reserve'),
       killsBadge: document.getElementById('kills-badge'),
       reloadTrack: document.getElementById('reload-track'),
-      reloadBar: document.getElementById('reload-bar')
+      reloadBar: document.getElementById('reload-bar'),
+      heroineHud: document.getElementById('heroine-hud'),
+      heroineLabel: document.getElementById('heroine-label'),
+      heroineMeta: document.getElementById('heroine-meta'),
+      heroineArrow: document.getElementById('heroine-arrow'),
+      heroineDist: document.getElementById('heroine-dist'),
+      heroineDialogue: document.getElementById('heroine-dialogue'),
+      heroineDialogueText: document.getElementById('heroine-dialogue-text')
     };
 
     // Subsystems
@@ -103,6 +111,7 @@ export class Game {
     this.medicineManager = null;
     this.corpseManager = null;
     this.zombieManager = null;
+    this.heroineManager = null;
     this.weaponSystem = null;
     this.hero = null;
     this.activeZone = 'home'; // Start game inside SafeHouse home
@@ -126,6 +135,7 @@ export class Game {
     this.lastFpsUpdate = 0;
     this._phaseBannerTimer = null;
     this._foodToastTimer = null;
+    this._dialogueTimer = null;
     this._hudCache = {
       fps: -1,
       calls: -1,
@@ -150,7 +160,29 @@ export class Game {
       crosshairAiming: null,
       crosshairOnTarget: null,
       weaponHudVisible: null,
-      waterSubmerged: false
+      waterSubmerged: false,
+      heroineVisible: null,
+      heroineState: '',
+      heroineLabel: '',
+      heroineDist: '',
+      heroineArrowVisible: null,
+      heroineAngle: 999
+    };
+
+    // Pre-allocated Heroine update context (zero GC churn per frame)
+    this._heroineUpdateCtx = {
+      hero: null,
+      world: null,
+      activeZone: 'home',
+      cameraYaw: 0,
+      isAiming: false,
+      activeVehicle: null,
+      activeBike: null,
+      helicopterManager: null,
+      planeManager: null,
+      bikeManager: null,
+      boatManager: null,
+      isDead: false
     };
 
     // Bind methods
@@ -316,6 +348,13 @@ export class Game {
         weight: 8,
         bytes: 7850000,
         label: 'SWAT Hero Character'
+      },
+      {
+        key: 'heroine',
+        url: '/models/hero/anime-girl_running_panic.glb',
+        weight: 1,
+        bytes: 716000,
+        label: 'Lost Survivor Companion'
       },
       {
         key: 'cars_asphalt',
@@ -489,6 +528,21 @@ export class Game {
     this.helicopterManager?.setOceanSystem(this.oceanSystem);
     this.planeManager?.setOceanSystem(this.oceanSystem);
 
+    // 3f-b. Lost Heroine companion (mounted once heroine GLB is provided)
+    const heroineGLTF = assets.get('heroine');
+    if (heroineGLTF) {
+      this.heroineManager = new HeroineManager(
+        scene,
+        this.city,
+        this.carManager,
+        this.renderer.maxAnisotropy,
+        MobileControls.isMobileScreen()
+      );
+      this.heroineManager.setOceanSystem(this.oceanSystem);
+      this.heroineManager.init(heroineGLTF);
+      this.heroineManager.onRescueDialogue((line) => this._showHeroineDialogue(line));
+    }
+
     // 3g. Moor all 4 coastal vessels + flagship Moskva Helicopter Carrier (with 4 built-in flyable Ka-25 helicopters)
     this.boatManager = new BoatManager(scene, this.city, assets, this.oceanSystem);
     if (this.boatManager?.carrierBoat) {
@@ -506,9 +560,10 @@ export class Game {
       }
     }
 
-    // Pre-compile city, vehicle, helicopter, airplanes, boats, ocean, food, corpse, zombie, medicine & active weapon shaders once during load
+    // Pre-compile city, vehicle, helicopter, airplanes, boats, ocean, food, corpse, zombie, heroine, medicine & active weapon shaders once during load
     this.weaponSystem.setShaderWarmup(true);
     this.medicineManager.setShaderWarmup(true);
+    this.heroineManager?.setShaderWarmup(true);
     if (this.helicopterManager) this.helicopterManager.setShaderWarmup(true);
     if (this.planeManager) this.planeManager.setShaderWarmup(true);
     if (this.boatManager) this.boatManager.setShaderWarmup(true);
@@ -516,6 +571,7 @@ export class Game {
     this.renderer.instance.compile(scene, this.camera.instance);
     this.weaponSystem.setShaderWarmup(false);
     this.medicineManager.setShaderWarmup(false);
+    this.heroineManager?.setShaderWarmup(false);
     if (this.helicopterManager) this.helicopterManager.setShaderWarmup(false);
     if (this.planeManager) this.planeManager.setShaderWarmup(false);
     if (this.boatManager) this.boatManager.setShaderWarmup(false);
@@ -533,6 +589,7 @@ export class Game {
     this.medicineManager.setSuspended(true);
     this.corpseManager.setSuspended(true);
     this.zombieManager.setSuspended(true);
+    this.heroineManager?.setSuspended(true);
     this.safeHouse.setActive(true);
     this.activeZone = 'home';
     this.sceneManager.setZone('home', this.dayNight.state);
@@ -599,6 +656,7 @@ export class Game {
 
         const spawn = this.city.getStreetSpawnPoint();
         this.hero.setWorld(this.city, spawn, -Math.PI / 2);
+        this.heroineManager?.onZoneTransition('city', this.city, spawn, -Math.PI / 2);
         this.medicineManager.isNight = Boolean(atmo.isNight);
         if (atmo.isNight) {
           this.medicineManager.respawnAround(spawn);
@@ -635,6 +693,7 @@ export class Game {
         const ep = this.safeHouse.exitPosition;
         const indoorEntry = ep.clone().set(ep.x - 0.42, this.safeHouse.getGroundHeight(ep.x - 0.42, ep.z, 0.8), ep.z);
         this.hero.setWorld(this.safeHouse, indoorEntry, -Math.PI / 2);
+        this.heroineManager?.onZoneTransition('home', this.safeHouse, indoorEntry, -Math.PI / 2);
         this.camera.setInteriorMode(true);
         this.camera.snapTo(indoorEntry, -Math.PI / 2);
         this.lighting.update(indoorEntry);
@@ -935,6 +994,26 @@ export class Game {
         }
       }
       if (this.corpseManager) this.corpseManager.update(focusPos);
+    }
+
+    if (this.heroineManager && this.hero) {
+      const hCtx = this._heroineUpdateCtx;
+      hCtx.hero = this.hero;
+      hCtx.world = activeWorld;
+      hCtx.activeZone = this.activeZone;
+      hCtx.cameraYaw = this.camera ? this.camera.yaw : 0;
+      hCtx.isAiming = m4ActiveNow;
+      hCtx.activeVehicle = activeVehicle;
+      hCtx.activeBike = activeBike;
+      hCtx.helicopterManager = this.helicopterManager;
+      hCtx.planeManager = this.planeManager;
+      hCtx.bikeManager = this.bikeManager;
+      hCtx.boatManager = this.boatManager;
+      hCtx.isDead = this.isDead;
+      this.heroineManager.update(dt, hCtx);
+    }
+
+    if (this.activeZone === 'city' && focusPos) {
       if (this.zombieManager && !this.isDead && this.hero) {
         const lowAir =
           (activeHeli && activeHeli.agl < 2.2 ? activeHeli : null) ||
@@ -997,6 +1076,7 @@ export class Game {
     if (atmo.dirty) this._updateTimeHUD(atmo);
     this._updateFoodHUD();
     this._updateHealthHUD();
+    this._updateHeroineHUD(activeVehicle);
     this._updateWeaponHUD(onFootCity, m4ActiveNow);
     this.updateStats(timestamp, vehicleState);
     if (this.input) this.input.endFrame();
@@ -1122,6 +1202,19 @@ export class Game {
     }, 2200);
   }
 
+  _showHeroineDialogue(line) {
+    if (!this.ui.heroineDialogue || !this.ui.heroineDialogueText) return;
+    if (this.weaponSystem && this.weaponSystem._audioCtx) {
+      this.weaponSystem._playTone('sine', 587, 880, 0.14, 0.055);
+    }
+    this.ui.heroineDialogueText.textContent = `"${line}"`;
+    this.ui.heroineDialogue.classList.remove('hidden');
+    clearTimeout(this._dialogueTimer);
+    this._dialogueTimer = setTimeout(() => {
+      if (this.ui.heroineDialogue) this.ui.heroineDialogue.classList.add('hidden');
+    }, 6000);
+  }
+
   _damageHero(amount, allowInVehicle = false, deathTitle = 'YOU WERE OVERRUN') {
     if (this.isDead || this.activeZone === 'home') return;
     if (
@@ -1150,6 +1243,8 @@ export class Game {
       this.isDead = true;
       this._hudCache.waterSubmerged = false;
       this.ui.waterVignette?.classList.remove('active');
+      this.ui.heroineDialogue?.classList.add('hidden');
+      clearTimeout(this._dialogueTimer);
       if (this.zombieManager) this.zombieManager.deactivateAll();
       if (this.ui.gameoverTitle) {
         this.ui.gameoverTitle.textContent = deathTitle;
@@ -1196,6 +1291,7 @@ export class Game {
     if (this.ui.gameoverOverlay) {
       this.ui.gameoverOverlay.classList.add('hidden');
     }
+    this.heroineManager?.resetForNewRun(this.city?.getStreetSpawnPoint());
     this._updateHealthHUD();
     this._updateFoodHUD();
     this.transitionZone('home');
@@ -1341,6 +1437,52 @@ export class Game {
         this.ui.rationsBadge.classList.remove('hidden');
       } else {
         this.ui.rationsBadge.classList.add('hidden');
+      }
+    }
+  }
+
+  _updateHeroineHUD(activeVehicle = null) {
+    if (!this.heroineManager || !this.ui.heroineHud) return;
+    const isLostInHome = this.activeZone === 'home' && this.heroineManager.state === 'LOST';
+    const shouldShow = !this.isDead && !isLostInHome;
+    if (this._hudCache.heroineVisible !== shouldShow) {
+      this._hudCache.heroineVisible = shouldShow;
+      this.ui.heroineHud.classList.toggle('hidden', !shouldShow);
+    }
+    if (!shouldShow) return;
+
+    const info = this.heroineManager.getHudStatus(this.hero, this.camera ? this.camera.yaw : 0, activeVehicle);
+    if (this._hudCache.heroineState !== info.state) {
+      this._hudCache.heroineState = info.state;
+      this.ui.heroineHud.dataset.state = info.state;
+    }
+
+    const labelText = info.state === 'LOST' ? 'FIND HEROINE' : 'HEROINE';
+    if (this._hudCache.heroineLabel !== labelText && this.ui.heroineLabel) {
+      this._hudCache.heroineLabel = labelText;
+      this.ui.heroineLabel.textContent = labelText;
+    }
+
+    const distText = info.state === 'FOLLOWING' && (info.inVehicle || info.distanceM <= 4)
+      ? 'WITH YOU'
+      : `${info.distanceM}m`;
+    if (this._hudCache.heroineDist !== distText && this.ui.heroineDist) {
+      this._hudCache.heroineDist = distText;
+      this.ui.heroineDist.textContent = distText;
+    }
+
+    if (this.ui.heroineArrow) {
+      const showArrow = info.state === 'LOST' || (!info.inVehicle && info.distanceM > 4);
+      if (this._hudCache.heroineArrowVisible !== showArrow) {
+        this._hudCache.heroineArrowVisible = showArrow;
+        this.ui.heroineArrow.style.display = showArrow ? 'inline-block' : 'none';
+      }
+      if (showArrow) {
+        const deg = Math.round((info.angleRad * 180) / Math.PI);
+        if (Math.abs(deg - this._hudCache.heroineAngle) >= 2) {
+          this._hudCache.heroineAngle = deg;
+          this.ui.heroineArrow.style.transform = `rotate(${deg}deg)`;
+        }
       }
     }
   }
@@ -1496,6 +1638,7 @@ export class Game {
     clearTimeout(this._calloutTimer);
     clearTimeout(this._phaseBannerTimer);
     clearTimeout(this._foodToastTimer);
+    clearTimeout(this._dialogueTimer);
 
     window.removeEventListener('resize', this.onResize);
     window.removeEventListener('orientationchange', this.onResize);
@@ -1505,6 +1648,7 @@ export class Game {
     if (this.mobileControls) this.mobileControls.dispose();
 
     if (this.hero) this.hero.dispose();
+    if (this.heroineManager) this.heroineManager.dispose();
     if (this.weaponSystem) this.weaponSystem.dispose();
     if (this.zombieManager) this.zombieManager.dispose();
     if (this.corpseManager) this.corpseManager.dispose();
