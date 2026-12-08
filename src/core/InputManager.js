@@ -17,12 +17,13 @@ export class InputManager {
     this.isRightDown = false;
     this.fpsPointerMode = false;
     this.dragSensitivity = 0.0055;
-    this.fpsSensitivity = 0.0046;
-    this.lockedSensitivity = 0.0026;
+    this.fpsSensitivity = 0.0048;
+    this.lockedSensitivity = 0.0044;
     this._hasLastMouse = false;
     this._lastMouseX = 0;
     this._lastMouseY = 0;
     this._cursorXNorm = 0.5;
+    this._cursorYNorm = 0.5;
     this._ignoreNextLockedMove = false;
 
     this._mouseDeltaX = 0;
@@ -78,9 +79,10 @@ export class InputManager {
 
     this.domElement.addEventListener('mousedown', this.onMouseDown);
     window.addEventListener('mouseup', this.onMouseUp);
-    window.addEventListener('mousemove', this.onMouseMove);
+    window.addEventListener('pointermove', this.onMouseMove);
     this.domElement.addEventListener('mouseenter', this.onMouseEnter);
     document.addEventListener('pointerlockchange', this.onPointerLockChange);
+    document.addEventListener('pointerlockerror', this.onPointerLockChange);
     this.domElement.addEventListener('wheel', this.onWheel, { passive: true });
     window.addEventListener('contextmenu', this.onContextMenu);
     window.addEventListener('copy', this.onBlockCopy);
@@ -115,6 +117,7 @@ export class InputManager {
     this._mouseDeltaY = 0;
     this._hasLastMouse = false;
     this._cursorXNorm = 0.5;
+    this._cursorYNorm = 0.5;
     if (!next) {
       this.virtualAimToggle = false;
     }
@@ -157,6 +160,7 @@ export class InputManager {
     this._pinchDist = 0;
     this._hasLastMouse = false;
     this._cursorXNorm = 0.5;
+    this._cursorYNorm = 0.5;
   }
 
   /**
@@ -252,8 +256,15 @@ export class InputManager {
     else this.isRightDown = true;
 
     if (this.fpsPointerMode) {
-      if (document.pointerLockElement !== this.domElement) {
-        this.domElement.requestPointerLock?.()?.catch?.(() => {});
+      if (!document.pointerLockElement && this.domElement.requestPointerLock) {
+        try {
+          const lockPromise = this.domElement.requestPointerLock();
+          if (lockPromise && typeof lockPromise.catch === 'function') {
+            lockPromise.catch(() => {});
+          }
+        } catch {
+          // Fallback seamlessly to unlocked cursor look if pointer lock is unavailable
+        }
       }
     } else {
       this.isDragging = true;
@@ -275,26 +286,39 @@ export class InputManager {
   }
 
   onMouseMove(event) {
-    if (document.pointerLockElement === this.domElement) {
+    if (event.pointerType === 'touch') return;
+
+    if (document.pointerLockElement) {
+      const rawDx = event.movementX || 0;
+      const rawDy = event.movementY || 0;
       if (this._ignoreNextLockedMove) {
         this._ignoreNextLockedMove = false;
-        return;
+        if (Math.abs(rawDx) > 150 || Math.abs(rawDy) > 150) return;
       }
-      const dx = Math.max(-120, Math.min(120, event.movementX || 0));
-      const dy = Math.max(-120, Math.min(120, event.movementY || 0));
+      const dx = Math.max(-120, Math.min(120, rawDx));
+      const dy = Math.max(-120, Math.min(120, rawDy));
       this._mouseDeltaX += dx * this.lockedSensitivity;
       this._mouseDeltaY += dy * this.lockedSensitivity;
       this._cursorXNorm = 0.5;
+      this._cursorYNorm = 0.5;
       return;
     }
 
     const w = window.innerWidth || 1280;
+    const h = window.innerHeight || 720;
     this._cursorXNorm = Math.max(0, Math.min(1, event.clientX / w));
+    this._cursorYNorm = Math.max(0, Math.min(1, event.clientY / h));
 
     if (!this._hasLastMouse) {
       this._lastMouseX = event.clientX;
       this._lastMouseY = event.clientY;
       this._hasLastMouse = true;
+      if (this.fpsPointerMode && (event.movementX || event.movementY)) {
+        const dx = Math.max(-85, Math.min(85, event.movementX || 0));
+        const dy = Math.max(-85, Math.min(85, event.movementY || 0));
+        this._mouseDeltaX += dx * this.fpsSensitivity;
+        this._mouseDeltaY += dy * this.fpsSensitivity;
+      }
       return;
     }
 
@@ -314,9 +338,16 @@ export class InputManager {
   }
 
   getEdgeTurnSpeed() {
-    if (!this.fpsPointerMode || document.pointerLockElement === this.domElement) return 0;
+    if (!this.fpsPointerMode || document.pointerLockElement) return 0;
     if (this._cursorXNorm < 0.08) return 1.0 - this._cursorXNorm / 0.08;
     if (this._cursorXNorm > 0.92) return -((this._cursorXNorm - 0.92) / 0.08);
+    return 0;
+  }
+
+  getEdgePitchSpeed() {
+    if (!this.fpsPointerMode || document.pointerLockElement) return 0;
+    if (this._cursorYNorm < 0.08) return 1.0 - this._cursorYNorm / 0.08;
+    if (this._cursorYNorm > 0.92) return -((this._cursorYNorm - 0.92) / 0.08);
     return 0;
   }
 
@@ -453,9 +484,10 @@ export class InputManager {
     window.removeEventListener('blur', this.onBlur);
     this.domElement.removeEventListener('mousedown', this.onMouseDown);
     window.removeEventListener('mouseup', this.onMouseUp);
-    window.removeEventListener('mousemove', this.onMouseMove);
+    window.removeEventListener('pointermove', this.onMouseMove);
     this.domElement.removeEventListener('mouseenter', this.onMouseEnter);
     document.removeEventListener('pointerlockchange', this.onPointerLockChange);
+    document.removeEventListener('pointerlockerror', this.onPointerLockChange);
     this.domElement.removeEventListener('wheel', this.onWheel);
     window.removeEventListener('contextmenu', this.onContextMenu);
     window.removeEventListener('copy', this.onBlockCopy);

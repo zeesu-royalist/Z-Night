@@ -684,8 +684,8 @@ export class Game {
 
     this.animationFrameId = requestAnimationFrame(this.tick);
 
-    // Clamped delta time avoids huge jumps after tab switch
-    const dt = Math.min((timestamp - this.lastTime) / 1000, 0.05);
+    // Clamped delta time avoids negative spikes or huge jumps after tab switch
+    const dt = Math.max(0, Math.min((timestamp - this.lastTime) / 1000, 0.05));
     this.lastTime = timestamp;
 
     // 0. Advance automatic 24h Day-Night cycle; sync sky & lighting only on quantized dirty ticks
@@ -786,69 +786,32 @@ export class Game {
       this._updatePromptHUD(null, doorPrompt, '');
     } else if (!this.isDead) {
       if (this.carManager && this.hero) {
-        let heliState = null;
-        let planeState = null;
-        let boatState = null;
-        let bikeState = null;
-        if (inBikeBeforeTick && this.bikeManager) {
-          bikeState = this.bikeManager.update(dt, this.input, this.hero, this.camera, false);
-          vehicleState = bikeState;
-          if (this.helicopterManager) this.helicopterManager.update(dt, this.input, this.hero, this.camera, true);
-          if (this.planeManager) this.planeManager.update(dt, this.input, this.hero, this.camera, true);
-          if (this.boatManager) this.boatManager.update(dt, this.input, this.hero, this.camera, true);
-        } else if (inHeliBeforeTick && this.helicopterManager) {
-          heliState = this.helicopterManager.update(dt, this.input, this.hero, this.camera, false);
-          vehicleState = heliState;
-          if (this.bikeManager) this.bikeManager.update(dt, this.input, this.hero, this.camera, true);
-          if (this.planeManager) this.planeManager.update(dt, this.input, this.hero, this.camera, true);
-          if (this.boatManager) this.boatManager.update(dt, this.input, this.hero, this.camera, true);
-        } else if (inPlaneBeforeTick && this.planeManager) {
-          planeState = this.planeManager.update(dt, this.input, this.hero, this.camera, false);
-          vehicleState = planeState;
-          if (this.bikeManager) this.bikeManager.update(dt, this.input, this.hero, this.camera, true);
-          if (this.helicopterManager) this.helicopterManager.update(dt, this.input, this.hero, this.camera, true);
-          if (this.boatManager) this.boatManager.update(dt, this.input, this.hero, this.camera, true);
-        } else if (inBoatBeforeTick && this.boatManager) {
-          boatState = this.boatManager.update(dt, this.input, this.hero, this.camera, false);
-          vehicleState = boatState;
-          if (this.bikeManager) this.bikeManager.update(dt, this.input, this.hero, this.camera, true);
-          if (this.helicopterManager) this.helicopterManager.update(dt, this.input, this.hero, this.camera, true);
-          if (this.planeManager) this.planeManager.update(dt, this.input, this.hero, this.camera, true);
-        } else {
-          vehicleState = this.carManager.update(dt, this.input, this.hero, this.camera);
-          if (!vehicleState.inVehicle && !vehicleState.promptLabel && this.city.isNearSafeHouseReturn(this.hero.getPosition())) {
-            doorPrompt = '<kbd>E</kbd> Enter Safe House';
-            if (this.input.consumeKeyPress('KeyE')) {
-              this.transitionZone('home');
-            }
+        const managers = [this.carManager, this.bikeManager, this.helicopterManager, this.planeManager, this.boatManager];
+        const activeMgr = inBikeBeforeTick ? this.bikeManager
+          : inHeliBeforeTick ? this.helicopterManager
+          : inPlaneBeforeTick ? this.planeManager
+          : inBoatBeforeTick ? this.boatManager
+          : null;
+
+        vehicleState = activeMgr
+          ? activeMgr.update(dt, this.input, this.hero, this.camera, false)
+          : this.carManager.update(dt, this.input, this.hero, this.camera, false);
+
+        if (!activeMgr && !vehicleState.inVehicle && !vehicleState.promptLabel && this.city.isNearSafeHouseReturn(this.hero.getPosition())) {
+          doorPrompt = '<kbd>E</kbd> Enter Safe House';
+          if (this.input.consumeKeyPress('KeyE')) {
+            this.transitionZone('home');
           }
-          if (this.bikeManager) {
-            const blockBikeBoard = Boolean(doorPrompt || vehicleState.inVehicle || vehicleState.promptLabel);
-            bikeState = this.bikeManager.update(dt, this.input, this.hero, this.camera, blockBikeBoard);
-            if (!blockBikeBoard && (bikeState.inVehicle || bikeState.promptLabel)) {
-              vehicleState = bikeState;
-            }
-          }
-          if (this.helicopterManager) {
-            const blockHeliBoard = Boolean(doorPrompt || vehicleState.inVehicle || vehicleState.promptLabel);
-            heliState = this.helicopterManager.update(dt, this.input, this.hero, this.camera, blockHeliBoard);
-            if (!blockHeliBoard && (heliState.inVehicle || heliState.promptLabel)) {
-              vehicleState = heliState;
-            }
-          }
-          if (this.planeManager) {
-            const blockPlaneBoard = Boolean(doorPrompt || vehicleState.inVehicle || vehicleState.promptLabel);
-            planeState = this.planeManager.update(dt, this.input, this.hero, this.camera, blockPlaneBoard);
-            if (!blockPlaneBoard && (planeState.inVehicle || planeState.promptLabel)) {
-              vehicleState = planeState;
-            }
-          }
-          if (this.boatManager) {
-            const blockBoatBoard = Boolean(doorPrompt || vehicleState.inVehicle || vehicleState.promptLabel);
-            boatState = this.boatManager.update(dt, this.input, this.hero, this.camera, blockBoatBoard);
-            if (!blockBoatBoard && (boatState.inVehicle || boatState.promptLabel)) {
-              vehicleState = boatState;
-            }
+        }
+
+        // Always update every other vehicle manager (keeps CarManager LOD streaming smoothly while biking/flying/boating)
+        for (let i = 0; i < managers.length; i++) {
+          const mgr = managers[i];
+          if (!mgr || mgr === activeMgr || (!activeMgr && mgr === this.carManager)) continue;
+          const block = Boolean(activeMgr || doorPrompt || vehicleState.inVehicle || vehicleState.promptLabel);
+          const s = mgr.update(dt, this.input, this.hero, this.camera, block);
+          if (!block && (s.inVehicle || s.promptLabel)) {
+            vehicleState = s;
           }
         }
         const hasHigherPriorityPrompt = Boolean(doorPrompt || vehicleState.inVehicle || vehicleState.promptLabel);

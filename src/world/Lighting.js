@@ -9,10 +9,11 @@ export class Lighting {
     this.scene = scene;
     this.activeZone = 'home';
 
+    const isMobile = typeof window !== 'undefined' && (window.matchMedia?.('(pointer: coarse)')?.matches || navigator.maxTouchPoints > 0);
     this.sunOrbitRadius = 142;
     this.sunOffset = new THREE.Vector3(45, 120, 65);
-    this.shadowDist = 48;
-    this.shadowMapSize = 2048;
+    this.shadowDist = isMobile ? 36 : 44;
+    this.shadowMapSize = isMobile ? 1024 : 1536;
     this.shadowTexelSize = (this.shadowDist * 2) / this.shadowMapSize;
     this._snappedTarget = new THREE.Vector3();
     this._sunMoved = false;

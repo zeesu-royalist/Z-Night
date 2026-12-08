@@ -2,6 +2,18 @@ import * as THREE from 'three';
 import { prepareCleanGeometry, mergeCleanGeometries } from '../systems/AssetLoader.js';
 import { createContactShadowMesh } from '../systems/ContactShadow.js';
 
+const DUCATI_PAINTS = [
+  { hex: 0xc8191e, metalness: 0.34, roughness: 0.38, clearcoat: 0.85, clearcoatRoughness: 0.06 }, // Rosso Corsa Red
+  { hex: 0x35383e, metalness: 0.45, roughness: 0.62, clearcoat: 0.28, clearcoatRoughness: 0.22 }, // Stealth Matte Black
+  { hex: 0x1956b4, metalness: 0.46, roughness: 0.36, clearcoat: 0.85, clearcoatRoughness: 0.06 }, // Cobalt Racing Blue
+  { hex: 0xe8ecf2, metalness: 0.28, roughness: 0.34, clearcoat: 0.88, clearcoatRoughness: 0.05 }, // Pearl Ice White
+  { hex: 0x767f8c, metalness: 0.56, roughness: 0.44, clearcoat: 0.62, clearcoatRoughness: 0.10 }, // Titanium Gunmetal
+  { hex: 0xc95218, metalness: 0.48, roughness: 0.38, clearcoat: 0.82, clearcoatRoughness: 0.07 }, // Burnt Copper Orange
+  { hex: 0x187d48, metalness: 0.44, roughness: 0.40, clearcoat: 0.80, clearcoatRoughness: 0.08 }, // Emerald Racing Green
+  { hex: 0xcfa01c, metalness: 0.52, roughness: 0.38, clearcoat: 0.82, clearcoatRoughness: 0.07 }, // Ducati Sunset Gold
+  { hex: 0x7d142b, metalness: 0.42, roughness: 0.40, clearcoat: 0.84, clearcoatRoughness: 0.07 }  // Burgundy Wine
+];
+
 const DUCATI_SPEC = {
   assetKey: 'bike_ducati',
   label: 'Ducati XDiavel S',
@@ -32,7 +44,11 @@ export class BikeManager {
     this.activeBike = null;
     this.nearestBike = null;
     this.isSuspended = false;
-    this._spawnCooldown = 0;
+    this._spawnCooldown = 2.0;
+    this._lastCheckX = 0;
+    this._lastCheckZ = 0;
+    this._rarityDeck = new Uint8Array(5);
+    this._rarityPos = 5;
 
     // Reusable scratch vectors & quaternions (zero per-frame allocations)
     this._moveDelta = new THREE.Vector3();
@@ -59,12 +75,34 @@ export class BikeManager {
     }
 
     const heroSpawn = this.city.getStreetSpawnPoint();
-    if (!this._placeBikeNear(this.bikes[0], heroSpawn, -Math.PI / 2)) {
-      const gy = this.city.getGroundHeight(-1.8, 3.35, 80);
-      if (gy !== null) this._placeAt(this.bikes[0], -1.8, gy, 3.35, -Math.PI / 2 - 0.10);
+    this._lastCheckX = heroSpawn.x;
+    this._lastCheckZ = heroSpawn.z;
+    if (this._consumeRaritySlot()) {
+      this._placeBikeNear(this.bikes[0], heroSpawn, -Math.PI / 2);
     }
-    this.bikes[1].group.visible = false;
-    this.bikes[1].placed = false;
+    for (const b of this.bikes) {
+      if (!b.placed) b.group.visible = false;
+    }
+  }
+
+  /**
+   * 5-slot shuffled rarity deck: strictly 2 or 3 spawns per 5 attempts so bikes stay rare & rewarding.
+   * @private
+   */
+  _consumeRaritySlot() {
+    if (this._rarityPos >= 5) {
+      const targetSpawns = Math.random() < 0.5 ? 2 : 3;
+      this._rarityDeck.fill(0);
+      for (let i = 0; i < targetSpawns; i++) this._rarityDeck[i] = 1;
+      for (let i = 4; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        const tmp = this._rarityDeck[i];
+        this._rarityDeck[i] = this._rarityDeck[j];
+        this._rarityDeck[j] = tmp;
+      }
+      this._rarityPos = 0;
+    }
+    return this._rarityDeck[this._rarityPos++] === 1;
   }
 
   _normalizeDucati(rawScene) {
@@ -195,6 +233,7 @@ export class BikeManager {
     const group = tpl.templateGroup.clone(true);
     let leanPivot = null;
     let riderMount = null;
+    let paintMat = null;
     const spinPivots = [];
     const steerPivots = [];
 
@@ -203,6 +242,10 @@ export class BikeManager {
       else if (n.name === '__riderMount') riderMount = n;
       else if (n.name === '__spinWheel') spinPivots.push(n);
       else if (n.name === '__steerPivot') steerPivots.push(n);
+      else if (n.isMesh && n.material?.name === 'Material.001') {
+        if (!paintMat) paintMat = n.material.clone();
+        n.material = paintMat;
+      }
     });
 
     this.scene.add(group);
@@ -212,6 +255,8 @@ export class BikeManager {
       group,
       leanPivot,
       riderMount,
+      paintMat,
+      paintIdx: -1,
       spinPivots,
       steerPivots,
       placed: false,
@@ -250,7 +295,31 @@ export class BikeManager {
     return true;
   }
 
+  _applyRandomPaint(bike) {
+    if (!bike?.paintMat) return;
+    const len = DUCATI_PAINTS.length;
+    let otherIdx = -1;
+    for (let i = 0; i < this.bikes.length; i++) {
+      if (this.bikes[i] !== bike && this.bikes[i].placed) {
+        otherIdx = this.bikes[i].paintIdx;
+        break;
+      }
+    }
+    let idx = Math.floor(Math.random() * len);
+    for (let t = 0; t < 6 && (idx === bike.paintIdx || idx === otherIdx); t++) {
+      idx = (idx + 1 + Math.floor(Math.random() * (len - 1))) % len;
+    }
+    const p = DUCATI_PAINTS[idx];
+    bike.paintIdx = idx;
+    bike.paintMat.color.setHex(p.hex);
+    bike.paintMat.metalness = p.metalness;
+    bike.paintMat.roughness = p.roughness;
+    bike.paintMat.clearcoat = p.clearcoat;
+    bike.paintMat.clearcoatRoughness = p.clearcoatRoughness;
+  }
+
   _placeAt(bike, x, y, z, yaw) {
+    this._applyRandomPaint(bike);
     bike.speed = bike.steerAngle = bike.leanAngle = bike.pitchAngle = 0;
     if (bike.leanPivot) bike.leanPivot.rotation.set(0, 0, 0);
     bike.yaw = yaw;
@@ -266,13 +335,14 @@ export class BikeManager {
     const os = this.oceanSystem;
     const seaLevel = os?.mesh?.visible ? os.seaLevel : -999;
     const b = this.city.boundingBox;
-    const angles = [0.16, -0.16, 0.45, -0.45, 0.9, -0.9, 1.5, -1.5, 2.3, -2.3];
-    const rings = [[4.2, 9.5], [10.0, 16.0]];
+    const sideSign = Math.random() < 0.5 ? 1 : -1;
+    const angles = [0.34, -0.34, 0.50, -0.50, 0.72, -0.72, 0.96, -0.96];
+    const rings = [[16.0, 24.0], [25.0, 36.0]];
 
     for (let r = 0; r < rings.length; r++) {
       const [minD, maxD] = rings[r];
       for (let i = 0; i < angles.length; i++) {
-        const ang = headingYaw + angles[i] + (Math.random() - 0.5) * 0.16;
+        const ang = headingYaw + sideSign * angles[i] + (Math.random() - 0.5) * 0.08;
         const dist = minD + (maxD - minD) * ((i % 3) / 2.2 + 0.12 * Math.random());
         const x = origin.x + Math.sin(ang) * dist;
         const z = origin.z + Math.cos(ang) * dist;
@@ -303,11 +373,13 @@ export class BikeManager {
   }
 
   _maybeAutoSpawnNearHero(dt, hero) {
+    const activeCar = this.carManager?.activeCar;
     if ((this._spawnCooldown -= dt) > 0) return;
-    this._spawnCooldown = 0.65;
-    if (this.activeBike || hero.inVehicle || hero.isSwimming) return;
+    this._spawnCooldown = 1.2;
+    if (this.activeBike || hero.isSwimming || (hero.inVehicle && !activeCar)) return;
 
-    const hp = hero.getPosition();
+    const hp = activeCar ? activeCar.group.position : hero.getPosition();
+    const headingYaw = activeCar ? activeCar.yaw : hero.facingYaw;
     let pickIdx = -1;
     let maxDistSq = -1;
     for (let i = 0; i < this.bikes.length; i++) {
@@ -318,13 +390,23 @@ export class BikeManager {
         continue;
       }
       const dSq = (b.group.position.x - hp.x) ** 2 + (b.group.position.z - hp.z) ** 2;
-      if (dSq < 24 * 24) return;
+      if (dSq < 50 * 50) return;
       if (dSq > maxDistSq) {
         maxDistSq = dSq;
         pickIdx = i;
       }
     }
-    if (pickIdx !== -1) this._placeBikeNear(this.bikes[pickIdx], hp, hero.facingYaw);
+
+    // Require >= 55m exploration + 7s cooldown between rarity rolls so bikes feel truly rare (2-3 in 5)
+    const travelSq = (hp.x - this._lastCheckX) ** 2 + (hp.z - this._lastCheckZ) ** 2;
+    if (travelSq < 55 * 55) return;
+    this._lastCheckX = hp.x;
+    this._lastCheckZ = hp.z;
+    this._spawnCooldown = 7.0;
+
+    if (pickIdx !== -1 && this._consumeRaritySlot()) {
+      this._placeBikeNear(this.bikes[pickIdx], hp, headingYaw);
+    }
   }
 
   _setFrozen(bike, freeze) {
@@ -568,7 +650,10 @@ export class BikeManager {
   }
 
   dispose() {
-    for (const b of this.bikes) this.scene.remove(b.group);
+    for (const b of this.bikes) {
+      this.scene.remove(b.group);
+      b.paintMat?.dispose();
+    }
     this.bikes = [];
     this.template = null;
     this.activeBike = null;

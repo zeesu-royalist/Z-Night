@@ -29,6 +29,7 @@ export class CarManager {
     this.activeCar = null;
     this.nearestCar = null;
     this.isSuspended = false;
+    this.isMobile = typeof window !== 'undefined' && (window.matchMedia?.('(pointer: coarse)')?.matches || window.innerWidth <= 900);
     this._lastLodPos = new THREE.Vector3(1e6, 0, 1e6);
 
     // Seeded deterministic PRNG (Mulberry32) so city car layout is reproducible
@@ -323,16 +324,11 @@ export class CarManager {
       }
     }
 
-    // Configure wheel meshes & wrap in centered spin/steer pivots
+    // Configure wheel meshes (no wheel castShadow overhead; merge multi-part sub-meshes per wheel)
     let wheelRadius = 0.16;
+    const invWheelMat = new THREE.Matrix4();
+    const relWheelMat = new THREE.Matrix4();
     for (const wt of wheelTargets) {
-      wt.node.traverse((sub) => {
-        if (sub.isMesh) {
-          sub.castShadow = true;
-          sub.receiveShadow = true;
-        }
-      });
-
       const wBox = new THREE.Box3().setFromObject(wt.node);
       const wCenter = new THREE.Vector3();
       const wSize = new THREE.Vector3();
@@ -347,9 +343,41 @@ export class CarManager {
       const spinPivot = new THREE.Group();
       spinPivot.name = '__spinWheel';
       steerPivot.add(spinPivot);
-
       root.add(steerPivot);
-      spinPivot.attach(wt.node);
+      spinPivot.updateMatrixWorld(true);
+      invWheelMat.copy(spinPivot.matrixWorld).invert();
+
+      const wheelBuckets = new Map();
+      let wheelPartCount = 0;
+      wt.node.traverse((sub) => {
+        if (!sub.isMesh) return;
+        sub.castShadow = false;
+        sub.receiveShadow = true;
+        if (Array.isArray(sub.material) || !sub.geometry) return;
+        wheelPartCount++;
+        let b = wheelBuckets.get(sub.material.uuid);
+        if (!b) wheelBuckets.set(sub.material.uuid, (b = { material: sub.material, geos: [] }));
+        relWheelMat.multiplyMatrices(invWheelMat, sub.matrixWorld);
+        b.geos.push(prepareCleanGeometry(sub.geometry, relWheelMat));
+      });
+
+      if (wheelPartCount > wheelBuckets.size && wheelBuckets.size > 0) {
+        wt.node.parent?.remove(wt.node);
+        for (const b of wheelBuckets.values()) {
+          const merged = mergeCleanGeometries(b.geos);
+          if (merged) {
+            const m = new THREE.Mesh(merged, b.material);
+            m.castShadow = false;
+            m.receiveShadow = true;
+            spinPivot.add(m);
+          }
+        }
+      } else {
+        for (const b of wheelBuckets.values()) {
+          for (const g of b.geos) g.dispose();
+        }
+        spinPivot.attach(wt.node);
+      }
     }
 
     root.updateMatrixWorld(true);
@@ -409,96 +437,97 @@ export class CarManager {
       }
     }
 
-    // 2. Collect candidate spots across the ENTIRE city bounding box (all streets, side roads & parking lots)
+    // 2. Two-tier city scatter: pack dense abandoned traffic downtown first, then sprinkle outer highways/coast
     const bounds = this.city.boundingBox;
     const minX = bounds.min.x + 10;
     const maxX = bounds.max.x - 10;
     const minZ = bounds.min.z + 10;
     const maxZ = bounds.max.z - 10;
-    const step = 8.5;
-    const cityCandidates = [];
+    const coreBox = { minX: Math.max(minX, -220), maxX: Math.min(maxX, 220), minZ: Math.max(minZ, -300), maxZ: Math.min(maxZ, 200) };
 
-    for (let gx = minX; gx <= maxX; gx += step) {
-      for (let gz = minZ; gz <= maxZ; gz += step) {
-        const x = gx + (this._rand() - 0.5) * 5.0;
-        const z = gz + (this._rand() - 0.5) * 5.0;
-
-        // Keep Hero starting spot clear
-        const dxHero = x - heroSpawn.x;
-        const dzHero = z - heroSpawn.z;
-        if (dxHero * dxHero + dzHero * dzHero < 20) continue;
-
-        const groundY = this.city.getGroundHeight(x, z, 80);
-        if (groundY === null) continue;
-
-        if (!this._isSpotClear(x, groundY, z, 0.95)) continue;
-
-        cityCandidates.push({ x, y: groundY, z });
+    const shuffle = (arr) => {
+      for (let i = arr.length - 1; i > 0; i--) {
+        const j = Math.floor(this._rand() * (i + 1));
+        [arr[i], arr[j]] = [arr[j], arr[i]];
       }
-    }
+    };
 
-    // Shuffle city-wide candidates evenly so cars populate North, South, East, West & Center
-    for (let i = cityCandidates.length - 1; i > 0; i--) {
-      const j = Math.floor(this._rand() * (i + 1));
-      [cityCandidates[i], cityCandidates[j]] = [cityCandidates[j], cityCandidates[i]];
-    }
+    const collectTier = (x0, x1, z0, z1, step, excludeCore) => {
+      const list = [];
+      for (let gx = x0; gx <= x1; gx += step) {
+        for (let gz = z0; gz <= z1; gz += step) {
+          const x = gx + (this._rand() - 0.5) * 4.5;
+          const z = gz + (this._rand() - 0.5) * 4.5;
+          if (excludeCore && x >= coreBox.minX && x <= coreBox.maxX && z >= coreBox.minZ && z <= coreBox.maxZ) continue;
+          const dxHero = x - heroSpawn.x;
+          const dzHero = z - heroSpawn.z;
+          if (dxHero * dxHero + dzHero * dzHero < 20) continue;
+          const groundY = this.city.getGroundHeight(x, z, 80);
+          if (groundY !== null && this._isSpotClear(x, groundY, z, 0.90)) {
+            list.push({ x, y: groundY, z });
+          }
+        }
+      }
+      shuffle(list);
+      return list;
+    };
 
-    // Spatial hash occupancy filter (O(1) spacing check across all 540 cars)
-    const maxTotalCars = 540;
-    const minSpacingSq = 4.6 * 4.6;
+    const coreCandidates = collectTier(coreBox.minX, coreBox.maxX, coreBox.minZ, coreBox.maxZ, 5.8, false);
+    const outerCandidates = collectTier(minX, maxX, minZ, maxZ, 9.0, true);
+
+    // Spatial hash occupancy filter (O(1) spacing check across all cars)
+    const maxTotalCars = 960;
+    const coreQuota = 660;
     const occGrid = new Map();
     const occCell = 6;
-    const occKey = (x, z) => {
-      const cx = Math.floor(x / occCell) + 512;
-      const cz = Math.floor(z / occCell) + 512;
-      return (cx & 0x3ff) | ((cz & 0x3ff) << 10);
-    };
+    const occKey = (x, z) => ((Math.floor(x / occCell) + 512) & 0x3ff) | (((Math.floor(z / occCell) + 512) & 0x3ff) << 10);
 
     for (let i = 0; i < placements.length; i++) {
       const k = occKey(placements[i].x, placements[i].z);
       let b = occGrid.get(k);
-      if (!b) { b = []; occGrid.set(k, b); }
+      if (!b) occGrid.set(k, (b = []));
       b.push(placements[i]);
     }
 
-    for (let c = 0; c < cityCandidates.length && placements.length < maxTotalCars; c++) {
-      const cand = cityCandidates[c];
-      const cx = Math.floor(cand.x / occCell);
-      const cz = Math.floor(cand.z / occCell);
-      let tooClose = false;
+    const placeCandidates = (candidates, limit, minSpacingSq) => {
+      for (let c = 0; c < candidates.length && placements.length < limit; c++) {
+        const cand = candidates[c];
+        const cx = Math.floor(cand.x / occCell);
+        const cz = Math.floor(cand.z / occCell);
+        let tooClose = false;
 
-      for (let ox = -1; ox <= 1 && !tooClose; ox++) {
-        for (let oz = -1; oz <= 1 && !tooClose; oz++) {
-          const k = ((cx + ox + 512) & 0x3ff) | (((cz + oz + 512) & 0x3ff) << 10);
-          const bucket = occGrid.get(k);
-          if (!bucket) continue;
-          for (let i = 0; i < bucket.length; i++) {
-            const p = bucket[i];
-            const dx = cand.x - p.x;
-            const dz = cand.z - p.z;
-            if (dx * dx + dz * dz < minSpacingSq) {
-              tooClose = true;
-              break;
+        for (let ox = -1; ox <= 1 && !tooClose; ox++) {
+          for (let oz = -1; oz <= 1 && !tooClose; oz++) {
+            const bucket = occGrid.get(((cx + ox + 512) & 0x3ff) | (((cz + oz + 512) & 0x3ff) << 10));
+            if (!bucket) continue;
+            for (let i = 0; i < bucket.length; i++) {
+              const p = bucket[i];
+              const dx = cand.x - p.x;
+              const dz = cand.z - p.z;
+              if (dx * dx + dz * dz < minSpacingSq) { tooClose = true; break; }
             }
           }
         }
+        if (tooClose) continue;
+
+        const ewClear = this._probeAxisClearance(cand.x, cand.y, cand.z, 1, 0);
+        const nsClear = this._probeAxisClearance(cand.x, cand.y, cand.z, 0, 1);
+        let baseYaw = ewClear >= nsClear ? Math.PI / 2 : 0;
+        if (this._rand() > 0.5) baseYaw += Math.PI;
+
+        const entry = { x: cand.x, y: cand.y, z: cand.z, yaw: baseYaw + (this._rand() - 0.5) * 1.05 };
+        placements.push(entry);
+
+        const k = occKey(entry.x, entry.z);
+        let b = occGrid.get(k);
+        if (!b) occGrid.set(k, (b = []));
+        b.push(entry);
       }
-      if (tooClose) continue;
+    };
 
-      const ewClear = this._probeAxisClearance(cand.x, cand.y, cand.z, 1, 0);
-      const nsClear = this._probeAxisClearance(cand.x, cand.y, cand.z, 0, 1);
-      let baseYaw = ewClear >= nsClear ? Math.PI / 2 : 0;
-      if (this._rand() > 0.5) baseYaw += Math.PI;
-
-      const swerve = (this._rand() - 0.5) * 1.05;
-      const entry = { x: cand.x, y: cand.y, z: cand.z, yaw: baseYaw + swerve };
-      placements.push(entry);
-
-      const k = occKey(entry.x, entry.z);
-      let b = occGrid.get(k);
-      if (!b) { b = []; occGrid.set(k, b); }
-      b.push(entry);
-    }
+    placeCandidates(coreCandidates, coreQuota, 3.85 * 3.85);
+    placeCandidates(outerCandidates, maxTotalCars, 4.6 * 4.6);
+    placeCandidates(coreCandidates, maxTotalCars, 3.85 * 3.85);
 
     // Shuffle template order so all 19 distinct cars appear across the city
     const order = this.templates.map((_, idx) => idx);
@@ -583,7 +612,9 @@ export class CarManager {
       steerPivots,
       shadowMeshes,
       contactShadow,
+      isVisible: true,
       shadowsEnabled: true,
+      contactEnabled: true,
       gridKey: 0,
       yaw,
       speed: 0,
@@ -787,6 +818,7 @@ export class CarManager {
 
     const groundY = this.city.getGroundHeight(exitX, exitZ, Math.max(cp.y + 0.9, 3.0));
     hero.exitVehicleAt(exitX, groundY !== null ? groundY : cp.y, exitZ, car.yaw);
+    this._updateCarGridCell(car);
     camera.setVehicleMode(false, hero.getPosition(), hero.facingYaw);
     return true;
   }
@@ -800,6 +832,7 @@ export class CarManager {
     if (suspended) {
       this.nearestCar = null;
       for (let i = 0; i < this.cars.length; i++) {
+        this.cars[i].isVisible = false;
         this.cars[i].group.visible = false;
       }
     } else {
@@ -815,12 +848,18 @@ export class CarManager {
    * @param {import('../core/Camera.js').Camera} camera
    * @returns {{ inVehicle: boolean, vehicleLabel: string, speedKmh: number, promptLabel: string|null }}
    */
-  update(dt, input, hero, camera) {
+  update(dt, input, hero, camera, skipInteraction = false) {
     if (this.isSuspended) {
       return { inVehicle: false, vehicleLabel: '', speedKmh: 0, promptLabel: null };
     }
 
-    const hp = hero.getPosition();
+    if (skipInteraction) {
+      this._updateCarLOD(hero.getPosition());
+      this.nearestCar = null;
+      return { inVehicle: false, vehicleLabel: '', speedKmh: 0, promptLabel: null };
+    }
+
+    const hp = this.activeCar ? this.activeCar.group.position : hero.getPosition();
     this._updateCarLOD(hp);
 
     // Handle [E] Enter / Exit Vehicle toggle ONLY when driving or next to a car
@@ -998,28 +1037,48 @@ export class CarManager {
   }
 
   /**
-   * Tiered distance LOD updated every 5m of travel:
-   * - <= 125m: Vehicle visible (cuts distant overdraw ~45% while covering long street views)
-   * - <= 52m: Real-time shadow casting & contact shadow enabled
+   * Tiered forward-lookahead distance LOD updated every 2.5m of travel:
+   * - Leads ahead along travel direction so vehicles up to ~235m ahead render BEFORE arrival
+   * - <= 185m around lead focus: Vehicle visible
+   * - <= 55m around player focus: Real-time shadow casting & contact shadow enabled
    */
   _updateCarLOD(focusPos) {
     const dxL = focusPos.x - this._lastLodPos.x;
     const dzL = focusPos.z - this._lastLodPos.z;
-    if (dxL * dxL + dzL * dzL < 25.0) return;
+    const stepDistSq = dxL * dxL + dzL * dzL;
+    if (stepDistSq < 6.25) return;
+
+    // Project LOD center up to 50m ahead along current travel vector when moving incrementally
+    let leadX = focusPos.x;
+    let leadZ = focusPos.z;
+    if (stepDistSq < 1e4 && stepDistSq > 0.04) {
+      const stepDist = Math.sqrt(stepDistSq);
+      const leadDist = Math.min(50, stepDist * 6.5);
+      leadX += (dxL / stepDist) * leadDist;
+      leadZ += (dzL / stepDist) * leadDist;
+    }
 
     this._lastLodPos.copy(focusPos);
-    const maxVisDistSq = 125 * 125;
-    const maxShadowDistSq = 52 * 52;
+    const maxNearSq = this.isMobile ? 74 * 74 : 98 * 98;
+    const maxVisDistSq = this.isMobile ? 92 * 92 : 114 * 114;
+    const maxShadowDistSq = this.isMobile ? 20 * 20 : 32 * 32;
+    const maxContactDistSq = this.isMobile ? 38 * 38 : 52 * 52;
 
     for (let i = 0; i < this.cars.length; i++) {
       const car = this.cars[i];
       if (car === this.activeCar) {
-        car.group.visible = true;
+        if (!car.isVisible) {
+          car.isVisible = true;
+          car.group.visible = true;
+        }
         if (!car.shadowsEnabled) {
           car.shadowsEnabled = true;
           for (let s = 0; s < car.shadowMeshes.length; s++) car.shadowMeshes[s].castShadow = true;
         }
-        if (car.contactShadow) car.contactShadow.visible = true;
+        if (car.contactShadow && !car.contactEnabled) {
+          car.contactEnabled = true;
+          car.contactShadow.visible = true;
+        }
         continue;
       }
 
@@ -1028,9 +1087,17 @@ export class CarManager {
       const dz = cp.z - focusPos.z;
       const dSq = dx * dx + dz * dz;
 
-      const isVisible = dSq <= maxVisDistSq;
-      car.group.visible = isVisible;
-      if (!isVisible) continue;
+      let wantVisible = dSq <= maxNearSq;
+      if (!wantVisible) {
+        const dxLead = cp.x - leadX;
+        const dzLead = cp.z - leadZ;
+        wantVisible = dxLead * dxLead + dzLead * dzLead <= maxVisDistSq;
+      }
+      if (car.isVisible !== wantVisible) {
+        car.isVisible = wantVisible;
+        car.group.visible = wantVisible;
+      }
+      if (!wantVisible) continue;
 
       const wantShadows = dSq <= maxShadowDistSq;
       if (car.shadowsEnabled !== wantShadows) {
@@ -1040,7 +1107,11 @@ export class CarManager {
         }
       }
       if (car.contactShadow) {
-        car.contactShadow.visible = wantShadows;
+        const wantContact = dSq <= maxContactDistSq;
+        if (car.contactEnabled !== wantContact) {
+          car.contactEnabled = wantContact;
+          car.contactShadow.visible = wantContact;
+        }
       }
     }
   }

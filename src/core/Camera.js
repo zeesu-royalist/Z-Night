@@ -354,17 +354,18 @@ export class Camera {
     const clampedDt = Math.min(dt, 0.05);
     if (input) {
       input.consumeMouseDelta(this._mouseDelta);
-      const locked = document.pointerLockElement === this.domElement;
+      const locked = Boolean(document.pointerLockElement);
       if (locked || input.isDragging || input.fpsPointerMode) {
-        const adsScale = isAiming ? 0.52 : 1.0;
+        const adsScale = isAiming ? 0.62 : 1.0;
         const alpha = 1 - Math.exp(-34 * clampedDt);
         this._smoothDx = THREE.MathUtils.lerp(this._smoothDx, this._mouseDelta.x * adsScale, alpha);
         this._smoothDy = THREE.MathUtils.lerp(this._smoothDy, this._mouseDelta.y * adsScale, alpha);
 
         const edgeTurn = input.getEdgeTurnSpeed ? input.getEdgeTurnSpeed() : 0;
+        const edgePitch = input.getEdgePitchSpeed ? input.getEdgePitchSpeed() : 0;
         this.yaw -= this._smoothDx;
         this.yaw += edgeTurn * 2.2 * clampedDt;
-        this.fpsPitch = THREE.MathUtils.clamp(this.fpsPitch - this._smoothDy, -1.15, 1.15);
+        this.fpsPitch = THREE.MathUtils.clamp(this.fpsPitch - this._smoothDy + edgePitch * 1.45 * clampedDt, -1.15, 1.15);
       } else {
         this._smoothDx = 0;
         this._smoothDy = 0;

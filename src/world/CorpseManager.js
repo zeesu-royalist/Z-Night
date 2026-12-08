@@ -1,8 +1,9 @@
 import * as THREE from 'three';
 
-const TARGET_CORPSES = 1350;
-const VISIBLE_RADIUS_SQ = 54 * 54;
-const STREAM_STEP_SQ = 10 * 10;
+const TARGET_CORPSES = 2600;
+const VISIBLE_RADIUS_SQ = 66 * 66;
+const STREAM_STEP_SQ = 6 * 6;
+const GRID_CELL = 32;
 const TARGET_BODY_LENGTH = 0.60;
 
 /**
@@ -55,6 +56,7 @@ export class CorpseManager {
 
     this.variants = [];
     this.corpses = [];
+    this.corpseGrid = new Map();
     this.stainMesh = null;
     this.stainTex = null;
     this.isSuspended = false;
@@ -328,41 +330,71 @@ export class CorpseManager {
       }
     }
 
-    // 3. Dense citywide street, intersection, plaza & alley sweep
+    // 3. Dense citywide street, intersection, plaza & alley sweep (downtown core prioritized first)
     const b = this.city.boundingBox;
+    const coreBox = {
+      minX: Math.max(b.min.x + 8, -220),
+      maxX: Math.min(b.max.x - 8, 220),
+      minZ: Math.max(b.min.z + 8, -300),
+      maxZ: Math.min(b.max.z - 8, 200)
+    };
+    const shuffle = (arr) => {
+      for (let i = arr.length - 1; i > 0; i--) {
+        const j = Math.floor(this._rand() * (i + 1));
+        [arr[i], arr[j]] = [arr[j], arr[i]];
+      }
+    };
     const cands = [];
-    const step = 6.5;
-    for (let gx = b.min.x + 8; gx <= b.max.x - 8; gx += step) {
-      for (let gz = b.min.z + 8; gz <= b.max.z - 8; gz += step) {
-        cands.push({ x: gx + (this._rand() - 0.5) * 5.0, z: gz + (this._rand() - 0.5) * 5.0 });
+    for (let gx = coreBox.minX; gx <= coreBox.maxX; gx += 4.6) {
+      for (let gz = coreBox.minZ; gz <= coreBox.maxZ; gz += 4.6) {
+        cands.push({ x: gx + (this._rand() - 0.5) * 3.8, z: gz + (this._rand() - 0.5) * 3.8 });
       }
     }
+    shuffle(cands);
 
-    for (let i = cands.length - 1; i > 0; i--) {
-      const j = Math.floor(this._rand() * (i + 1));
-      [cands[i], cands[j]] = [cands[j], cands[i]];
+    const outerCands = [];
+    for (let gx = b.min.x + 8; gx <= b.max.x - 8; gx += 7.5) {
+      for (let gz = b.min.z + 8; gz <= b.max.z - 8; gz += 7.5) {
+        const x = gx + (this._rand() - 0.5) * 5.0;
+        const z = gz + (this._rand() - 0.5) * 5.0;
+        if (x >= coreBox.minX && x <= coreBox.maxX && z >= coreBox.minZ && z <= coreBox.maxZ) continue;
+        outerCands.push({ x, z });
+      }
     }
+    shuffle(outerCands);
 
-    for (let i = 0; i < cands.length && spots.length < TARGET_CORPSES; i++) {
-      const base = cands[i];
-      if (tryAddSpot(base.x, base.z) && this._rand() > 0.52 && spots.length < TARGET_CORPSES) {
-        const extras = this._rand() > 0.65 ? 2 : 1;
-        for (let e = 0; e < extras && spots.length < TARGET_CORPSES; e++) {
-          const ang = this._rand() * Math.PI * 2;
-          const dist = 0.9 + this._rand() * 1.1;
-          tryAddSpot(base.x + Math.cos(ang) * dist, base.z + Math.sin(ang) * dist);
+    const coreQuota = Math.floor(TARGET_CORPSES * 0.78);
+    const fillFromList = (list, quota) => {
+      for (let i = 0; i < list.length && spots.length < quota; i++) {
+        const base = list[i];
+        if (tryAddSpot(base.x, base.z) && this._rand() > 0.45 && spots.length < quota) {
+          const extras = this._rand() > 0.62 ? 2 : 1;
+          for (let e = 0; e < extras && spots.length < quota; e++) {
+            const ang = this._rand() * Math.PI * 2;
+            const dist = 0.85 + this._rand() * 1.15;
+            tryAddSpot(base.x + Math.cos(ang) * dist, base.z + Math.sin(ang) * dist);
+          }
         }
       }
-    }
+    };
+    fillFromList(cands, coreQuota);
+    fillFromList(outerCands, TARGET_CORPSES);
+    fillFromList(cands, TARGET_CORPSES);
 
     for (let i = 0; i < spots.length; i++) {
       const sp = spots[i];
       const varIdx = Math.floor(this._rand() * this.variants.length);
       const { bodyMatrix, stainMatrix } = this._computeMatrices(sp);
-      this.corpses.push({ varIdx, x: sp.x, y: sp.y, z: sp.z, matrix: bodyMatrix, stainMatrix });
+      const item = { varIdx, x: sp.x, y: sp.y, z: sp.z, matrix: bodyMatrix, stainMatrix };
+      this.corpses.push(item);
+
+      const gk = (((Math.floor(sp.x / GRID_CELL) + 512) & 0x3ff) | (((Math.floor(sp.z / GRID_CELL) + 512) & 0x3ff) << 10));
+      let bucket = this.corpseGrid.get(gk);
+      if (!bucket) this.corpseGrid.set(gk, (bucket = []));
+      bucket.push(item);
     }
 
-    const perVariantCap = 140;
+    const perVariantCap = 240;
     for (let v = 0; v < this.variants.length; v++) {
       const variant = this.variants[v];
       const mesh = new THREE.InstancedMesh(variant.geometry, variant.material, perVariantCap);
@@ -386,7 +418,7 @@ export class CorpseManager {
       polygonOffset: true,
       polygonOffsetFactor: -3
     });
-    this.stainMesh = new THREE.InstancedMesh(stainGeo, stainMat, 220);
+    this.stainMesh = new THREE.InstancedMesh(stainGeo, stainMat, 360);
     this.stainMesh.frustumCulled = false;
     this.stainMesh.renderOrder = 2;
     this.stainMesh.count = 0;
@@ -497,27 +529,47 @@ export class CorpseManager {
   _streamVisible(focusPos, force) {
     const dxL = focusPos.x - this._lastStreamPos.x;
     const dzL = focusPos.z - this._lastStreamPos.z;
-    if (!force && dxL * dxL + dzL * dzL < STREAM_STEP_SQ) return;
+    const stepSq = dxL * dxL + dzL * dzL;
+    if (!force && stepSq < STREAM_STEP_SQ) return;
+
+    // Look ahead up to 24m along travel vector so corpses stream in before reaching the block
+    let leadX = focusPos.x;
+    let leadZ = focusPos.z;
+    if (stepSq < 1e4 && stepSq > 0.04) {
+      const stepDist = Math.sqrt(stepSq);
+      const lead = Math.min(24, stepDist * 3.0);
+      leadX += (dxL / stepDist) * lead;
+      leadZ += (dzL / stepDist) * lead;
+    }
 
     this._lastStreamPos.copy(focusPos);
     for (let v = 0; v < this.variants.length; v++) this.variants[v].visibleCount = 0;
 
     let stainCount = 0;
     const stainCap = this.stainMesh ? this.stainMesh.instanceMatrix.count : 0;
+    const gx = Math.floor(leadX / GRID_CELL);
+    const gz = Math.floor(leadZ / GRID_CELL);
+    const cellSpan = 3; // Covers +/-96m in O(1) buckets
 
-    for (let i = 0; i < this.corpses.length; i++) {
-      const c = this.corpses[i];
-      const dx = c.x - focusPos.x;
-      const dz = c.z - focusPos.z;
-      if (dx * dx + dz * dz > VISIBLE_RADIUS_SQ) continue;
+    for (let ox = -cellSpan; ox <= cellSpan; ox++) {
+      for (let oz = -cellSpan; oz <= cellSpan; oz++) {
+        const bucket = this.corpseGrid.get(((gx + ox + 512) & 0x3ff) | (((gz + oz + 512) & 0x3ff) << 10));
+        if (!bucket) continue;
+        for (let i = 0; i < bucket.length; i++) {
+          const c = bucket[i];
+          const dx = c.x - leadX;
+          const dz = c.z - leadZ;
+          if (dx * dx + dz * dz > VISIBLE_RADIUS_SQ) continue;
 
-      const variant = this.variants[c.varIdx];
-      const mesh = variant.instancedMesh;
-      if (mesh && variant.visibleCount < mesh.instanceMatrix.count) {
-        mesh.setMatrixAt(variant.visibleCount++, c.matrix);
-      }
-      if (this.stainMesh && stainCount < stainCap) {
-        this.stainMesh.setMatrixAt(stainCount++, c.stainMatrix);
+          const variant = this.variants[c.varIdx];
+          const mesh = variant.instancedMesh;
+          if (mesh && variant.visibleCount < mesh.instanceMatrix.count) {
+            mesh.setMatrixAt(variant.visibleCount++, c.matrix);
+          }
+          if (this.stainMesh && stainCount < stainCap) {
+            this.stainMesh.setMatrixAt(stainCount++, c.stainMatrix);
+          }
+        }
       }
     }
 
@@ -550,5 +602,6 @@ export class CorpseManager {
     this.scene.remove(this.group);
     this.variants = [];
     this.corpses = [];
+    this.corpseGrid.clear();
   }
 }
