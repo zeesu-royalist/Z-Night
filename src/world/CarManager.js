@@ -463,6 +463,7 @@ export class CarManager {
           const dzHero = z - heroSpawn.z;
           if (dxHero * dxHero + dzHero * dzHero < 20) continue;
           if (this.city.isIslandPoint?.(x, z)) continue;
+          if (this.city.isExpansionPoint?.(x, z)) continue;
           const groundY = this.city.getGroundHeight(x, z, 80);
           if (groundY !== null && this._isSpotClear(x, groundY, z, 0.90)) {
             list.push({ x, y: groundY, z });
@@ -473,8 +474,28 @@ export class CarManager {
       return list;
     };
 
+    const collectSparseExpansion = (zoneKey, maxPick) => {
+      const out = [];
+      for (let gx = minX; gx <= maxX && out.length < maxPick * 3; gx += 28) {
+        for (let gz = minZ; gz <= maxZ && out.length < maxPick * 3; gz += 28) {
+          const x = gx + (this._rand() - 0.5) * 8;
+          const z = gz + (this._rand() - 0.5) * 8;
+          if (this.city.getExpansionZone?.(x, z) !== zoneKey) continue;
+          const gy = this.city.getGroundHeight(x, z, 80);
+          if (gy !== null && gy >= 0.72 && this._isSpotClear(x, gy, z, 1.05)) {
+            out.push({ x, y: gy, z });
+          }
+        }
+      }
+      shuffle(out);
+      return out.slice(0, maxPick);
+    };
+
     const coreCandidates = collectTier(coreBox.minX, coreBox.maxX, coreBox.minZ, coreBox.maxZ, 5.8, false);
     const outerCandidates = collectTier(minX, maxX, minZ, maxZ, 9.0, true);
+    const indSparse = collectSparseExpansion('industrial', 2);
+    const spSparse = collectSparseExpansion('speedway', 2);
+    const persianSparse = collectSparseExpansion('persian', 2);
 
     // Spatial hash occupancy filter (O(1) spacing check across all cars)
     const maxTotalCars = 960;
@@ -529,6 +550,10 @@ export class CarManager {
     placeCandidates(coreCandidates, coreQuota, 3.85 * 3.85);
     placeCandidates(outerCandidates, maxTotalCars, 4.6 * 4.6);
     placeCandidates(coreCandidates, maxTotalCars, 3.85 * 3.85);
+    // Sprinkle only 2 rare vehicles per new expansion district ("bohot bohot kam cars")
+    placeCandidates(indSparse, maxTotalCars + 2, 34 * 34);
+    placeCandidates(spSparse, maxTotalCars + 4, 34 * 34);
+    placeCandidates(persianSparse, maxTotalCars + 6, 34 * 34);
 
     // Shuffle template order so all 19 distinct cars appear across the city
     const order = this.templates.map((_, idx) => idx);
@@ -976,26 +1001,35 @@ export class CarManager {
     const cy = car.group.position.y;
     const cz = car.group.position.z;
     const os = this.oceanSystem;
-    const maxRefY = cy + 0.85;
+    const maxRefY = cy + 1.35;
     const sinY = Math.sin(car.yaw);
     const cosY = Math.cos(car.yaw);
     const sampleDist = Math.max(0.6, car.halfLength * 0.75);
 
-    const yCenter = this.city.getGroundHeight(cx, cz, maxRefY);
+    let yCenter = this.city.getGroundHeight(cx, cz, maxRefY);
+    // Underground failsafe: if car slipped below road/terrain surface, recover back on top immediately
+    if (yCenter === null) {
+      const skyY = this.city.getGroundHeight(cx, cz, 60);
+      if (skyY !== null && skyY > cy) {
+        car.group.position.y = skyY + 0.02;
+        car.speed *= 0.6;
+        yCenter = skyY;
+      }
+    }
     const yFront = this.city.getGroundHeight(cx + sinY * sampleDist, cz + cosY * sampleDist, maxRefY);
     const yRear = this.city.getGroundHeight(cx - sinY * sampleDist, cz - cosY * sampleDist, maxRefY);
 
     let weightSum = 0;
     let heightSum = 0;
-    if (yCenter !== null && Math.abs(yCenter - cy) < 0.75) {
+    if (yCenter !== null && Math.abs(yCenter - cy) < 0.95) {
       heightSum += yCenter * 0.5;
       weightSum += 0.5;
     }
-    if (yFront !== null && Math.abs(yFront - cy) < 0.75) {
+    if (yFront !== null && Math.abs(yFront - cy) < 0.95) {
       heightSum += yFront * 0.25;
       weightSum += 0.25;
     }
-    if (yRear !== null && Math.abs(yRear - cy) < 0.75) {
+    if (yRear !== null && Math.abs(yRear - cy) < 0.95) {
       heightSum += yRear * 0.25;
       weightSum += 0.25;
     }
@@ -1017,9 +1051,14 @@ export class CarManager {
       car.inWater = false;
       if (weightSum > 0) {
         const targetY = heightSum / weightSum;
-        car.group.position.y = THREE.MathUtils.lerp(cy, targetY, 1 - Math.exp(-9.5 * dt));
-      } else if (yCenter !== null && Math.abs(yCenter - cy) < 3.0) {
-        car.group.position.y = THREE.MathUtils.lerp(cy, yCenter, 1 - Math.exp(-9.5 * dt));
+        car.group.position.y = THREE.MathUtils.lerp(cy, targetY, 1 - Math.exp(-10.5 * dt));
+      } else if (yCenter !== null && Math.abs(yCenter - cy) < 12.0) {
+        car.group.position.y = THREE.MathUtils.lerp(cy, yCenter, 1 - Math.exp(-10.5 * dt));
+      } else if (yCenter !== null && yCenter > cy) {
+        car.group.position.y = yCenter + 0.02;
+      }
+      if (yCenter !== null && car.group.position.y < yCenter - 0.06) {
+        car.group.position.y = yCenter - 0.04;
       }
       this._alignCarToSlope(car, dt, yFront, yRear);
     }

@@ -625,9 +625,18 @@ export class BikeManager {
     const sinY = Math.sin(bike.yaw);
     const cosY = Math.cos(bike.yaw);
     const sd = Math.max(0.32, bike.halfLength * 0.72);
-    const yC = this.city.getGroundHeight(bx, bz, by + 0.85);
-    const yF = this.city.getGroundHeight(bx + sinY * sd, bz + cosY * sd, by + 0.85);
-    const yR = this.city.getGroundHeight(bx - sinY * sd, bz - cosY * sd, by + 0.85);
+    const maxRefY = by + 1.35;
+    let yC = this.city.getGroundHeight(bx, bz, maxRefY);
+    if (yC === null) {
+      const skyY = this.city.getGroundHeight(bx, bz, 60);
+      if (skyY !== null && skyY > by) {
+        bike.group.position.y = skyY + 0.02;
+        bike.speed *= 0.6;
+        yC = skyY;
+      }
+    }
+    const yF = this.city.getGroundHeight(bx + sinY * sd, bz + cosY * sd, maxRefY);
+    const yR = this.city.getGroundHeight(bx - sinY * sd, bz - cosY * sd, maxRefY);
 
     const seaLevel = os?.mesh?.visible ? os.seaLevel : -999;
     const inOcean = os?.mesh?.visible && (yC !== null ? yC < seaLevel - 0.14 : os.isExteriorSeaPoint(bx, bz));
@@ -641,10 +650,10 @@ export class BikeManager {
       bike.inWater = false;
       let hSum = 0;
       let wSum = 0;
-      if (yC !== null && Math.abs(yC - by) < 0.75) { hSum += yC * 0.5; wSum += 0.5; }
-      if (yF !== null && Math.abs(yF - by) < 0.75) { hSum += yF * 0.25; wSum += 0.25; }
-      if (yR !== null && Math.abs(yR - by) < 0.75) { hSum += yR * 0.25; wSum += 0.25; }
-      const targetY = wSum > 0 ? hSum / wSum : (yC ?? by);
+      if (yC !== null && Math.abs(yC - by) < 0.95) { hSum += yC * 0.5; wSum += 0.5; }
+      if (yF !== null && Math.abs(yF - by) < 0.95) { hSum += yF * 0.25; wSum += 0.25; }
+      if (yR !== null && Math.abs(yR - by) < 0.95) { hSum += yR * 0.25; wSum += 0.25; }
+      const targetY = wSum > 0 ? hSum / wSum : (yC !== null && Math.abs(yC - by) < 12.0 ? yC : (yC !== null && yC > by ? yC + 0.02 : by));
       bike.group.position.y = THREE.MathUtils.lerp(by, targetY, 1 - Math.exp(-11.0 * dt));
     }
 

@@ -14,7 +14,7 @@ const KNOCKDOWN_HOLD_SECONDS = 3.6;
 const KNOCKDOWN_RISE_SECONDS = 1.1;
 const DEAD_HOLD_SECONDS = 2.8;
 const DEAD_FADE_SECONDS = 1.3;
-const GROUND_SAMPLE_DIST_SQ = 0.05; // Re-raycast terrain only after >= ~0.22m horizontal travel
+const GROUND_SAMPLE_DIST_SQ = 0.015; // Tight terrain re-sampling on sand dunes & steps
 
 const HITBOX_TIERS = [
   { yOffset: 0.60, radiusSq: 0.14 * 0.14, isHeadshot: true },
@@ -226,22 +226,57 @@ export class ZombieManager {
     tempMixer.update(0.01);
     rawNode.updateMatrixWorld(true);
 
+    // Sample actual worst-case lowest foot Y across the walk clip so animated feet never clip into ground
+    let minAnimY = Infinity;
+    let maxAnimY = -Infinity;
+    const duration = Math.max(0.1, clip.duration || 1);
+    const vPos = new THREE.Vector3();
+    for (let s = 0; s < 6; s++) {
+      tempAction.time = (s / 6) * duration;
+      tempMixer.update(0);
+      rawNode.updateMatrixWorld(true);
+      rawNode.traverse((o) => {
+        if (o.isSkinnedMesh) {
+          o.skeleton?.update();
+          const posAttr = o.geometry.attributes.position;
+          const step = Math.max(1, Math.floor(posAttr.count / 350));
+          for (let vi = 0; vi < posAttr.count; vi += step) {
+            vPos.fromBufferAttribute(posAttr, vi);
+            if (typeof o.applyBoneTransform === 'function') {
+              o.applyBoneTransform(vi, vPos);
+            }
+            vPos.applyMatrix4(o.matrixWorld);
+            if (vPos.y < minAnimY) minAnimY = vPos.y;
+            if (vPos.y > maxAnimY) maxAnimY = vPos.y;
+          }
+        } else if (o.isMesh && o.geometry) {
+          o.geometry.computeBoundingBox();
+          const b = o.geometry.boundingBox;
+          if (b) {
+            minAnimY = Math.min(minAnimY, b.min.y);
+            maxAnimY = Math.max(maxAnimY, b.max.y);
+          }
+        }
+      });
+    }
     const box = new THREE.Box3().setFromObject(rawNode);
     const size = new THREE.Vector3();
     const center = new THREE.Vector3();
     box.getSize(size);
     box.getCenter(center);
+    const spanY = Number.isFinite(minAnimY) && maxAnimY > minAnimY ? (maxAnimY - minAnimY) : Math.max(0.1, size.y);
+    const footMinY = Number.isFinite(minAnimY) ? minAnimY : box.min.y;
 
     tempAction.stop();
     tempMixer.uncacheRoot(rawNode);
 
-    const scale = targetHeight / Math.max(0.1, size.y);
+    const scale = targetHeight / Math.max(0.1, spanY);
     return {
       rawNode,
       clip,
       scale,
       offsetX: -center.x * scale,
-      offsetY: -box.min.y * scale,
+      offsetY: -footMinY * scale,
       offsetZ: -center.z * scale
     };
   }
@@ -900,14 +935,16 @@ export class ZombieManager {
     const movedX = z.pos.x - z.lastGroundX;
     const movedZ = z.pos.z - z.lastGroundZ;
     if (movedX * movedX + movedZ * movedZ >= GROUND_SAMPLE_DIST_SQ) {
-      const gy = this.city.getGroundHeight(z.pos.x, z.pos.z, z.pos.y + 1.2);
+      // Check terrain plus low raised courtyard steps/plinths (<= +0.55m above feet) while ignoring overhead awnings
+      const gy = this.city.getGroundHeight(z.pos.x, z.pos.z, z.pos.y + 0.55, true);
       z.lastGroundX = z.pos.x;
       z.lastGroundZ = z.pos.z;
-      if (Number.isFinite(gy) && Math.abs(gy - z.pos.y) < 2.2) {
+      if (Number.isFinite(gy) && gy >= 0.45 && Math.abs(gy - z.pos.y) < 2.2) {
         z.targetGroundY = gy;
       }
     }
-    z.pos.y = THREE.MathUtils.lerp(z.pos.y, z.targetGroundY, 0.45);
+    const alpha = z.targetGroundY > z.pos.y ? 0.90 : 0.55;
+    z.pos.y = THREE.MathUtils.lerp(z.pos.y, z.targetGroundY, alpha);
   }
 
   _spawnWave(focusPos, maxCount) {
@@ -930,8 +967,8 @@ export class ZombieManager {
 
       if (this._isBlockedSafeGround(sx, sz)) continue;
 
-      const gy = this.city.getGroundHeight(sx, sz, focusPos.y + 2.0);
-      if (!Number.isFinite(gy) || Math.abs(gy - focusPos.y) > 3.2 || gy < 0.56) continue;
+      const gy = this.city.getGroundHeight(sx, sz, focusPos.y + 0.75, true);
+      if (!Number.isFinite(gy) || Math.abs(gy - focusPos.y) > 2.4 || gy < 0.56) continue;
 
       this._probe.set(sx, gy, sz);
       this._side.set(0.01, 0, 0.01);

@@ -6,6 +6,7 @@ import { MobileControls } from './MobileControls.js';
 import { Lighting } from '../world/Lighting.js';
 import { City } from '../world/City.js';
 import { Airport } from '../world/Airport.js';
+import { CityExpansion } from '../world/CityExpansion.js';
 import { IslandManager } from '../world/IslandManager.js';
 import { OceanSystem } from '../world/OceanSystem.js';
 import { BoatManager } from '../world/BoatManager.js';
@@ -104,6 +105,7 @@ export class Game {
     // World & Entities
     this.city = null;
     this.airport = null;
+    this.cityExpansion = null;
     this.islandManager = null;
     this.oceanSystem = null;
     this.safeHouse = null;
@@ -469,6 +471,27 @@ export class Game {
         weight: 1,
         bytes: 191000,
         label: 'Island Sanctuary Resident'
+      },
+      {
+        key: 'industrial_map',
+        url: '/models/city/chicken_shoot_gun_-_industrial_map.glb',
+        weight: 2,
+        bytes: 2758000,
+        label: 'Industrial Harbor District'
+      },
+      {
+        key: 'track6_map',
+        url: '/models/city/car_racing_simulator_2015_-_track_6.glb',
+        weight: 1,
+        bytes: 912000,
+        label: 'Coastal Speedway & Hills'
+      },
+      {
+        key: 'persian_map',
+        url: '/models/city/persian_city.glb',
+        weight: 4,
+        bytes: 8270000,
+        label: 'Persian Desert City'
       }
     ];
 
@@ -509,6 +532,21 @@ export class Game {
       this.airport.obstacleMeshes,
       this.airport.boundingBox
     );
+    this.cityExpansion = new CityExpansion(
+      scene,
+      {
+        industrial: assets.get('industrial_map'),
+        track6: assets.get('track6_map'),
+        persian: assets.get('persian_map')
+      },
+      this.renderer.maxAnisotropy
+    );
+    this.city.attachExternalEnvironment(
+      this.cityExpansion.groundMeshes,
+      this.cityExpansion.obstacleMeshes,
+      this.cityExpansion.boundingBox
+    );
+    this.city.setExpansionTester((x, z) => this.cityExpansion?.containsPoint({ x, z }) || null);
     this.islandManager = new IslandManager(
       scene,
       {
@@ -653,6 +691,7 @@ export class Game {
     // 4. Start inside Safe House first (suspend city, airport, island, ocean, cars, aircraft, boats, foods, medicines, corpses & zombies)
     this.city.setActive(false);
     this.airport.setActive(false);
+    this.cityExpansion?.setActive(false);
     this.islandManager?.setActive(false);
     if (this.oceanSystem) this.oceanSystem.setActive(false);
     this.carManager.setSuspended(true);
@@ -713,6 +752,7 @@ export class Game {
         this.safeHouse.setActive(false);
         this.city.setActive(true);
         if (this.airport) this.airport.setActive(true);
+        this.cityExpansion?.setActive(true);
         this.islandManager?.setActive(true);
         if (this.oceanSystem) this.oceanSystem.setActive(true);
         this._hudCache.subZone = '';
@@ -751,6 +791,7 @@ export class Game {
       } else {
         this.city.setActive(false);
         if (this.airport) this.airport.setActive(false);
+        this.cityExpansion?.setActive(false);
         this.islandManager?.setActive(false);
         if (this.oceanSystem) this.oceanSystem.setActive(false);
         this._hudCache.subZone = '';
@@ -1091,16 +1132,23 @@ export class Game {
     if (this.activeZone === 'city' && focusPos) {
       if (this.airport) this.airport.update(dt, atmo.isNight);
       const islandZone = this.islandManager?.containsPoint(focusPos) || null;
+      const expZone = this.cityExpansion?.containsPoint(focusPos) || null;
       const subZone = this.airport?.containsPoint(focusPos)
         ? 'airport'
-        : (islandZone || 'city');
+        : (islandZone || expZone || 'city');
       if (this._hudCache.subZone !== subZone && this.ui.bottomStatus) {
         this._hudCache.subZone = subZone;
         this.ui.bottomStatus.innerHTML = subZone === 'airport'
           ? 'Z-Night Airport &bull; Runway, Terminal &amp; Helipad Zone'
           : (subZone === 'island'
             ? 'Sanctuary Island &bull; Safe Zone (No Zombies)'
-            : 'Abandoned City &bull; Approach Any Car &amp; Press E to Drive');
+            : (subZone === 'industrial'
+              ? 'Industrial Harbor District &bull; Warehouses, Containers &amp; Coastal Beaches'
+              : (subZone === 'speedway'
+                ? 'Coastal Speedway &amp; Hills &bull; Winding Circuit &amp; Sea Cliffs'
+                : (subZone === 'persian'
+                  ? 'Persian Desert City &bull; Courtyard Alleys, Sand &amp; Seafront'
+                  : 'Abandoned City &bull; Approach Any Car &amp; Press E to Drive'))));
       }
       if (this.corpseManager) this.corpseManager.update(focusPos);
     }
@@ -1795,6 +1843,7 @@ export class Game {
     if (this.boatManager) this.boatManager.dispose();
     if (this.safeHouse) this.safeHouse.dispose();
     if (this.islandManager) this.islandManager.dispose();
+    if (this.cityExpansion) this.cityExpansion.dispose();
     if (this.airport) this.airport.dispose();
     if (this.oceanSystem) this.oceanSystem.dispose();
     if (this.city) this.city.dispose();

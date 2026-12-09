@@ -30,6 +30,7 @@ export class City {
     this._dynamicSurfaceFn = null;
     this._isExteriorSeaFn = null;
     this._isIslandFn = null;
+    this._isExpansionFn = null;
 
     // Reusable hit struct (zero per-frame allocations)
     this._hit = { distance: 0, x: 0, y: 0, z: 0, nx: 0, ny: 1, nz: 0 };
@@ -149,6 +150,21 @@ export class City {
 
   isIslandPoint(x, z) {
     return Boolean(this._isIslandFn && this._isIslandFn(x, z));
+  }
+
+  setExpansionTester(fn) {
+    this._isExpansionFn = fn;
+  }
+
+  /**
+   * Returns expansion subzone key ('industrial' | 'speedway') or null.
+   */
+  getExpansionZone(x, z) {
+    return this._isExpansionFn ? this._isExpansionFn(x, z) : null;
+  }
+
+  isExpansionPoint(x, z) {
+    return Boolean(this._isExpansionFn && this._isExpansionFn(x, z));
   }
 
   setActive(active) {
@@ -339,34 +355,88 @@ export class City {
     if (moveLen < 1e-5) return moveDelta;
 
     if (this.obstacleBVH) {
-      const dx = moveDelta.x / moveLen;
-      const dz = moveDelta.z / moveLen;
-      const hit = this.obstacleBVH.raycast(
-        currentPos.x,
-        currentPos.y + 0.45,
-        currentPos.z,
-        dx,
-        0,
-        dz,
-        0,
-        radius + moveLen,
-        this._hit
-      );
+      const sideOffset = radius > 0.35 ? radius * 0.52 : 0;
+      const probeHeights = [0.45, 0.85];
+      for (let pass = 0; pass < 2; pass++) {
+        const curLen = Math.hypot(moveDelta.x, moveDelta.z);
+        if (curLen < 1e-5) break;
+        const dx = moveDelta.x / curLen;
+        const dz = moveDelta.z / curLen;
+        const px = -dz * sideOffset;
+        const pz = dx * sideOffset;
+        const maxProbe = radius + curLen;
 
-      if (hit) {
-        let nx = this._hit.nx;
-        let nz = this._hit.nz;
-        const nLen = Math.hypot(nx, nz);
-        if (nLen > 1e-5) {
-          nx /= nLen;
-          nz /= nLen;
-          const dot = moveDelta.x * nx + moveDelta.z * nz;
-          if (dot < 0) {
-            moveDelta.x -= nx * dot;
-            moveDelta.z -= nz * dot;
+        let bestDist = Infinity;
+        let bestNx = 0;
+        let bestNz = 0;
+        const origins = sideOffset > 0 ? [0, 1, -1] : [0];
+
+        for (let oi = 0; oi < origins.length; oi++) {
+          const ox = currentPos.x + px * origins[oi];
+          const oz = currentPos.z + pz * origins[oi];
+          for (let hi = 0; hi < probeHeights.length; hi++) {
+            const hit = this.obstacleBVH.raycast(
+              ox,
+              currentPos.y + probeHeights[hi],
+              oz,
+              dx,
+              0,
+              dz,
+              0,
+              maxProbe,
+              this._hit
+            );
+            if (hit && this._hit.distance < bestDist) {
+              bestDist = this._hit.distance;
+              bestNx = this._hit.nx;
+              bestNz = this._hit.nz;
+            }
+          }
+        }
+
+        if (bestDist < Infinity) {
+          const nLen = Math.hypot(bestNx, bestNz);
+          if (nLen > 1e-5) {
+            bestNx /= nLen;
+            bestNz /= nLen;
+            const dot = moveDelta.x * bestNx + moveDelta.z * bestNz;
+            if (dot < 0) {
+              moveDelta.x -= bestNx * dot;
+              moveDelta.z -= bestNz * dot;
+            }
+          } else {
+            moveDelta.set(0, 0, 0);
+            break;
           }
         } else {
-          moveDelta.set(0, 0, 0);
+          break;
+        }
+      }
+    }
+
+    // Steep-terrain anti-tunnel guard: block stepping horizontally underneath a rising hill/cliff wall
+    if (this.groundBVH) {
+      const remLen = Math.hypot(moveDelta.x, moveDelta.z);
+      if (remLen > 1e-5) {
+        const dirX = moveDelta.x / remLen;
+        const dirZ = moveDelta.z / remLen;
+        const probeFwd = Math.max(remLen, radius * 0.72);
+        const noseX = currentPos.x + dirX * probeFwd;
+        const noseZ = currentPos.z + dirZ * probeFwd;
+        const hasSkyHit = this.groundBVH.raycast(noseX, 60, noseZ, 0, -1, 0, 0, 120, this._hit);
+        if (hasSkyHit && this._hit.y > currentPos.y + 1.05) {
+          const skyY = this._hit.y;
+          const canStep = this.groundBVH.raycast(noseX, currentPos.y + 1.05, noseZ, 0, -1, 0, 0, 120, this._hit);
+          if (!canStep || skyY - this._hit.y > 1.05) {
+            const slideX = this.groundBVH.raycast(currentPos.x + dirX * probeFwd, 60, currentPos.z, 0, -1, 0, 0, 120, this._hit)
+              ? this._hit.y
+              : currentPos.y;
+            const slideZ = this.groundBVH.raycast(currentPos.x, 60, currentPos.z + dirZ * probeFwd, 0, -1, 0, 0, 120, this._hit)
+              ? this._hit.y
+              : currentPos.y;
+            if (slideX > currentPos.y + 1.05) moveDelta.x = 0;
+            if (slideZ > currentPos.y + 1.05) moveDelta.z = 0;
+          }
         }
       }
     }
