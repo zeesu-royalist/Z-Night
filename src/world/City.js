@@ -29,6 +29,7 @@ export class City {
     this._coastalHeightFn = null;
     this._dynamicSurfaceFn = null;
     this._isExteriorSeaFn = null;
+    this._isIslandFn = null;
 
     // Reusable hit struct (zero per-frame allocations)
     this._hit = { distance: 0, x: 0, y: 0, z: 0, nx: 0, ny: 1, nz: 0 };
@@ -140,6 +141,14 @@ export class City {
     door.traverse((n) => { n.matrixAutoUpdate = false; n.updateMatrix(); });
     this.returnMarker = door;
     this.scene.add(door);
+  }
+
+  setIslandTester(fn) {
+    this._isIslandFn = fn;
+  }
+
+  isIslandPoint(x, z) {
+    return Boolean(this._isIslandFn && this._isIslandFn(x, z));
   }
 
   setActive(active) {

@@ -87,8 +87,8 @@ export class WeaponSystem {
     this._lookMat = new THREE.Matrix4();
     this._up = new THREE.Vector3(0, 1, 0);
     this._bvhHit = { distance: 0, x: 0, y: 0, z: 0, nx: 0, ny: 1, nz: 0 };
-    this._rayQueryResult = { zombieHit: null, worldHitPoint: null, bestDist: MAX_RANGE };
-    this._hoverResult = { zombie: null, hp: 0, maxHp: 0, isHeadshot: false, distance: 0 };
+    this._rayQueryResult = { zombieHit: null, animalHit: null, worldHitPoint: null, bestDist: MAX_RANGE };
+    this._hoverResult = { zombie: null, animal: null, hp: 0, maxHp: 0, isHeadshot: false, distance: 0 };
     this._mat4 = new THREE.Matrix4();
     this._quat = new THREE.Quaternion();
     this._scale = new THREE.Vector3();
@@ -343,9 +343,9 @@ export class WeaponSystem {
   }
 
   /**
-   * Shared BVH + zombie ray query returning nearest obstacle distance and zombie hit (zero allocations).
+   * Shared BVH + zombie + animal ray query returning nearest obstacle distance and entity hit (zero allocations).
    */
-  _traceAimRay(city, zombieManager, includeGround = false) {
+  _traceAimRay(city, zombieManager, includeGround = false, animalManager = null) {
     this._rayOrigin.copy(this.camera.instance.position);
     this.camera.instance.getWorldDirection(this._rayDir);
 
@@ -377,8 +377,18 @@ export class WeaponSystem {
     const zombieHit = zombieManager
       ? zombieManager.raycastBulletHit(this._rayOrigin, this._rayDir, 0.25, bestDist)
       : null;
+    const animalMaxDist = zombieHit ? zombieHit.distance : bestDist;
+    const animalHit = animalManager
+      ? animalManager.raycastBulletHit(this._rayOrigin, this._rayDir, 0.25, animalMaxDist)
+      : null;
 
-    this._rayQueryResult.zombieHit = zombieHit;
+    if (animalHit) {
+      this._rayQueryResult.zombieHit = null;
+      this._rayQueryResult.animalHit = animalHit;
+    } else {
+      this._rayQueryResult.zombieHit = zombieHit;
+      this._rayQueryResult.animalHit = null;
+    }
     this._rayQueryResult.worldHitPoint = worldHitPoint;
     this._rayQueryResult.bestDist = bestDist;
     return this._rayQueryResult;
@@ -387,22 +397,25 @@ export class WeaponSystem {
   /**
    * Probe what the center crosshair aims at (rate-limited at ~30Hz for steady HUD performance).
    */
-  getHoverTarget(city, zombieManager, force = false) {
-    if (!this.equipped || !zombieManager) return null;
+  getHoverTarget(city, zombieManager, force = false, animalManager = null) {
+    if (!this.equipped || (!zombieManager && !animalManager)) return null;
     if (!force && this._hoverCooldown > 0) {
       return this._cachedHover;
     }
     this._hoverCooldown = 0.032;
-    const { zombieHit } = this._traceAimRay(city, zombieManager, false);
-    if (!zombieHit) {
+    const { zombieHit, animalHit } = this._traceAimRay(city, zombieManager, false, animalManager);
+    const activeHit = zombieHit || animalHit;
+    if (!activeHit) {
       this._cachedHover = null;
       return null;
     }
-    this._hoverResult.zombie = zombieHit.zombie;
-    this._hoverResult.hp = zombieHit.zombie.hp;
-    this._hoverResult.maxHp = zombieHit.zombie.maxHp;
-    this._hoverResult.isHeadshot = zombieHit.isHeadshot;
-    this._hoverResult.distance = zombieHit.distance;
+    const entity = zombieHit ? zombieHit.zombie : animalHit.animal;
+    this._hoverResult.zombie = zombieHit ? entity : null;
+    this._hoverResult.animal = animalHit ? entity : null;
+    this._hoverResult.hp = entity.hp;
+    this._hoverResult.maxHp = entity.maxHp;
+    this._hoverResult.isHeadshot = activeHit.isHeadshot;
+    this._hoverResult.distance = activeHit.distance;
     this._cachedHover = this._hoverResult;
     return this._cachedHover;
   }
@@ -446,6 +459,7 @@ export class WeaponSystem {
     hero,
     city,
     zombieManager,
+    animalManager = null,
     firePressed = false,
     aimPressed = false,
     reloadPressed = false,
@@ -540,12 +554,12 @@ export class WeaponSystem {
       if (this.magAmmo <= 0) {
         this.startReload();
       } else {
-        this._fireShot(city, zombieManager, onHitFeedback);
+        this._fireShot(city, zombieManager, onHitFeedback, animalManager);
       }
     }
   }
 
-  _fireShot(city, zombieManager, onHitFeedback) {
+  _fireShot(city, zombieManager, onHitFeedback, animalManager = null) {
     this.magAmmo--;
     this.fireCooldown = FIRE_INTERVAL;
     this.recoilKick = 1.0;
@@ -568,10 +582,11 @@ export class WeaponSystem {
       this.camera.addShake(this.aimWeight > 0.5 ? 0.006 : 0.01);
     }
 
-    const { zombieHit, worldHitPoint } = this._traceAimRay(city, zombieManager, true);
+    const { zombieHit, animalHit, worldHitPoint } = this._traceAimRay(city, zombieManager, true, animalManager);
+    const entityHit = zombieHit || animalHit;
 
-    if (zombieHit) {
-      this._aimPoint.copy(zombieHit.hitPoint);
+    if (entityHit) {
+      this._aimPoint.copy(entityHit.hitPoint);
     } else if (!worldHitPoint) {
       this._aimPoint.copy(this._rayOrigin).addScaledVector(this._rayDir, MAX_RANGE);
     }
@@ -584,6 +599,7 @@ export class WeaponSystem {
 
     this._spawnTracer(this._muzzleWorld, this._shotDir, Math.min(traceLen, MAX_RANGE));
     this._spawnShellCasing();
+    animalManager?.onGunshotHeard(this._rayOrigin);
 
     if (zombieHit) {
       const dmg = zombieHit.isHeadshot ? HEADSHOT_DAMAGE : BODY_DAMAGE;
@@ -599,6 +615,21 @@ export class WeaponSystem {
       this._playHitConfirmSound(result.killed, zombieHit.isHeadshot);
       if (onHitFeedback) {
         onHitFeedback({ hit: true, headshot: zombieHit.isHeadshot, killed: result.killed });
+      }
+    } else if (animalHit) {
+      const dmg = animalHit.isHeadshot ? HEADSHOT_DAMAGE : BODY_DAMAGE;
+      const result = animalManager.damageAnimal(
+        animalHit.animal,
+        dmg,
+        this._shotDir.x,
+        this._shotDir.z,
+        animalHit.isHeadshot
+      );
+      if (result.killed) this.kills++;
+      this._spawnImpactBurst(animalHit.hitPoint, true);
+      this._playHitConfirmSound(result.killed, animalHit.isHeadshot);
+      if (onHitFeedback) {
+        onHitFeedback({ hit: true, headshot: animalHit.isHeadshot, killed: result.killed });
       }
     } else if (worldHitPoint) {
       this._spawnImpactBurst(worldHitPoint, false);

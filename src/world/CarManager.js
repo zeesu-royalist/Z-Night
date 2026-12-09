@@ -462,6 +462,7 @@ export class CarManager {
           const dxHero = x - heroSpawn.x;
           const dzHero = z - heroSpawn.z;
           if (dxHero * dxHero + dzHero * dzHero < 20) continue;
+          if (this.city.isIslandPoint?.(x, z)) continue;
           const groundY = this.city.getGroundHeight(x, z, 80);
           if (groundY !== null && this._isSpotClear(x, groundY, z, 0.90)) {
             list.push({ x, y: groundY, z });

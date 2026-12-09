@@ -715,12 +715,52 @@ export class HeroineManager {
     this.spawnRandomLost(avoidPos);
   }
 
+  _isGoalOpen(world, activeZone, x, gy, z, heroPos) {
+    if (activeZone === 'city') {
+      return !this.city || isSpotOpen(this.city, this.carManager, x, gy, z, this._hit);
+    }
+    const b = world?.boundingBox;
+    if (b && !b.isEmpty()) {
+      const m = 0.30;
+      if (x < b.min.x + m || x > b.max.x - m || z < b.min.z + m || z > b.max.z - m) {
+        return false;
+      }
+    }
+    const bvh = world?.obstacleBVH;
+    if (!bvh) return true;
+    const ry = gy + 0.32;
+    if (
+      bvh.raycast(x, ry, z, 1, 0, 0, 0, 0.22, this._hit) ||
+      bvh.raycast(x, ry, z, -1, 0, 0, 0, 0.22, this._hit) ||
+      bvh.raycast(x, ry, z, 0, 0, 1, 0, 0.22, this._hit) ||
+      bvh.raycast(x, ry, z, 0, 0, -1, 0, 0.22, this._hit)
+    ) {
+      return false;
+    }
+    if (heroPos) {
+      const dx = x - heroPos.x;
+      const dz = z - heroPos.z;
+      const d = Math.hypot(dx, dz);
+      if (d > 0.15 && bvh.raycast(heroPos.x, heroPos.y + 0.34, heroPos.z, dx / d, 0, dz / d, 0, d - 0.08, this._hit)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   _placeNearHero(world, heroPos, heroYaw, checkCityObstacles = true) {
     const sinY = Math.sin(heroYaw);
     const cosY = Math.cos(heroYaw);
     const isHome = world !== this.city;
+    // In SafeHouse, Hero spawns just inside the wall facing inward (+sinY/+cosY),
+    // so place Heroine inward inside the room rather than behind the foyer wall.
     const offsets = isHome
-      ? [[-sinY * 0.44 + cosY * 0.36, -cosY * 0.44 - sinY * 0.36], [-sinY * 0.50, -cosY * 0.50]]
+      ? [
+          [sinY * 0.48 + cosY * 0.24, cosY * 0.48 - sinY * 0.24],
+          [sinY * 0.48 - cosY * 0.24, cosY * 0.48 + sinY * 0.24],
+          [sinY * 0.62, cosY * 0.62],
+          [-sinY * 0.36 + cosY * 0.22, -cosY * 0.36 - sinY * 0.22]
+        ]
       : [
           [-sinY * 0.72 + cosY * 0.56, -cosY * 0.72 - sinY * 0.56],
           [-sinY * 0.72 - cosY * 0.56, -cosY * 0.72 + sinY * 0.56],
@@ -736,12 +776,19 @@ export class HeroineManager {
         ? world.getGroundHeight(tx, tz, heroPos.y + 1.15, !isHome)
         : heroPos.y;
       if (gy !== null && Math.abs(gy - heroPos.y) <= 1.35) {
-        if (!checkCityObstacles || isHome || !this.city || isSpotOpen(this.city, this.carManager, tx, gy, tz, this._hit)) {
+        if ((!checkCityObstacles && !isHome) || this._isGoalOpen(world, isHome ? 'home' : 'city', tx, gy, tz, heroPos)) {
           this.group.position.set(tx, gy, tz);
           placed = true;
           break;
         }
       }
+    }
+    if (!placed && isHome && world?.spawnPoint) {
+      const sx = world.spawnPoint.x;
+      const sz = world.spawnPoint.z;
+      const gy = world.getGroundHeight ? world.getGroundHeight(sx, sz, 0.85) : heroPos.y;
+      this.group.position.set(sx, gy ?? heroPos.y, sz);
+      placed = true;
     }
     if (!placed) {
       this.group.position.set(heroPos.x, heroPos.y, heroPos.z);
@@ -870,9 +917,9 @@ export class HeroineManager {
           [-this._curFormAngle, dist]
         ];
         chosenAngOffset = Math.PI;
-        chosenDist = 0.68;
-        tx = heroPos.x - Math.sin(moveYaw) * 0.68;
-        tz = heroPos.z - Math.cos(moveYaw) * 0.68;
+        chosenDist = activeZone === 'home' ? 0.38 : 0.68;
+        tx = activeZone === 'home' ? heroPos.x : heroPos.x - Math.sin(moveYaw) * 0.68;
+        tz = activeZone === 'home' ? heroPos.z : heroPos.z - Math.cos(moveYaw) * 0.68;
         for (let i = 0; i < candidates.length; i++) {
           const offset = candidates[i][0];
           const d = candidates[i][1];
@@ -880,7 +927,7 @@ export class HeroineManager {
           const gz = heroPos.z + Math.cos(moveYaw + offset) * d;
           const gy = this._sampleWalkableGround(world, gx, gz, heroPos.y);
           const validY = gy !== null && Math.abs(gy - heroPos.y) <= 1.35;
-          if (validY && (!this.city || activeZone === 'home' || isSpotOpen(this.city, this.carManager, gx, gy, gz, this._hit))) {
+          if (validY && this._isGoalOpen(world, activeZone, gx, gy, gz, heroPos)) {
             chosenAngOffset = offset;
             chosenDist = d;
             tx = gx;
@@ -921,7 +968,7 @@ export class HeroineManager {
       const gz = heroPos.z + Math.cos(worldAngle) * dist;
       const gy = this._sampleWalkableGround(this.currentWorld || this.city, gx, gz, heroPos.y);
       if (gy !== null && Math.abs(gy - heroPos.y) <= 1.35) {
-        if (!this.city || activeZone === 'home' || isSpotOpen(this.city, this.carManager, gx, gy, gz, this._hit)) {
+        if (this._isGoalOpen(this.currentWorld || this.city, activeZone, gx, gy, gz, heroPos)) {
           this._goalPos.set(gx, gy, gz);
           this._hasGoal = true;
           return;
@@ -929,12 +976,16 @@ export class HeroineManager {
       }
     }
 
-    const fallbackAngle = Math.random() * Math.PI * 2;
-    this._goalPos.set(
-      heroPos.x + Math.sin(fallbackAngle) * 0.68,
-      heroPos.y,
-      heroPos.z + Math.cos(fallbackAngle) * 0.68
-    );
+    if (activeZone === 'home') {
+      this._goalPos.copy(this.group.position);
+    } else {
+      const fallbackAngle = Math.random() * Math.PI * 2;
+      this._goalPos.set(
+        heroPos.x + Math.sin(fallbackAngle) * 0.68,
+        heroPos.y,
+        heroPos.z + Math.cos(fallbackAngle) * 0.68
+      );
+    }
     this._hasGoal = true;
   }
 
@@ -1258,7 +1309,7 @@ export class HeroineManager {
     // Soft separation from Hero
     const hdx = gp.x - heroPos.x;
     const hdz = gp.z - heroPos.z;
-    const minSep = 0.44;
+    const minSep = activeZone === 'home' ? 0.34 : 0.44;
     const hDistSq = hdx * hdx + hdz * hdz;
     if (hDistSq < minSep * minSep && hDistSq > 1e-6) {
       const hDist = Math.sqrt(hDistSq);
@@ -1356,7 +1407,8 @@ export class HeroineManager {
     const dzHero = heroPos.z - gp.z;
     const heroDistSq = dxHero * dxHero + dzHero * dzHero;
 
-    if (heroDistSq > WARP_THRESHOLD_SQ || Math.abs(heroPos.y - gp.y) > 8.0) {
+    const warpThresholdSq = activeZone === 'home' ? 4.5 * 4.5 : WARP_THRESHOLD_SQ;
+    if (heroDistSq > warpThresholdSq || Math.abs(heroPos.y - gp.y) > 8.0) {
       this._pickIndependentGoal(heroPos, activeZone, isAiming, heroSpeedSq, isAiming ? hYaw : heroTravelYaw, dt, true);
       gp.copy(this._goalPos);
       if (activeZone === 'city' && this.oceanSystem?.isExteriorSeaPoint(gp.x, gp.z)) {

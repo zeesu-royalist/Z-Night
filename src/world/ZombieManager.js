@@ -352,6 +352,7 @@ export class ZombieManager {
     this._frameCounter++;
     this._elapsed += clampedDt;
     const focusPos = inVehicle && carPos ? carPos : heroPos;
+    const heroOnIsland = Boolean(this.city?.isIslandPoint?.(focusPos.x, focusPos.z));
 
     if (!this.isNight) {
       if (this._activeCount > 0) {
@@ -360,11 +361,11 @@ export class ZombieManager {
       return;
     }
 
-    // 1. Spawn initial horde immediately on Nightfall, then top up to 14-18 active hunters
+    // 1. Spawn initial horde immediately on Nightfall (never on/around Safe Sanctuary Island)
     const desiredCount = Math.min(MAX_ALIVE_NIGHT, Math.round(14 + 4 * nightFactor));
     if (justBecameNight) this.spawnCooldown = 0;
     this.spawnCooldown -= clampedDt;
-    if (this.spawnCooldown <= 0 && this._activeCount < desiredCount) {
+    if (!heroOnIsland && this.spawnCooldown <= 0 && this._activeCount < desiredCount) {
       const batch = justBecameNight ? Math.min(8, desiredCount) : Math.min(4, desiredCount - this._activeCount);
       const spawned = this._spawnWave(focusPos, batch);
       this.spawnCooldown = spawned > 0 ? 0.2 : 0.5;
@@ -392,6 +393,11 @@ export class ZombieManager {
     for (let i = 0; i < this.pool.length; i++) {
       const z = this.pool[i];
       if (!z.active) continue;
+
+      if (this._isBlockedSafeGround(z.pos.x, z.pos.z, z.pos.y)) {
+        this._deactivateZombie(z);
+        continue;
+      }
 
       const dx = focusPos.x - z.pos.x;
       const dz = focusPos.z - z.pos.z;
@@ -437,7 +443,7 @@ export class ZombieManager {
         }
       }
 
-      const sensesHero = dist <= heroNoiseRadius * z.detectBias || i < 4;
+      const sensesHero = !heroOnIsland && (dist <= heroNoiseRadius * z.detectBias || i < 4);
 
       if (dist <= attackReach) {
         z.state = 'attack';
@@ -744,7 +750,9 @@ export class ZombieManager {
       z.stumbleTimer = 0.26;
       this._delta.set(dirX * 0.12, 0, dirZ * 0.12);
       this.city.resolveHorizontalCollision(z.pos, this._delta, ZOMBIE_COLLISION_RADIUS);
-      z.pos.add(this._delta);
+      if (!this._isBlockedSafeGround(z.pos.x + this._delta.x, z.pos.z + this._delta.z)) {
+        z.pos.add(this._delta);
+      }
       if (z.state === 'wander') z.state = 'chase';
     }
     return { killed: false, isHeadshot };
@@ -777,7 +785,9 @@ export class ZombieManager {
       const pushOut = Math.max(0.02, (carBodyRadius + 0.06) - dist);
       this._delta.set(awayX * pushOut, 0, awayZ * pushOut);
       this.city.resolveHorizontalCollision(z.pos, this._delta, ZOMBIE_COLLISION_RADIUS);
-      z.pos.add(this._delta);
+      if (!this._isBlockedSafeGround(z.pos.x + this._delta.x, z.pos.z + this._delta.z)) {
+        z.pos.add(this._delta);
+      }
       if (speedMag >= 1.3 && impactDot >= 0.25 && z.stumbleTimer <= 0) {
         z.stumbleTimer = 0.35;
       }
@@ -816,6 +826,13 @@ export class ZombieManager {
     return shadowIndex + 1;
   }
 
+  _isBlockedSafeGround(x, z, groundY = null) {
+    if (this.city?.isIslandPoint?.(x, z)) return true;
+    if (this.city?._isExteriorSeaFn?.(x, z)) return true;
+    if (Number.isFinite(groundY) && groundY < 0.56) return true;
+    return false;
+  }
+
   _moveTowardTarget(z, dx, dz, dist, speed, dt, indexSeed) {
     const dirX = dx / Math.max(0.001, dist);
     const dirZ = dz / Math.max(0.001, dist);
@@ -836,9 +853,18 @@ export class ZombieManager {
     this._delta.set(desiredX * stepDist, 0, desiredZ * stepDist);
     this.city.resolveHorizontalCollision(z.pos, this._delta, ZOMBIE_COLLISION_RADIUS);
 
+    const nextX = z.pos.x + this._delta.x;
+    const nextZ = z.pos.z + this._delta.z;
+    if (this._isBlockedSafeGround(nextX, nextZ)) {
+      z.wanderAngle += Math.PI * 0.75;
+      z.avoidSign = -z.avoidSign;
+      z.avoidTimer = 0.85;
+      return 0;
+    }
+
     const moved = Math.hypot(this._delta.x, this._delta.z);
-    z.pos.x += this._delta.x;
-    z.pos.z += this._delta.z;
+    z.pos.x = nextX;
+    z.pos.z = nextZ;
 
     if (moved < stepDist * 0.35 && z.avoidTimer <= 0) {
       z.avoidSign = ((indexSeed + Math.floor(this._elapsed)) % 2 === 0) ? 1 : -1;
@@ -902,8 +928,10 @@ export class ZombieManager {
       const sx = focusPos.x + Math.cos(angle) * radius;
       const sz = focusPos.z + Math.sin(angle) * radius;
 
+      if (this._isBlockedSafeGround(sx, sz)) continue;
+
       const gy = this.city.getGroundHeight(sx, sz, focusPos.y + 2.0);
-      if (!Number.isFinite(gy) || Math.abs(gy - focusPos.y) > 3.2) continue;
+      if (!Number.isFinite(gy) || Math.abs(gy - focusPos.y) > 3.2 || gy < 0.56) continue;
 
       this._probe.set(sx, gy, sz);
       this._side.set(0.01, 0, 0.01);

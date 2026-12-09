@@ -6,6 +6,7 @@ import { MobileControls } from './MobileControls.js';
 import { Lighting } from '../world/Lighting.js';
 import { City } from '../world/City.js';
 import { Airport } from '../world/Airport.js';
+import { IslandManager } from '../world/IslandManager.js';
 import { OceanSystem } from '../world/OceanSystem.js';
 import { BoatManager } from '../world/BoatManager.js';
 import { BikeManager } from '../world/BikeManager.js';
@@ -17,6 +18,7 @@ import { FoodManager } from '../world/FoodManager.js';
 import { MedicineManager } from '../world/MedicineManager.js';
 import { CorpseManager } from '../world/CorpseManager.js';
 import { ZombieManager } from '../world/ZombieManager.js';
+import { AnimalManager } from '../world/AnimalManager.js';
 import { HeroineManager } from '../world/HeroineManager.js';
 import { WeaponSystem } from '../weapons/WeaponSystem.js';
 import { Hero } from '../player/Hero.js';
@@ -85,6 +87,7 @@ export class Game {
       heroineArrow: document.getElementById('heroine-arrow'),
       heroineDist: document.getElementById('heroine-dist'),
       heroineDialogue: document.getElementById('heroine-dialogue'),
+      heroineDialogueSpeaker: document.getElementById('heroine-dialogue-speaker'),
       heroineDialogueText: document.getElementById('heroine-dialogue-text')
     };
 
@@ -101,6 +104,7 @@ export class Game {
     // World & Entities
     this.city = null;
     this.airport = null;
+    this.islandManager = null;
     this.oceanSystem = null;
     this.safeHouse = null;
     this.carManager = null;
@@ -111,6 +115,7 @@ export class Game {
     this.medicineManager = null;
     this.corpseManager = null;
     this.zombieManager = null;
+    this.animalManager = null;
     this.heroineManager = null;
     this.weaponSystem = null;
     this.hero = null;
@@ -183,6 +188,15 @@ export class Game {
       bikeManager: null,
       boatManager: null,
       isDead: false
+    };
+
+    // Pre-allocated Animal update context (zero GC churn per frame)
+    this._animalUpdateCtx = {
+      hero: null,
+      activeZone: 'home',
+      isNight: false,
+      activeVehicle: null,
+      activeBike: null
     };
 
     // Bind methods
@@ -427,6 +441,34 @@ export class Game {
         url: '/models/gun/m4_fps.glb',
         weight: 1,
         label: 'M4 FPS Carbine & Arms'
+      },
+      {
+        key: 'animals',
+        url: '/models/animals/stylized_animals_big_pack.glb',
+        weight: 1,
+        bytes: 452000,
+        label: 'City Daytime Wildlife'
+      },
+      {
+        key: 'island_d1',
+        url: '/models/city/dae_diorama_-_forest_loner.glb',
+        weight: 1,
+        bytes: 1715000,
+        label: 'Coastal Sanctuary Island (West)'
+      },
+      {
+        key: 'island_d2',
+        url: '/models/city/forest_loner_-_dae.glb',
+        weight: 1,
+        bytes: 1218000,
+        label: 'Coastal Sanctuary Island (East)'
+      },
+      {
+        key: 'island_girl',
+        url: '/models/hero/low_poly_girl.glb',
+        weight: 1,
+        bytes: 191000,
+        label: 'Island Sanctuary Resident'
       }
     ];
 
@@ -458,7 +500,7 @@ export class Game {
     const homeGLTF = assets.get('home');
     this.safeHouse = new SafeHouse(scene, homeGLTF, this.renderer.maxAnisotropy);
 
-    // 2. Initialize City + adjacent West Airport into a single unified SpatialBVH
+    // 2. Initialize City + adjacent West Airport + South Forest Island into a single unified SpatialBVH
     const cityGLTF = assets.get('city');
     this.city = new City(scene, cityGLTF, this.renderer.maxAnisotropy, false);
     this.airport = new Airport(scene, assets.get('airport'), this.renderer.maxAnisotropy);
@@ -467,6 +509,21 @@ export class Game {
       this.airport.obstacleMeshes,
       this.airport.boundingBox
     );
+    this.islandManager = new IslandManager(
+      scene,
+      {
+        d1: assets.get('island_d1'),
+        d2: assets.get('island_d2')
+      },
+      this.renderer.maxAnisotropy
+    );
+    this.city.attachExternalEnvironment(
+      this.islandManager.groundMeshes,
+      this.islandManager.obstacleMeshes,
+      this.islandManager.boundingBox
+    );
+    this.city.setIslandTester((x, z) => Boolean(this.islandManager?.containsPoint({ x, z })));
+    this.islandManager.attachResident(assets.get('island_girl'), this.city);
 
     // 3. Extract and scatter abandoned drivable vehicles across the city + Airport Helicopter
     this.carManager = new CarManager(scene, this.city, this.renderer.maxAnisotropy);
@@ -543,6 +600,21 @@ export class Game {
       this.heroineManager.onRescueDialogue((line) => this._showHeroineDialogue(line));
     }
 
+    // 3f-c. Daytime Wildlife Animals (7 split species; roam by day, bolt from Hero, huntable for 100% Food)
+    const animalsGLTF = assets.get('animals');
+    if (animalsGLTF) {
+      this.animalManager = new AnimalManager(
+        scene,
+        this.city,
+        this.carManager,
+        this.renderer.maxAnisotropy,
+        MobileControls.isMobileScreen()
+      );
+      this.animalManager.setOceanSystem(this.oceanSystem);
+      this.animalManager.init(animalsGLTF);
+      this.animalManager.onHarvest((animal) => this._onAnimalHarvested(animal));
+    }
+
     // 3g. Moor all 4 coastal vessels + flagship Moskva Helicopter Carrier (with 4 built-in flyable Ka-25 helicopters)
     this.boatManager = new BoatManager(scene, this.city, assets, this.oceanSystem);
     if (this.boatManager?.carrierBoat) {
@@ -564,6 +636,7 @@ export class Game {
     this.weaponSystem.setShaderWarmup(true);
     this.medicineManager.setShaderWarmup(true);
     this.heroineManager?.setShaderWarmup(true);
+    this.animalManager?.setShaderWarmup(true);
     if (this.helicopterManager) this.helicopterManager.setShaderWarmup(true);
     if (this.planeManager) this.planeManager.setShaderWarmup(true);
     if (this.boatManager) this.boatManager.setShaderWarmup(true);
@@ -572,13 +645,15 @@ export class Game {
     this.weaponSystem.setShaderWarmup(false);
     this.medicineManager.setShaderWarmup(false);
     this.heroineManager?.setShaderWarmup(false);
+    this.animalManager?.setShaderWarmup(false);
     if (this.helicopterManager) this.helicopterManager.setShaderWarmup(false);
     if (this.planeManager) this.planeManager.setShaderWarmup(false);
     if (this.boatManager) this.boatManager.setShaderWarmup(false);
 
-    // 4. Start inside Safe House first (suspend city, airport, ocean, cars, aircraft, boats, foods, medicines, corpses & zombies)
+    // 4. Start inside Safe House first (suspend city, airport, island, ocean, cars, aircraft, boats, foods, medicines, corpses & zombies)
     this.city.setActive(false);
     this.airport.setActive(false);
+    this.islandManager?.setActive(false);
     if (this.oceanSystem) this.oceanSystem.setActive(false);
     this.carManager.setSuspended(true);
     if (this.bikeManager) this.bikeManager.setSuspended(true);
@@ -589,6 +664,7 @@ export class Game {
     this.medicineManager.setSuspended(true);
     this.corpseManager.setSuspended(true);
     this.zombieManager.setSuspended(true);
+    this.animalManager?.setSuspended(true);
     this.heroineManager?.setSuspended(true);
     this.safeHouse.setActive(true);
     this.activeZone = 'home';
@@ -637,6 +713,7 @@ export class Game {
         this.safeHouse.setActive(false);
         this.city.setActive(true);
         if (this.airport) this.airport.setActive(true);
+        this.islandManager?.setActive(true);
         if (this.oceanSystem) this.oceanSystem.setActive(true);
         this._hudCache.subZone = '';
         this.carManager.setSuspended(false);
@@ -648,6 +725,7 @@ export class Game {
         this.medicineManager.setSuspended(false);
         this.corpseManager.setSuspended(false);
         if (this.zombieManager) this.zombieManager.setSuspended(false);
+        this.animalManager?.setSuspended(false);
         this.activeZone = 'city';
         const atmo = this.dayNight.state;
         this.sceneManager.setZone('city', atmo);
@@ -673,6 +751,7 @@ export class Game {
       } else {
         this.city.setActive(false);
         if (this.airport) this.airport.setActive(false);
+        this.islandManager?.setActive(false);
         if (this.oceanSystem) this.oceanSystem.setActive(false);
         this._hudCache.subZone = '';
         this.carManager.setSuspended(true);
@@ -684,6 +763,7 @@ export class Game {
         this.medicineManager.setSuspended(true);
         this.corpseManager.setSuspended(true);
         if (this.zombieManager) this.zombieManager.setSuspended(true);
+        this.animalManager?.setSuspended(true);
         this.safeHouse.setActive(true);
         this.activeZone = 'home';
         this.sceneManager.setZone('home', this.dayNight.state);
@@ -820,6 +900,9 @@ export class Game {
         if (onFootCity && this.boatManager) {
           this.boatManager.resolveHeroCollision(this.hero.group.position, 0.25);
         }
+        if (onFootCity && this.islandManager) {
+          this.islandManager.resolveResidentCollision(this.hero.group.position, 0.18);
+        }
       }
     }
 
@@ -828,6 +911,7 @@ export class Game {
     let doorPrompt = '';
     let medPrompt = '';
     let foodPrompt = '';
+    let residentNear = false;
 
     if (this.activeZone === 'home') {
       if (!this.isDead && this.health < this.maxHealth) {
@@ -905,10 +989,30 @@ export class Game {
             foodPrompt = `<kbd>E</kbd> Collect ${nearFood.label} (+${nearFood.nutrition}% Food)`;
           }
         }
-        const swimPrompt = (!hasHigherPriorityPrompt && !medPrompt && !foodPrompt && this.hero.isSwimming)
+        const carcass = !hasHigherPriorityPrompt && !medPrompt && !foodPrompt
+          ? this.animalManager?.nearestDeadCarcass
+          : null;
+        const carcassPrompt = carcass
+          ? `Approach ${carcass.cfg.label} Carcass for 100% Food`
+          : '';
+        const allowResidentTalk = Boolean(
+          this.islandManager && !vehicleState.inVehicle && !hasHigherPriorityPrompt && !medPrompt && !foodPrompt && !carcassPrompt
+        );
+        const residentState = this.islandManager
+          ? this.islandManager.updateResident(
+            dt,
+            this.hero.getPosition(),
+            allowResidentTalk,
+            this.input,
+            (line, speaker) => this._showHeroineDialogue(line, speaker)
+          )
+          : { isNear: false };
+        residentNear = Boolean(residentState.isNear);
+        const residentPrompt = residentState.isNear ? '<kbd>E</kbd> Talk to Island Resident' : '';
+        const swimPrompt = (!hasHigherPriorityPrompt && !medPrompt && !foodPrompt && !carcassPrompt && !residentPrompt && this.hero.isSwimming)
           ? 'Swimming &bull; Head Toward Shore to Climb Out'
           : '';
-        this._updatePromptHUD(vehicleState, doorPrompt, medPrompt || foodPrompt || swimPrompt);
+        this._updatePromptHUD(vehicleState, doorPrompt, medPrompt || foodPrompt || carcassPrompt || residentPrompt || swimPrompt);
       }
     }
 
@@ -958,6 +1062,8 @@ export class Game {
         interactLabel = 'HEAL';
       } else if (foodPrompt) {
         interactLabel = 'COLLECT';
+      } else if (residentNear) {
+        interactLabel = 'TALK';
       }
 
       const canReload = Boolean(
@@ -981,17 +1087,20 @@ export class Game {
       });
     }
 
-    // 4. Stream nearby corpses, Airport beacons, Night Zombie AI & On-Demand M4 Combat
+    // 4. Stream nearby corpses, Airport beacons, Island subzone HUD & Night Zombie AI
     if (this.activeZone === 'city' && focusPos) {
-      if (this.airport) {
-        this.airport.update(dt, atmo.isNight);
-        const subZone = this.airport.containsPoint(focusPos) ? 'airport' : 'city';
-        if (this._hudCache.subZone !== subZone && this.ui.bottomStatus) {
-          this._hudCache.subZone = subZone;
-          this.ui.bottomStatus.innerHTML = subZone === 'airport'
-            ? 'Z-Night Airport &bull; Runway, Terminal &amp; Helipad Zone'
-            : 'Abandoned City &bull; Approach Any Car &amp; Press E to Drive';
-        }
+      if (this.airport) this.airport.update(dt, atmo.isNight);
+      const islandZone = this.islandManager?.containsPoint(focusPos) || null;
+      const subZone = this.airport?.containsPoint(focusPos)
+        ? 'airport'
+        : (islandZone || 'city');
+      if (this._hudCache.subZone !== subZone && this.ui.bottomStatus) {
+        this._hudCache.subZone = subZone;
+        this.ui.bottomStatus.innerHTML = subZone === 'airport'
+          ? 'Z-Night Airport &bull; Runway, Terminal &amp; Helipad Zone'
+          : (subZone === 'island'
+            ? 'Sanctuary Island &bull; Safe Zone (No Zombies)'
+            : 'Abandoned City &bull; Approach Any Car &amp; Press E to Drive');
       }
       if (this.corpseManager) this.corpseManager.update(focusPos);
     }
@@ -1033,6 +1142,15 @@ export class Game {
           onAttackHero: (dmg) => this._damageHero(dmg)
         });
       }
+      if (this.animalManager && !this.isDead && this.hero) {
+        const aCtx = this._animalUpdateCtx;
+        aCtx.hero = this.hero;
+        aCtx.activeZone = this.activeZone;
+        aCtx.isNight = Boolean(atmo.isNight);
+        aCtx.activeVehicle = activeVehicle;
+        aCtx.activeBike = activeBike;
+        this.animalManager.update(dt, aCtx);
+      }
     }
 
     if (this.weaponSystem) {
@@ -1041,6 +1159,7 @@ export class Game {
         hero: this.hero,
         city: this.city,
         zombieManager: this.zombieManager,
+        animalManager: this.animalManager,
         firePressed: m4ActiveNow && fireNow,
         aimPressed: isAimingNow,
         reloadPressed: m4ActiveNow && reloadNow,
@@ -1159,6 +1278,29 @@ export class Game {
     }
   }
 
+  _showSurvivalToast(html, isHeal = false, duration = 2200) {
+    if (!this.ui.foodToast) return;
+    this.ui.foodToast.classList.toggle('heal', isHeal);
+    this.ui.foodToast.innerHTML = html;
+    this.ui.foodToast.classList.remove('hidden');
+    clearTimeout(this._foodToastTimer);
+    this._foodToastTimer = setTimeout(() => {
+      if (this.ui.foodToast) this.ui.foodToast.classList.add('hidden');
+    }, duration);
+  }
+
+  _onAnimalHarvested(animal) {
+    if (this.foodManager) {
+      this.foodManager.food = this.foodManager.maxFood;
+      this._updateFoodHUD();
+    }
+    if (this.weaponSystem && this.weaponSystem._audioCtx) {
+      this.weaponSystem._playTone('sine', 440, 784, 0.14, 0.065);
+    }
+    const label = animal?.cfg?.label || 'Wild Animal';
+    this._showSurvivalToast(`100% FOOD FULL &bull; Hunted ${label}`, false, 2400);
+  }
+
   _onFoodCollected(detail) {
     if (!this.isDead && this.health < this.maxHealth) {
       this.health = Math.min(this.maxHealth, this.health + 5);
@@ -1168,17 +1310,10 @@ export class Game {
       this.weaponSystem.refillAmmo(30);
     }
     this._updateFoodHUD();
-    if (!this.ui.foodToast) return;
     const text = detail.storedRation
       ? `${detail.label} &bull; Packed Reserve Ration (+1)`
       : `+${detail.gained}% FOOD &bull; ${detail.label}`;
-    this.ui.foodToast.classList.remove('heal');
-    this.ui.foodToast.innerHTML = text;
-    this.ui.foodToast.classList.remove('hidden');
-    clearTimeout(this._foodToastTimer);
-    this._foodToastTimer = setTimeout(() => {
-      if (this.ui.foodToast) this.ui.foodToast.classList.add('hidden');
-    }, 2200);
+    this._showSurvivalToast(text, false, 2200);
   }
 
   _onMedicineCollected(detail) {
@@ -1189,23 +1324,20 @@ export class Game {
       this.weaponSystem._playTone('sine', 520, 880, 0.09, 0.06);
     }
     this._updateHealthHUD();
-    if (!this.ui.foodToast) return;
     const text = detail.storedMedkit
       ? `${detail.label} &bull; Packed Reserve Medkit (+1)`
       : `+${detail.healed}% HEALTH &bull; ${detail.label}`;
-    this.ui.foodToast.classList.add('heal');
-    this.ui.foodToast.innerHTML = text;
-    this.ui.foodToast.classList.remove('hidden');
-    clearTimeout(this._foodToastTimer);
-    this._foodToastTimer = setTimeout(() => {
-      if (this.ui.foodToast) this.ui.foodToast.classList.add('hidden');
-    }, 2200);
+    this._showSurvivalToast(text, true, 2200);
   }
 
-  _showHeroineDialogue(line) {
+  _showHeroineDialogue(line, speaker = 'HEROINE') {
     if (!this.ui.heroineDialogue || !this.ui.heroineDialogueText) return;
     if (this.weaponSystem && this.weaponSystem._audioCtx) {
       this.weaponSystem._playTone('sine', 587, 880, 0.14, 0.055);
+    }
+    if (this.ui.heroineDialogueSpeaker) {
+      this.ui.heroineDialogueSpeaker.textContent = speaker;
+      this.ui.heroineDialogueSpeaker.style.color = speaker === 'ISLAND RESIDENT' ? '#34d399' : '#fb7185';
     }
     this.ui.heroineDialogueText.textContent = `"${line}"`;
     this.ui.heroineDialogue.classList.remove('hidden');
@@ -1292,6 +1424,7 @@ export class Game {
       this.ui.gameoverOverlay.classList.add('hidden');
     }
     this.heroineManager?.resetForNewRun(this.city?.getStreetSpawnPoint());
+    this.animalManager?.resetForNewRun();
     this._updateHealthHUD();
     this._updateFoodHUD();
     this.transitionZone('home');
@@ -1340,7 +1473,7 @@ export class Game {
         this.ui.crosshair.classList.toggle('aiming', nextAiming);
       }
       const nextOnTarget = Boolean(
-        shootingActive && this.weaponSystem && this.weaponSystem.getHoverTarget(this.city, this.zombieManager)
+        shootingActive && this.weaponSystem && this.weaponSystem.getHoverTarget(this.city, this.zombieManager, false, this.animalManager)
       );
       if (this._hudCache.crosshairOnTarget !== nextOnTarget) {
         this._hudCache.crosshairOnTarget = nextOnTarget;
@@ -1651,6 +1784,7 @@ export class Game {
     if (this.heroineManager) this.heroineManager.dispose();
     if (this.weaponSystem) this.weaponSystem.dispose();
     if (this.zombieManager) this.zombieManager.dispose();
+    if (this.animalManager) this.animalManager.dispose();
     if (this.corpseManager) this.corpseManager.dispose();
     if (this.foodManager) this.foodManager.dispose();
     if (this.medicineManager) this.medicineManager.dispose();
@@ -1660,6 +1794,7 @@ export class Game {
     if (this.planeManager) this.planeManager.dispose();
     if (this.boatManager) this.boatManager.dispose();
     if (this.safeHouse) this.safeHouse.dispose();
+    if (this.islandManager) this.islandManager.dispose();
     if (this.airport) this.airport.dispose();
     if (this.oceanSystem) this.oceanSystem.dispose();
     if (this.city) this.city.dispose();

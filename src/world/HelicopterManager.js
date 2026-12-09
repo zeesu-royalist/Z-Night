@@ -164,7 +164,6 @@ function splitAndMountBellRotors(propMesh, mastHeadMesh, bodyPivot) {
         staticMesh.receiveShadow = true;
         bodyPivot.add(staticMesh);
         mastHeadMesh.parent?.remove(mastHeadMesh);
-        mastHeadMesh.geometry.dispose();
       } else {
         headPos = null;
       }
@@ -298,21 +297,39 @@ export class HelicopterManager {
         kind: 'civilian',
         gltf: civilianGltf,
         pad: helipads[0],
-        targetLength: 4.65,
+        targetLength: 3.8,
         topSpeed: 21.5,
         initialYaw: Math.PI * 0.5
       });
     }
 
     if (bellGltf && bellGltf.scene && helipads[1]) {
+      // Clone BEFORE splitAndMountBellRotors mutates bellGltf.scene so both helicopters keep full rotors
+      const homeHeliGltf = {
+        scene: bellGltf.scene.clone(true),
+        animations: bellGltf.animations
+      };
+
       this._spawnHelicopter({
         id: 'bell_h13_1',
         label: 'Bell H-13 Helicopter',
         kind: 'bell',
         gltf: bellGltf,
         pad: helipads[1],
-        targetLength: 4.55,
+        targetLength: 3.15,
         topSpeed: 19.8,
+        initialYaw: Math.PI * 0.5
+      });
+
+      // Temporary inspection helicopter parked on wide intersection outside Safe House (matched to 0.68 Hero scale)
+      this._spawnHelicopter({
+        id: 'temp_home_heli',
+        label: 'Bell H-13 Explorer (Temp)',
+        kind: 'bell',
+        gltf: homeHeliGltf,
+        pad: { position: new THREE.Vector3(11.5, 6.2, 2.0) },
+        targetLength: 3.1,
+        topSpeed: 22.0,
         initialYaw: Math.PI * 0.5
       });
     }
@@ -503,11 +520,22 @@ export class HelicopterManager {
       groundY,
       agl: 0,
       wasAirborne: false,
-      radius: Math.max(1.2, Math.min(this._size.x, this._size.z) * 0.34),
-      halfWidth: Math.max(0.75, this._size.x * 0.34),
+      radius: Math.max(0.95, Math.min(this._size.x, this._size.z) * 0.34),
+      halfWidth: Math.max(0.60, this._size.x * 0.34),
+      halfLength: Math.max(1.20, this._size.z * 0.5),
+      tailClearance: this._size.y * 0.16,
+      slopePitch: 0,
+      slopeRoll: 0,
       topSpeed,
       isDriven: false
     };
+
+    const initSupport = this._sampleTerrainSupport(heli, pad.position.x, pad.position.z, groundY + 1.5);
+    heli.groundY = initSupport.groundY;
+    heli.slopePitch = initSupport.slopePitch;
+    heli.slopeRoll = initSupport.slopeRoll;
+    group.position.y = heli.groundY;
+    bodyPivot.rotation.set(heli.slopePitch, 0, heli.slopeRoll);
 
     this.helicopters.push(heli);
     console.log(
@@ -619,6 +647,10 @@ export class HelicopterManager {
       wasAirborne: false,
       radius: Math.max(1.05, Math.min(bSize.x, bSize.z) * 0.38),
       halfWidth: Math.max(0.75, bSize.x * 0.42),
+      halfLength: Math.max(1.3, bSize.z * 0.5),
+      tailClearance: bSize.y * 0.2,
+      slopePitch: 0,
+      slopeRoll: 0,
       boardRadiusSq: 1.70 * 1.70,
       topSpeed: 21.0,
       isDriven: false,
@@ -737,12 +769,72 @@ export class HelicopterManager {
     return true;
   }
 
+  _sampleTerrainHeightAt(x, z, refY) {
+    const h = this.city?.getGroundHeight(x, z, refY, true) ?? null;
+    if (h !== null) return h;
+    if (this.oceanSystem?.mesh?.visible) return this.oceanSystem.seaLevel - 1.35;
+    return null;
+  }
+
+  /**
+   * Sample terrain & rooftop support across the helicopter's skids and rear tail boom so landing
+   * on sloped hills aligns pitch/roll cleanly to the ground and prevents tail/skid clipping.
+   */
+  _sampleTerrainSupport(heli, x, z, refY) {
+    const fallbackY = heli.groundY ?? 0;
+    const yCenter = this._sampleTerrainHeightAt(x, z, refY);
+    const base = yCenter !== null ? yCenter : fallbackY;
+
+    const sinY = Math.sin(heli.yaw);
+    const cosY = Math.cos(heli.yaw);
+    const hl = heli.halfLength || 1.6;
+    const hw = heli.halfWidth || 0.7;
+    const noseR = hl * 0.42;
+    const skidBackR = hl * 0.36;
+    const farTailR = hl * 0.88;
+    const sideR = hw * 0.75;
+    const maxWallJump = 1.05;
+    const probeRef = Math.min(refY, base + maxWallJump);
+
+    const clampSlope = (raw, fallback) =>
+      raw !== null && raw - base <= maxWallJump ? raw : fallback;
+
+    const yNose = clampSlope(this._sampleTerrainHeightAt(x + sinY * noseR, z + cosY * noseR, probeRef), base);
+    const ySkidBack = clampSlope(this._sampleTerrainHeightAt(x - sinY * skidBackR, z - cosY * skidBackR, probeRef), base);
+    const yFarTail = clampSlope(this._sampleTerrainHeightAt(x - sinY * farTailR, z - cosY * farTailR, probeRef), ySkidBack);
+    const yLeft = clampSlope(this._sampleTerrainHeightAt(x + cosY * sideR, z - sinY * sideR, probeRef), base);
+    const yRight = clampSlope(this._sampleTerrainHeightAt(x - cosY * sideR, z + sinY * sideR, probeRef), base);
+
+    const slopePitch = THREE.MathUtils.clamp(Math.atan2(ySkidBack - yNose, noseR + skidBackR), -0.26, 0.26);
+    const slopeRoll = THREE.MathUtils.clamp(Math.atan2(yLeft - yRight, 2 * sideR), -0.24, 0.24);
+
+    // Ensure center, both front/back skid contacts, left/right skids, AND far tail boom clear the slope
+    const sinP = Math.sin(slopePitch);
+    const sinR = Math.sin(slopeRoll);
+    const tailClears = heli.tailClearance ?? 0.22;
+    const reqFromNose = yNose + noseR * sinP;
+    const reqFromSkidBack = ySkidBack - skidBackR * sinP;
+    const reqFromLeft = yLeft - sideR * sinR;
+    const reqFromRight = yRight + sideR * sinR;
+    const reqFromTail = yFarTail - farTailR * sinP - tailClears;
+
+    const avgSkids = (base + yNose + ySkidBack + yLeft + yRight) * 0.2;
+    const maxReq = Math.max(base, avgSkids, reqFromNose, reqFromSkidBack, reqFromLeft, reqFromRight, reqFromTail);
+
+    return {
+      groundY: maxReq + 0.015,
+      slopePitch,
+      slopeRoll
+    };
+  }
+
   exitActiveHelicopter(hero, camera, forceExit = false) {
     if (!this.activeHeli) return false;
 
     const heli = this.activeHeli;
     const hp = heli.group.position;
-    const groundY = this.city?.getSupportHeight(hp.x, hp.z, 1.0, hp.y + 1.0, hp.y) ?? heli.groundY;
+    const support = this._sampleTerrainSupport(heli, hp.x, hp.z, hp.y + 1.1);
+    const groundY = support.groundY;
     const agl = hp.y - groundY;
 
     if (!forceExit && agl > MAX_EXIT_AGL) {
@@ -752,6 +844,8 @@ export class HelicopterManager {
 
     hp.y = groundY;
     heli.groundY = groundY;
+    heli.slopePitch = support.slopePitch;
+    heli.slopeRoll = support.slopeRoll;
     heli.agl = 0;
     heli.wasAirborne = false;
     heli.vx = 0;
@@ -759,11 +853,11 @@ export class HelicopterManager {
     heli.speed = 0;
     heli.yawRate = 0;
     heli.verticalSpeed = 0;
-    heli.pitchAngle = 0;
-    heli.rollAngle = 0;
+    heli.pitchAngle = support.slopePitch;
+    heli.rollAngle = support.slopeRoll;
     heli.squatOffset = 0;
     heli.squatVel = 0;
-    heli.bodyPivot.rotation.set(0, 0, 0);
+    heli.bodyPivot.rotation.set(support.slopePitch, 0, support.slopeRoll);
     heli.bodyPivot.position.y = 0;
     heli.contactShadow.position.y = 0.015;
     heli.contactShadow.scale.setScalar(1);
@@ -996,12 +1090,10 @@ export class HelicopterManager {
     hp.x += this._moveDelta.x;
     hp.z += this._moveDelta.z;
 
-    const sampledGround = this.city?.getSupportHeight(hp.x, hp.z, 1.0, hp.y + 1.1, hp.y);
-    if (sampledGround !== null) {
-      heli.groundY = sampledGround;
-    } else if (this.oceanSystem?.mesh?.visible) {
-      heli.groundY = this.oceanSystem.seaLevel - 1.35;
-    }
+    const support = this._sampleTerrainSupport(heli, hp.x, hp.z, hp.y + 1.15);
+    heli.groundY = support.groundY;
+    heli.slopePitch = support.slopePitch;
+    heli.slopeRoll = support.slopeRoll;
 
     // 6. Vertical integration + Skid Touchdown Spring Squat
     hp.y = THREE.MathUtils.clamp(hp.y + heli.verticalSpeed * dt, heli.groundY, MAX_ALTITUDE);
@@ -1015,17 +1107,20 @@ export class HelicopterManager {
     heli.agl = Math.max(0, hp.y - heli.groundY);
     heli.wasAirborne = heli.agl > 0.14;
 
-    // 7. Authentic rotorcraft attitude & spring suspension
+    // 7. Authentic rotorcraft attitude, slope-aligned skids & spring suspension
     heli.group.rotation.y = heli.yaw;
     const forwardVel = heli.vx * sinY + heli.vz * cosY;
-    let targetPitch = 0;
-    let targetRoll = 0;
+    const groundBlend = Math.max(0, 1 - heli.agl / 0.45);
+    let targetPitch = heli.slopePitch * groundBlend;
+    let targetRoll = heli.slopeRoll * groundBlend;
     if (isAirborne) {
-      targetPitch = THREE.MathUtils.clamp(forwardVel / heli.topSpeed, -0.5, 1.0) * 0.23 + throttle * 0.06;
-      targetRoll = THREE.MathUtils.clamp(-heli.yawRate * 0.24 - steerInput * 0.08, -0.40, 0.40);
+      const flightPitch = THREE.MathUtils.clamp(forwardVel / heli.topSpeed, -0.5, 1.0) * 0.23 + throttle * 0.06;
+      const flightRoll = THREE.MathUtils.clamp(-heli.yawRate * 0.24 - steerInput * 0.08, -0.40, 0.40);
+      targetPitch = THREE.MathUtils.lerp(flightPitch, heli.slopePitch, groundBlend);
+      targetRoll = THREE.MathUtils.lerp(flightRoll, heli.slopeRoll, groundBlend);
     } else if (climbCmd > 0 && !canLift) {
-      targetPitch = -0.045;
-      targetRoll = Math.sin(heli.rotorRpm * 24.0) * 0.015;
+      targetPitch = heli.slopePitch - 0.045;
+      targetRoll = heli.slopeRoll + Math.sin(heli.rotorRpm * 24.0) * 0.015;
     }
 
     heli.pitchAngle = THREE.MathUtils.lerp(heli.pitchAngle, targetPitch, 1 - Math.exp(-4.8 * dt));

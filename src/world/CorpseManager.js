@@ -358,6 +358,7 @@ export class CorpseManager {
         const x = gx + (this._rand() - 0.5) * 5.0;
         const z = gz + (this._rand() - 0.5) * 5.0;
         if (x >= coreBox.minX && x <= coreBox.maxX && z >= coreBox.minZ && z <= coreBox.maxZ) continue;
+        if (this.city.isIslandPoint?.(x, z)) continue;
         outerCands.push({ x, z });
       }
     }

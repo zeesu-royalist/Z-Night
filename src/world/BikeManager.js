@@ -348,6 +348,7 @@ export class BikeManager {
         const z = origin.z + Math.cos(ang) * dist;
 
         if (x < b.min.x + 8 || x > b.max.x - 8 || z < b.min.z + 8 || z > b.max.z - 8) continue;
+        if (this.city.isIslandPoint?.(x, z)) continue;
         if (os?.mesh?.visible && os.isExteriorSeaPoint(x, z)) continue;
 
         const gy = this.city.getGroundHeight(x, z, Math.max(origin.y + 4.5, 16));
