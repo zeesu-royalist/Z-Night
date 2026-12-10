@@ -304,12 +304,6 @@ export class HelicopterManager {
     }
 
     if (bellGltf && bellGltf.scene && helipads[1]) {
-      // Clone BEFORE splitAndMountBellRotors mutates bellGltf.scene so both helicopters keep full rotors
-      const homeHeliGltf = {
-        scene: bellGltf.scene.clone(true),
-        animations: bellGltf.animations
-      };
-
       this._spawnHelicopter({
         id: 'bell_h13_1',
         label: 'Bell H-13 Helicopter',
@@ -318,18 +312,6 @@ export class HelicopterManager {
         pad: helipads[1],
         targetLength: 3.15,
         topSpeed: 19.8,
-        initialYaw: Math.PI * 0.5
-      });
-
-      // Temporary inspection helicopter parked on wide intersection outside Safe House (matched to 0.68 Hero scale)
-      this._spawnHelicopter({
-        id: 'temp_home_heli',
-        label: 'Bell H-13 Explorer (Temp)',
-        kind: 'bell',
-        gltf: homeHeliGltf,
-        pad: { position: new THREE.Vector3(11.5, 6.2, 2.0) },
-        targetLength: 3.1,
-        topSpeed: 22.0,
         initialYaw: Math.PI * 0.5
       });
     }

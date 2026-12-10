@@ -187,6 +187,16 @@ const PERSIAN_SPEC = {
   yaw: -Math.PI * 0.5
 };
 
+// Casa Coastal Metropolis placed strictly West of Main City's NW waterfront (zero overhang/overlap) & joined by sandy promenade
+const CASACITY_SPEC = {
+  key: 'casa',
+  centerX: -650,
+  centerZ: -655,
+  baseY: 1.65,
+  scale: 20.0,
+  yaw: -0.45
+};
+
 export class CityExpansion {
   /**
    * @param {THREE.Scene} scene
@@ -202,6 +212,9 @@ export class CityExpansion {
 
     this.groundMeshes = [];
     this.obstacleMeshes = [];
+    this.bridgeGroundMeshes = [];
+    this.bridgeObstacleMeshes = [];
+    this.bridgeBoundingBox = new THREE.Box3();
     this.boundingBox = new THREE.Box3();
     this._districtBoxes = {};
     this._disposables = [];
@@ -220,6 +233,10 @@ export class CityExpansion {
     if (assets?.persian?.scene) {
       this._mountPersianCity(assets.persian.scene, sandMat);
     }
+    if (assets?.casa?.scene) {
+      this._mountCasaCity(assets.casa.scene);
+    }
+    this._mountStraitBridges(assets?.bridge1?.scene, assets?.bridge2?.scene);
     // Natural sandy beach paths connecting districts are built directly into OceanSystem's 2m terrain skirt
     // to eliminate saw-tooth intersections and texture seams.
 
@@ -1211,6 +1228,480 @@ export class CityExpansion {
    * Returns 'industrial' | 'speedway' | 'persian' | null for HUD subzone badge & vehicle density filtering.
    * @param {{ x: number, z: number }} pos
    */
+  /**
+   * Compact cached 128x128 procedural textures (asphalt, grass, and striped connector highway).
+   * Neutral average luminance (~0.855) preserves vertexColor & OceanSystem sand color alignment.
+   */
+  _getCitySurfaceTex(kind) {
+    this._citySurfaceTexCache = this._citySurfaceTexCache || {};
+    if (this._citySurfaceTexCache[kind]) return this._citySurfaceTexCache[kind];
+    const size = 128;
+    const canvas = document.createElement('canvas');
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext('2d');
+
+    // Organic, stripe-free tileable base (~218 avg luminance matches OceanSystem detailTex ~0.855)
+    ctx.fillStyle = '#dadcd6';
+    ctx.fillRect(0, 0, size, size);
+    const nDots = kind === 'grass' ? 2200 : 2600;
+    for (let i = 0; i < nDots; i++) {
+      const hx = (((Math.sin(i * 12.9898 + 1.7) * 43758.5453) % 1) + 1) % 1;
+      const hy = (((Math.sin(i * 78.233 + 3.1) * 24634.6345) % 1) + 1) % 1;
+      const x = hx * size;
+      const y = hy * size;
+      const t = i % 4;
+      if (kind === 'grass') {
+        ctx.fillStyle =
+          t === 0 ? 'rgba(182,196,162,0.42)' :
+          t === 1 ? 'rgba(226,232,212,0.40)' :
+          t === 2 ? 'rgba(162,174,142,0.36)' : 'rgba(208,214,192,0.38)';
+        const w = 1 + (i % 3);
+        const h = 1 + ((i >> 1) % 3);
+        ctx.fillRect(x, y, w, h);
+        if (x + w > size) ctx.fillRect(x - size, y, w, h);
+        if (y + h > size) ctx.fillRect(x, y - size, w, h);
+      } else {
+        ctx.fillStyle =
+          t === 0 ? 'rgba(176,180,186,0.42)' :
+          t === 1 ? 'rgba(236,238,242,0.38)' :
+          t === 2 ? 'rgba(154,158,165,0.34)' : 'rgba(206,208,214,0.36)';
+        const s = 1 + (i % 2);
+        ctx.fillRect(x, y, s, s);
+      }
+    }
+
+    if (kind === 'highway') {
+      // Crisp stone curbs along edges (v near 0/1), solid white shoulders, dashed yellow double centerline
+      ctx.fillStyle = '#474c54';
+      ctx.fillRect(0, 0, size, 10);
+      ctx.fillRect(0, size - 10, size, 10);
+      ctx.fillStyle = '#d4d9df';
+      ctx.fillRect(0, 12, size, 3);
+      ctx.fillRect(0, size - 15, size, 3);
+      ctx.fillStyle = '#e0b34c';
+      for (let sx = 8; sx < size; sx += 32) {
+        ctx.fillRect(sx, size * 0.5 - 3, 18, 2);
+        ctx.fillRect(sx, size * 0.5 + 1, 18, 2);
+      }
+    }
+
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = kind === 'highway' ? THREE.ClampToEdgeWrapping : THREE.RepeatWrapping;
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.anisotropy = 4;
+    tex.needsUpdate = true;
+    this._disposables.push(tex);
+    this._citySurfaceTexCache[kind] = tex;
+    return tex;
+  }
+
+  /**
+   * Align and mount a strait bridge model smoothly between shore road endpoints `(pA -> pB)`.
+   * Road/sidewalk decks register for City BVH attachment AFTER OceanSystem so water stays open below.
+   */
+  _mountStraitBridge(sceneObj, spec) {
+    if (!sceneObj) return;
+    const dxL = spec.bL[0] - spec.aL[0];
+    const dzL = spec.bL[2] - spec.aL[2];
+    const lenL = Math.hypot(dxL, dzL);
+    const dxW = spec.pB[0] - spec.pA[0];
+    const dzW = spec.pB[2] - spec.pA[2];
+    const lenW = Math.hypot(dxW, dzW);
+    const scale = lenW / lenL;
+
+    // Smooth elevation shear keeping towers plumb vertical while matching asymmetric shore heights & keeping deep piers grounded
+    if (spec.shearSpan) {
+      sceneObj.updateMatrixWorld(true);
+      const { startX, endX, endLiftWorld, groundThresholdLocal = -34 } = spec.shearSpan;
+      const liftLocal = endLiftWorld / scale;
+      sceneObj.traverse((child) => {
+        if (!child.isMesh || !child.geometry?.attributes?.position) return;
+        const pos = child.geometry.attributes.position;
+        const n = (child.name || '').toLowerCase();
+        // Keep only deep seabed concrete pier footings anchored below seabed while lifting full deck, railings & towers cleanly
+        const keepFootings = n.includes('concrette');
+        const m = child.matrixWorld;
+        const inv = m.clone().invert();
+        const v = new THREE.Vector3();
+        for (let i = 0; i < pos.count; i++) {
+          v.set(pos.getX(i), pos.getY(i), pos.getZ(i)).applyMatrix4(m);
+          if (!keepFootings || v.y >= groundThresholdLocal) {
+            const t = THREE.MathUtils.clamp((v.x - startX) / (endX - startX), 0, 1);
+            v.y += liftLocal * t;
+            v.applyMatrix4(inv);
+            pos.setXYZ(i, v.x, v.y, v.z);
+          }
+        }
+        pos.needsUpdate = true;
+        child.geometry.computeVertexNormals();
+      });
+    }
+
+    const ry = Math.atan2(dzL, dxL) - Math.atan2(dzW, dxW);
+    const cos = Math.cos(ry);
+    const sin = Math.sin(ry);
+    const axW = (spec.aL[0] * cos + spec.aL[2] * sin) * scale;
+    const azW = (-spec.aL[0] * sin + spec.aL[2] * cos) * scale;
+    const posY = spec.pA[1] - spec.aL[1] * scale;
+
+    sceneObj.name = spec.name;
+    sceneObj.scale.setScalar(scale);
+    sceneObj.rotation.set(0, ry, 0);
+    sceneObj.position.set(spec.pA[0] - axW, posY, spec.pA[2] - azW);
+    sceneObj.updateMatrixWorld(true);
+
+    // Parabolic arch headroom lift keeping shore ends locked at beach level while giving boats clean open channel passage
+    if (spec.archLiftWorld) {
+      const ux = dxW / lenW;
+      const uz = dzW / lenW;
+      const liftMax = spec.archLiftWorld;
+      const v = new THREE.Vector3();
+      const inv = new THREE.Matrix4();
+      sceneObj.traverse((child) => {
+        if (!child.isMesh || !child.geometry?.attributes?.position) return;
+        const pos = child.geometry.attributes.position;
+        const m = child.matrixWorld;
+        inv.copy(m).invert();
+        for (let i = 0; i < pos.count; i++) {
+          v.set(pos.getX(i), pos.getY(i), pos.getZ(i)).applyMatrix4(m);
+          const t = THREE.MathUtils.clamp(((v.x - spec.pA[0]) * ux + (v.z - spec.pA[2]) * uz) / lenW, 0, 1);
+          const tSpan = THREE.MathUtils.clamp((t - 0.10) / 0.80, 0, 1);
+          v.y += liftMax * Math.pow(Math.sin(tSpan * Math.PI), 0.82);
+          v.applyMatrix4(inv);
+          pos.setXYZ(i, v.x, v.y, v.z);
+        }
+        pos.needsUpdate = true;
+        child.geometry.computeVertexNormals();
+        child.geometry.computeBoundingBox();
+        child.geometry.computeBoundingSphere();
+      });
+    }
+
+    sceneObj.traverse((child) => {
+      child.matrixAutoUpdate = false;
+      child.updateMatrix();
+      if (!child.isMesh) return;
+      const n = (child.name || '').toLowerCase();
+      const isDeck = n.includes('road') || n.includes('sidewalk');
+      child.castShadow = !isDeck;
+      child.receiveShadow = true;
+      child.frustumCulled = true;
+      const mats = Array.isArray(child.material) ? child.material : [child.material];
+      for (const m of mats) {
+        if (!m) continue;
+        if (isDeck) {
+          m.side = THREE.DoubleSide;
+          if (spec.roadMatTweaks) Object.assign(m, spec.roadMatTweaks);
+        } else if (spec.archMatTweaks) {
+          Object.assign(m, spec.archMatTweaks);
+        }
+        if (m.map && m.map.anisotropy < 4) m.map.anisotropy = Math.min(4, this.maxAnisotropy);
+      }
+      if (isDeck) {
+        this.bridgeGroundMeshes.push(child);
+      } else {
+        this.bridgeObstacleMeshes.push(child);
+      }
+      this.bridgeBoundingBox.expandByObject(child);
+    });
+
+    // Seal center median slot on multi-carriageway decks (e.g. bridge_2's ~0.7m center gap) so hero/cars never drop through
+    if (spec.fillMedianSlot) {
+      const roadMesh = this.bridgeGroundMeshes.find((m) => (m.name || '').toLowerCase().includes('road') && sceneObj.getObjectById(m.id));
+      if (roadMesh?.geometry?.attributes?.position) {
+        const pos = roadMesh.geometry.attributes.position;
+        const v = new THREE.Vector3();
+        const buckets = new Map();
+        const zMidW = spec.fillMedianSlot.zMidLocal;
+        for (let i = 0; i < pos.count; i++) {
+          v.set(pos.getX(i), pos.getY(i), pos.getZ(i)).applyMatrix4(roadMesh.matrixWorld);
+          const bx = Math.round(v.x * 0.5) * 2;
+          const prev = buckets.get(bx);
+          if (!prev || v.y > prev.y) buckets.set(bx, { x: v.x, y: v.y, z: v.z });
+        }
+        const pts = Array.from(buckets.values()).sort((a, b) => a.x - b.x);
+        if (pts.length >= 2) {
+          const ux = (spec.pB[0] - spec.pA[0]) / lenW;
+          const uz = (spec.pB[2] - spec.pA[2]) / lenW;
+          const nx = -uz, nz = ux;
+          const halfW = spec.fillMedianSlot.halfWidthWorld;
+          const mPos = [], mIdx = [];
+          for (let i = 0; i < pts.length; i++) {
+            const p = pts[i];
+            const tChord = ((p.x - spec.pA[0]) * ux + (p.z - spec.pA[2]) * uz) / lenW;
+            const cz = spec.pA[2] + (spec.pB[2] - spec.pA[2]) * tChord + zMidW * scale;
+            const cx = spec.pA[0] + (spec.pB[0] - spec.pA[0]) * tChord;
+            mPos.push(cx - nx * halfW, p.y - 0.01, cz - nz * halfW);
+            mPos.push(cx + nx * halfW, p.y - 0.01, cz + nz * halfW);
+            if (i < pts.length - 1) {
+              const a = i * 2, b = a + 1, c = a + 2, d = a + 3;
+              mIdx.push(a, c, b, b, c, d);
+            }
+          }
+          // Cap cleanly onto shore road edge without intruding into cross-highway traffic
+          const baseM = mPos.length / 3 - 2;
+          mPos.push(spec.pB[0] + ux * 0.4 - nx * halfW, spec.pB[1] + 0.01, spec.pB[2] + uz * 0.4 - nz * halfW);
+          mPos.push(spec.pB[0] + ux * 0.4 + nx * halfW, spec.pB[1] + 0.01, spec.pB[2] + uz * 0.4 + nz * halfW);
+          mIdx.push(baseM, baseM + 2, baseM + 1, baseM + 1, baseM + 2, baseM + 3);
+          const mGeo = new THREE.BufferGeometry();
+          mGeo.setAttribute('position', new THREE.Float32BufferAttribute(mPos, 3));
+          mGeo.setIndex(mIdx);
+          mGeo.computeVertexNormals();
+          const mMat = new THREE.MeshStandardMaterial({ color: 0x565a62, roughness: 0.9, side: THREE.DoubleSide });
+          const mMesh = new THREE.Mesh(mGeo, mMat);
+          mMesh.name = `${spec.name}_MedianDeck`;
+          mMesh.receiveShadow = true;
+          mMesh.matrixAutoUpdate = false;
+          mMesh.updateMatrix();
+          this.group.add(mMesh);
+          this.bridgeGroundMeshes.push(mMesh);
+          this.bridgeBoundingBox.expandByObject(mMesh);
+          this._disposables.push(mGeo, mMat);
+        }
+      }
+    }
+
+    if (spec.caissonLocal) {
+      const cx = (spec.caissonLocal[0] * cos + spec.caissonLocal[2] * sin) * scale + sceneObj.position.x;
+      const cz = (-spec.caissonLocal[0] * sin + spec.caissonLocal[2] * cos) * scale + sceneObj.position.z;
+      const caissonH = 6.2 + (spec.archLiftWorld || 0);
+      const cGeo = new THREE.BoxGeometry(2.4, caissonH, 6.2);
+      const cMat = new THREE.MeshStandardMaterial({ color: 0x454a50, roughness: 0.94, metalness: 0.04 });
+      const cMesh = new THREE.Mesh(cGeo, cMat);
+      cMesh.name = `${spec.name}_CaissonPier`;
+      cMesh.position.set(cx, -4.05 + caissonH * 0.5, cz);
+      cMesh.rotation.y = ry;
+      cMesh.castShadow = true;
+      cMesh.receiveShadow = true;
+      cMesh.matrixAutoUpdate = false;
+      cMesh.updateMatrix();
+      this.group.add(cMesh);
+      this.bridgeObstacleMeshes.push(cMesh);
+      this.bridgeBoundingBox.expandByObject(cMesh);
+      this._disposables.push(cGeo, cMat);
+    }
+
+    this.group.add(sceneObj);
+  }
+
+  _mountStraitBridges(bridge1Scene, bridge2Scene) {
+    // 1. South Crossing (`bridge_road_lowpoly.glb`):
+    // Real bridge ends tuck cleanly into natural golden beach sand berms hugging Main SW highway (-428, -163) & Casa SE road (-564, -133)
+    this._mountStraitBridge(bridge1Scene, {
+      name: 'South_Strait_Arch_Bridge',
+      aL: [-178.7, 0.22, 72.5],
+      bL: [208.5, 0.24, 0.0],
+      pA: [-556, 1.66, -124],
+      pB: [-428, 1.66, -163],
+      archLiftWorld: 6.8,
+      caissonLocal: [0, 0, 0],
+      archMatTweaks: { color: new THREE.Color(0xd2b5b0), roughness: 0.72 },
+      roadMatTweaks: { color: new THREE.Color(0xffffff), emissive: new THREE.Color(0x1b1e24), emissiveIntensity: 0.45, roughness: 0.86 }
+    });
+
+    // 2. Far-North Crossing (~460m North, `bridge_road_lowpoly_2.glb`):
+    // Casa NE coastal sand-hugged street (-295, -586) <-> outer West curb of Main City North 4-lane highway (-36.2, 30.42, -600)
+    this._mountStraitBridge(bridge2Scene, {
+      name: 'North_Strait_Suspension_Bridge',
+      aL: [-421.24, -16.56, -2.18],
+      bL: [407.25, -16.56, 0.22],
+      pA: [-295, 1.66, -586],
+      pB: [-36.2, 30.42, -600],
+      shearSpan: { startX: -421.24, endX: 407.25, endLiftWorld: 32.25, groundThresholdLocal: -34 },
+      fillMedianSlot: { zMidLocal: -1.1, halfWidthWorld: 2.25 }
+    });
+  }
+
+  /**
+   * Attach strait bridge decks and piers into City's unified SpatialBVH after OceanSystem finishes beach carving.
+   */
+  attachBridgesToCity(city) {
+    if (!city || (!this.bridgeGroundMeshes.length && !this.bridgeObstacleMeshes.length)) return;
+    city.attachExternalEnvironment(this.bridgeGroundMeshes, this.bridgeObstacleMeshes, this.bridgeBoundingBox);
+  }
+
+  /**
+   * Mount Casa City West of Main City (`(-650, 1.65, -655)`).
+   * Assigns world-XZ UVs + procedural asphalt/grass textures, refines `Casa_urban_base` greenery
+   * & color-matched sand beaches so Casa City stands cleanly across the ocean channel via twin bridges.
+   */
+  _mountCasaCity(sceneObj) {
+    const tmpWrap = new THREE.Group();
+    tmpWrap.position.set(CASACITY_SPEC.centerX, CASACITY_SPEC.baseY, CASACITY_SPEC.centerZ);
+    tmpWrap.rotation.y = CASACITY_SPEC.yaw;
+    tmpWrap.scale.setScalar(CASACITY_SPEC.scale);
+    tmpWrap.add(sceneObj);
+    tmpWrap.updateMatrixWorld(true);
+
+    const asphaltTex = this._getCitySurfaceTex('asphalt');
+    const grassTex = this._getCitySurfaceTex('grass');
+    const makeMat = (color, roughness, doubleSide = false, map = null) => {
+      const m = new THREE.MeshStandardMaterial({
+        color,
+        map,
+        roughness,
+        metalness: 0.03,
+        side: doubleSide ? THREE.DoubleSide : THREE.FrontSide
+      });
+      this._disposables.push(m);
+      return m;
+    };
+    const matStreet = makeMat(0x3b4048, 0.87, true, asphaltTex);
+    const matLot = makeMat(0x525760, 0.91, true, asphaltTex);
+    const matYard = makeMat(0x52623c, 0.94, true, grassTex);
+    const matRoof = makeMat(0x61554b, 0.88, false, null);
+
+    // Fine 112x112 urban base grid: lush grassy parks inside blocks, seamless golden sand beaches outside
+    const uMinX = -12.0, uMaxX = 21.5, uMinZ = -23.5, uMaxZ = 25.5;
+    const gN = 112;
+    const occ = new Float32Array(gN * gN);
+    const invWrap = tmpWrap.matrixWorld.clone().invert();
+    const tmpM = new THREE.Matrix4();
+    const tmpV = new THREE.Vector3();
+    const tmpWorld = new THREE.Vector3();
+
+    sceneObj.traverse((child) => {
+      if (!child.isMesh || !child.material) return;
+      const n = (child.name || '').toLowerCase();
+      const isGroundMesh =
+        n.includes('yard') || n.includes('parking') || n.includes('concrete') || n.includes('street');
+      if (!n.includes('plane001') && child.geometry?.attributes?.position) {
+        const pAttr = child.geometry.attributes.position;
+        if (n.includes('facade') || n.includes('roof') || isGroundMesh) {
+          tmpM.copy(invWrap).multiply(child.matrixWorld);
+          for (let i = 0; i < pAttr.count; i += 2) {
+            tmpV.set(pAttr.getX(i), pAttr.getY(i), pAttr.getZ(i)).applyMatrix4(tmpM);
+            const ix = Math.floor(((tmpV.x - uMinX) / (uMaxX - uMinX)) * (gN - 1));
+            const iz = Math.floor(((tmpV.z - uMinZ) / (uMaxZ - uMinZ)) * (gN - 1));
+            if (ix >= 0 && ix < gN && iz >= 0 && iz < gN) occ[iz * gN + ix] = 1;
+          }
+        }
+        // Populate clean world-XZ planar UVs (~7.1m tile) on UV-less Street/Yard/Parking meshes
+        if (isGroundMesh && !child.geometry.attributes.uv) {
+          const uvs = new Float32Array(pAttr.count * 2);
+          for (let i = 0; i < pAttr.count; i++) {
+            tmpWorld.set(pAttr.getX(i), pAttr.getY(i), pAttr.getZ(i)).applyMatrix4(child.matrixWorld);
+            uvs[i * 2] = tmpWorld.x * 0.14;
+            uvs[i * 2 + 1] = tmpWorld.z * 0.14;
+          }
+          child.geometry.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+        }
+      }
+      const m = Array.isArray(child.material) ? child.material[0] : child.material;
+      if (!m || m.map || m.color.r > 0.02 || m.color.g > 0.02) return;
+      if (n.includes('yard')) child.material = matYard;
+      else if (n.includes('parking') || n.includes('concrete')) child.material = matLot;
+      else if (n.includes('street')) child.material = matStreet;
+      else if (n.includes('roof')) child.material = matRoof;
+    });
+
+    // 3 dilation passes + 7 smooth diffusion passes create smooth organic coastal perimeters
+    let occA = occ, occB = new Float32Array(gN * gN);
+    for (let pass = 0; pass < 10; pass++) {
+      for (let iz = 1; iz < gN - 1; iz++) {
+        for (let ix = 1; ix < gN - 1; ix++) {
+          const idx = iz * gN + ix;
+          if (pass < 3) {
+            occB[idx] = Math.max(occA[idx], occA[idx - 1] * 0.90, occA[idx + 1] * 0.90, occA[idx - gN] * 0.90, occA[idx + gN] * 0.90);
+          } else {
+            const avg = (occA[idx - 1] + occA[idx + 1] + occA[idx - gN] + occA[idx + gN]) * 0.25;
+            occB[idx] = Math.max(occA[idx] * 0.45 + avg * 0.55, occ[idx]);
+          }
+        }
+      }
+      const t = occA; occA = occB; occB = t;
+    }
+
+    const baseGeo = new THREE.PlaneGeometry(uMaxX - uMinX, uMaxZ - uMinZ, gN - 1, gN - 1);
+    baseGeo.rotateX(-Math.PI / 2);
+    const bPos = baseGeo.attributes.position;
+    const bUv = baseGeo.attributes.uv;
+    const bColors = new Float32Array(bPos.count * 3);
+    const colGrassA = new THREE.Color(0x4d5d39);
+    const colGrassB = new THREE.Color(0x596842);
+    // Exact 0xc39b69 match to OceanSystem CoastalTerrainSkirt golden sand (* ~0.855 grassTex == #a78459)
+    const colBeachSand = new THREE.Color(0xc39b69);
+    const colGrassMix = new THREE.Color();
+    const colBlend = new THREE.Color();
+    const midX = (uMinX + uMaxX) * 0.5;
+    const midZ = (uMinZ + uMaxZ) * 0.5;
+    for (let i = 0; i < bPos.count; i++) {
+      const lx = bPos.getX(i) + midX;
+      const lz = bPos.getZ(i) + midZ;
+      const ix = Math.round(((lx - uMinX) / (uMaxX - uMinX)) * (gN - 1));
+      const iz = Math.round(((lz - uMinZ) / (uMaxZ - uMinZ)) * (gN - 1));
+      const rawMask = occA[iz * gN + ix];
+      tmpV.set(lx, 0, lz).applyMatrix4(tmpWrap.matrixWorld);
+      const wx = tmpV.x;
+      const wz = tmpV.z;
+      const coastWave = (Math.sin(wx * 0.032 + wz * 0.025) * 0.045 + Math.cos(wx * 0.051 - wz * 0.041) * 0.035) * (1 - rawMask);
+      const mask = THREE.MathUtils.clamp(rawMask + coastWave, 0, 1);
+
+      // Turn cleanly to golden beach sand along the block rim AND gently curve pure golden sand coves
+      // right alongside both Casa bridge landings, blending cleanly into green grass lawns
+      const southBridgeCov = Math.max(0, 1 - Math.hypot((wx + 558) / 22, (wz + 125) / 16));
+      const northBridgeCov = Math.max(0, 1 - Math.hypot((wx + 291) / 14, (wz + 586) / 14));
+      const bridgeSand = Math.max(southBridgeCov, northBridgeCov);
+      const sBridgeSand = THREE.MathUtils.smoothstep(bridgeSand, 0.18, 0.58);
+      const sandBlend = THREE.MathUtils.clamp((0.86 - mask) / 0.14, 0, 1);
+      const sSand = Math.max(sandBlend * sandBlend * (3 - 2 * sandBlend), sBridgeSand);
+      const tDrop = THREE.MathUtils.clamp((0.62 - mask) / 0.24, 0, 1);
+      const sDrop = tDrop * tDrop * (3 - 2 * tDrop);
+
+      tmpV.set(lx, -0.002 - sDrop * 0.125, lz).applyMatrix4(tmpWrap.matrixWorld);
+      bPos.setXYZ(i, tmpV.x, tmpV.y, tmpV.z);
+      bUv.setXY(i, wx * 0.08, wz * 0.08);
+
+      const turfVar = Math.sin(wx * 0.09 + wz * 0.07) * 0.5 + 0.5;
+      colGrassMix.copy(colGrassA).lerp(colGrassB, turfVar);
+      colBlend.copy(colGrassMix).lerp(colBeachSand, sSand);
+      bColors[i * 3] = colBlend.r;
+      bColors[i * 3 + 1] = colBlend.g;
+      bColors[i * 3 + 2] = colBlend.b;
+    }
+    bPos.needsUpdate = true;
+    bUv.needsUpdate = true;
+    baseGeo.setAttribute('color', new THREE.BufferAttribute(bColors, 3));
+    baseGeo.computeVertexNormals();
+    const matBase = makeMat(0xffffff, 0.94, true, grassTex);
+    matBase.vertexColors = true;
+    const baseMesh = new THREE.Mesh(baseGeo, matBase);
+    baseMesh.name = 'Casa_urban_base';
+    baseMesh.receiveShadow = true;
+    baseMesh.matrixAutoUpdate = false;
+    baseMesh.updateMatrix();
+    this.group.add(baseMesh);
+    this.groundMeshes.push(baseMesh);
+    this._disposables.push(baseGeo);
+
+    this._ingestMergedDistrict(sceneObj, 'Casa', (_matName, _mat, child) => {
+      const n = (child.name || '').toLowerCase();
+      if (n.includes('plane001')) return { skip: true };
+      const isGround =
+        n.includes('street') || n.includes('pavement') || n.includes('curb') ||
+        n.includes('concrete') || n.includes('yard') || n.includes('parking');
+    return {
+      isGround,
+      isVisualClutter: false,
+      isShadowCaster: !isGround,
+      isDoubleSided: isGround
+    };
+  });
+
+    this._districtBoxes.casa = {
+      cx: CASACITY_SPEC.centerX,
+      cz: CASACITY_SPEC.centerZ,
+      cos: Math.cos(-CASACITY_SPEC.yaw),
+      sin: Math.sin(-CASACITY_SPEC.yaw),
+      minX: -225,
+      maxX: 395,
+      minZ: -455,
+      maxZ: 500
+    };
+  }
+
   containsPoint(pos) {
     if (!pos) return null;
     const ind = this._districtBoxes.industrial;
@@ -1224,6 +1715,14 @@ export class CityExpansion {
     const pr = this._districtBoxes.persian;
     if (pr && pos.x >= pr.minX && pos.x <= pr.maxX && pos.z >= pr.minZ && pos.z <= pr.maxZ) {
       return 'persian';
+    }
+    const cs = this._districtBoxes.casa;
+    if (cs) {
+      const dx = pos.x - cs.cx;
+      const dz = pos.z - cs.cz;
+      const lx = dx * cs.cos + dz * cs.sin;
+      const lz = -dx * cs.sin + dz * cs.cos;
+      if (lx >= cs.minX && lx <= cs.maxX && lz >= cs.minZ && lz <= cs.maxZ) return 'casa';
     }
     return null;
   }

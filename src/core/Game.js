@@ -492,6 +492,27 @@ export class Game {
         weight: 4,
         bytes: 8270000,
         label: 'Persian Desert City'
+      },
+      {
+        key: 'casa_map',
+        url: '/models/city/casa_city_logo.glb',
+        weight: 4,
+        bytes: 7510000,
+        label: 'Casa Coastal Metropolis'
+      },
+      {
+        key: 'bridge_1',
+        url: '/models/city/bridge_road_lowpoly.glb',
+        weight: 1,
+        bytes: 879000,
+        label: 'South Harbor Arch Bridge'
+      },
+      {
+        key: 'bridge_2',
+        url: '/models/city/bridge_road_lowpoly_2.glb',
+        weight: 1,
+        bytes: 1258000,
+        label: 'North Strait Suspension Bridge'
       }
     ];
 
@@ -538,6 +559,9 @@ export class Game {
         industrial: assets.get('industrial_map'),
         track6: assets.get('track6_map'),
         persian: assets.get('persian_map'),
+        casa: assets.get('casa_map'),
+        bridge1: assets.get('bridge_1'),
+        bridge2: assets.get('bridge_2'),
         treeModel: assets.get('island_d1')
       },
       this.renderer.maxAnisotropy
@@ -613,6 +637,8 @@ export class Game {
     if (this.oceanSystem.coastalSkirt?.geometry?.boundingBox) {
       this.city.boundingBox.union(this.oceanSystem.coastalSkirt.geometry.boundingBox);
     }
+    // Register strait bridges into City BVH AFTER OceanSystem finishes beach carving so open ocean stays beneath spans
+    this.cityExpansion?.attachBridgesToCity?.(this.city);
     this.city.setCoastalHeightSampler((x, z) => (
       this.oceanSystem?.mesh?.visible ? this.oceanSystem.getCoastalGroundY(x, z) : null
     ));
@@ -1149,7 +1175,9 @@ export class Game {
                 ? 'Coastal Speedway &amp; Hills &bull; Winding Circuit &amp; Sea Cliffs'
                 : (subZone === 'persian'
                   ? 'Persian Desert City &bull; Courtyard Alleys, Sand &amp; Seafront'
-                  : 'Abandoned City &bull; Approach Any Car &amp; Press E to Drive'))));
+                  : (subZone === 'casa'
+                    ? 'Casa Coastal Metropolis &bull; Downtown Skyline, Yards &amp; Beaches'
+                    : 'Abandoned City &bull; Approach Any Car &amp; Press E to Drive')))));
       }
       if (this.corpseManager) this.corpseManager.update(focusPos);
     }

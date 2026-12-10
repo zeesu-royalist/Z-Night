@@ -244,6 +244,23 @@ export class PlaneManager {
       }
     ];
 
+    if (assets.su27?.scene) {
+      specs.push({
+        ...specs[0],
+        id: 'temp_home_jet',
+        label: 'Su-27SK Explorer Jet (Temp)',
+        gltf: { scene: assets.su27.scene.clone(true) },
+        x: 11.5,
+        z: 2.0,
+        yaw: Math.PI,
+        targetLength: 4.5,
+        topSpeed: 54.0,
+        takeoffSpeed: 6.5,
+        camDist: 5.8,
+        camOffsetY: 1.05
+      });
+    }
+
     for (const s of specs) {
       if (s.gltf && s.gltf.scene) {
         this._spawnPlane(s);

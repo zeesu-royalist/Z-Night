@@ -249,6 +249,7 @@ export class BoatManager {
     };
     this._tmpNormal = { dx: 0, dz: 0 };
     this._tmpSpine = { cx: 0, cz: 0 };
+    this._obstacleHit = { distance: 0, x: 0, y: 0, z: 0, nx: 0, ny: 1, nz: 0 };
     this._mooringOut = { x: 0, z: 0, yaw: 0, depth: 0, shoreDist: 0 };
     this._mooringOpts = {
       minDepth: 0.65,
@@ -824,11 +825,13 @@ export class BoatManager {
     bp.x += sinY * boat.speed * dt;
     bp.z += cosY * boat.speed * dt;
 
-    const cx = this.city?.center ? this.city.center.x : 0;
-    const cz = this.city?.center ? this.city.center.z : 0;
-    const maxOceanR = 465;
-    bp.x = THREE.MathUtils.clamp(bp.x, cx - maxOceanR, cx + maxOceanR);
-    bp.z = THREE.MathUtils.clamp(bp.z, cz - maxOceanR, cz + maxOceanR);
+    const bb = this.city?.boundingBox;
+    const minOceanX = Math.min(-1350, (bb ? bb.min.x : -950) - 350);
+    const maxOceanX = Math.max(1150, (bb ? bb.max.x : 950) + 350);
+    const minOceanZ = Math.min(-1350, (bb ? bb.min.z : -1100) - 350);
+    const maxOceanZ = Math.max(1150, (bb ? bb.max.z : 950) + 350);
+    bp.x = THREE.MathUtils.clamp(bp.x, minOceanX, maxOceanX);
+    bp.z = THREE.MathUtils.clamp(bp.z, minOceanZ, maxOceanZ);
 
     if (this.oceanSystem) {
       this._resolveShorelineGrounding(boat);
@@ -902,6 +905,26 @@ export class BoatManager {
         corrX += n.dx * pen;
         corrZ += n.dz * pen;
         if (pen > maxPen) maxPen = pen;
+      }
+    }
+
+    // Waterline bridge-pier / piling collision avoidance (leaves elevated bridge spans unobstructed overhead)
+    const obstacleBVH = this.city?.obstacleBVH;
+    if (obstacleBVH) {
+      const probeY = (this.oceanSystem.seaLevel ?? 0.5) + 1.45;
+      const hit = this._obstacleHit;
+      const foreReach = Math.min(boat.halfLength + 0.85, 19.0);
+      const sideReach = Math.min(boat.beamRadius + 0.75, 4.5);
+      for (let ri = 0; ri < 4; ri++) {
+        const dx = ri === 0 ? sinY : (ri === 1 ? -sinY : (ri === 2 ? cosY : -cosY));
+        const dz = ri === 0 ? cosY : (ri === 1 ? -cosY : (ri === 2 ? -sinY : sinY));
+        const reach = ri < 2 ? foreReach : sideReach;
+        if (obstacleBVH.raycast(bp.x, probeY, bp.z, dx, 0, dz, 0, reach, hit)) {
+          const pen = Math.min(0.85, reach - hit.distance + 0.08);
+          corrX -= dx * pen;
+          corrZ -= dz * pen;
+          if (pen > maxPen) maxPen = pen;
+        }
       }
     }
 

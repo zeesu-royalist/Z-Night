@@ -142,6 +142,65 @@ const SAND_CORRIDOR_SEGMENTS = [
   { ax: 256, ay: 1.05, az: 386, bx: 258, by: 1.12, bz: 492, halfW: 11.0, bankW: 16.0 }
 ];
 
+// Elliptical wind-blown coastal sand drift burying Main SW's exposed grey concrete spit seamlessly into beach sand.
+const SAND_CORNER_MOUNDS = [
+  // South Bridge — Main SW north corner + Main SW exposed grey road spit (pure sandy beach coast)
+  { cx: -415, cz: -152.0, rx: 23.0, rz: 14.5, lift: 1.72, road: [-436, -161.2, -402, -166.8, 2.5] }
+];
+
+function sampleBridgeCornerMound(x, z) {
+  let active = false;
+  let bestLift = 0;
+  let bestWeight = 0;
+  let bestGrassW = 0;
+  let bestSandW = 0;
+
+  for (let i = 0; i < SAND_CORNER_MOUNDS.length; i++) {
+    const m = SAND_CORNER_MOUNDS[i];
+    const dNorm = Math.hypot((x - m.cx) / m.rx, (z - m.cz) / m.rz);
+    if (dNorm <= 1.25) active = true;
+    if (dNorm >= 1.0) continue;
+
+    let w = 1 - dNorm * dNorm;
+    w = w * w;
+    if (m.minX !== undefined) {
+      if (x <= m.minX) w = 0;
+      else if (x < m.minX + 2.2) {
+        const xr = (x - m.minX) / 2.2;
+        w *= xr * xr * (3 - 2 * xr);
+      }
+    }
+    if (m.road) {
+      const [ax, az, bx, bz, laneClear] = m.road;
+      const abx = bx - ax;
+      const abz = bz - az;
+      const t = Math.max(0, Math.min(1, ((x - ax) * abx + (z - az) * abz) / (abx * abx + abz * abz)));
+      const laneDist = Math.hypot(x - (ax + abx * t), z - (az + abz * t));
+      if (laneDist <= laneClear) {
+        w = 0;
+      } else {
+        const ramp = Math.min(1, (laneDist - laneClear) / 1.8);
+        w *= ramp * ramp * (3 - 2 * ramp);
+      }
+    }
+    if (w > bestWeight) {
+      bestWeight = w;
+      bestLift = w * m.lift;
+      if (m.grassShoreX) {
+        const [gx0, sx1] = m.grassShoreX;
+        const sandFrac = Math.max(0, Math.min(1, (x - gx0) / Math.max(0.5, sx1 - gx0)));
+        const sSm = sandFrac * sandFrac * (3 - 2 * sandFrac);
+        bestSandW = w * sSm;
+        bestGrassW = w * (1 - sSm);
+      } else {
+        bestSandW = w;
+        bestGrassW = 0;
+      }
+    }
+  }
+  return active ? { active: true, weight: bestWeight, lift: bestLift, grassW: bestGrassW, sandW: bestSandW } : null;
+}
+
 /**
  * Evaluates natural sandy beach corridor height and blend weights at world (x, z).
  * Built directly inside OceanSystem's 2m grid so coastal beaches, roads, and water merge seamlessly.
@@ -421,7 +480,9 @@ function buildCoastalEnvironment(city, seaLevel) {
   const holeVert = new Uint8Array(total);
   const isAirportEdge = new Uint8Array(total);
   const isCornerMountain = new Uint8Array(total);
+  const isBridgeSandVert = new Uint8Array(total);
   const sandTrackMask = new Float32Array(total);
+  const grassTrackMask = new Float32Array(total);
 
   for (let i = 0; i < total; i++) {
     if (!isSea[i] && holeHasY[i]) {
@@ -478,7 +539,8 @@ function buildCoastalEnvironment(city, seaLevel) {
       }
 
       const corridor = sampleExpansionSandCorridor(x, z);
-      if (distToLand[i] > 46 && (!corridor || !corridor.active)) continue;
+      const mound = sampleBridgeCornerMound(x, z);
+      if (distToLand[i] > 46 && (!corridor || !corridor.active) && !mound) continue;
 
       let touchesSea = isSea[i] === 1;
       if (!touchesSea) {
@@ -488,15 +550,25 @@ function buildCoastalEnvironment(city, seaLevel) {
           }
         }
       }
-      if (!touchesSea) continue;
+      if (!touchesSea && !mound) continue;
 
       const nearAirport = anchorY[i] <= 1.25 && x < -252 && z > -48 && z < 185;
       if (nearAirport) isAirportEdge[i] = 1;
 
       vertActive[i] = 1;
       if (!isSea[i]) {
-        // Sit FLUSH with curb/sidewalk top (only -0.015m tuck prevents Z-fighting while hiding curb drop!)
-        rawY[i] = rimAnchorY[i] - 0.015;
+        // Sit FLUSH with curb/sidewalk top (only -0.015m tuck prevents Z-fighting while hiding curb drop!),
+        // or mound gentle golden coastal sand naturally over bridge outer corners, diving -0.08m underground at outer edge
+        if (mound) {
+          const baseH = rimAnchorY[i] - 0.08;
+          rawY[i] = baseH + mound.lift;
+          holeVert[i] = 0;
+          isBridgeSandVert[i] = 1;
+          sandTrackMask[i] = Math.max(sandTrackMask[i], Math.min(1, mound.sandW * 2.4));
+          grassTrackMask[i] = Math.max(grassTrackMask[i], Math.min(1, mound.grassW * 2.4));
+        } else {
+          rawY[i] = rimAnchorY[i] - 0.015;
+        }
       } else {
         const d = distToLand[i];
         const sMix = Math.max(0, Math.min(1, (d - step * 1.5) / 8.0));
@@ -567,6 +639,20 @@ function buildCoastalEnvironment(city, seaLevel) {
               : Math.max(rawY[i], bankH);
           sandTrackMask[i] = Math.min(1, corridor.bankW * 1.45);
         }
+        if (mound && mound.weight > 0) {
+          rawY[i] = Math.max(rawY[i], baseY - 0.06 + mound.lift);
+          sandTrackMask[i] = Math.max(sandTrackMask[i], Math.min(1, mound.sandW * 2.2));
+          grassTrackMask[i] = Math.max(grassTrackMask[i], Math.min(1, mound.grassW * 2.2));
+        }
+        // Carve a clean bridge-deck throat along North Bridge Main highway junction (-54..-34, -609..-591)
+        // so the cliff grass ridge never buries the T-junction approach onto Main City's 30.39m 4-lane highway
+        if (x >= -56 && x <= -33 && z >= -613 && z <= -587) {
+          const zAbs = Math.abs(z + 600);
+          const wz = 1 - THREE.MathUtils.smoothstep(zAbs, 7.2, 13.0);
+          const wx = THREE.MathUtils.smoothstep(x, -56, -47) * (1 - THREE.MathUtils.smoothstep(x, -36, -33));
+          const cutW = wz * wx;
+          if (cutW > 0) rawY[i] = THREE.MathUtils.lerp(rawY[i], Math.min(rawY[i], 29.85), cutW);
+        }
       }
     }
   }
@@ -624,9 +710,10 @@ function buildCoastalEnvironment(city, seaLevel) {
       const d = c + 1;
       if (!vertActive[a] || !vertActive[b] || !vertActive[c] || !vertActive[d]) continue;
       const hasSeaQuad = isSea[a] || isSea[b] || isSea[c] || isSea[d];
+      const hasBridgeSandQuad = isBridgeSandVert[a] || isBridgeSandVert[b] || isBridgeSandVert[c] || isBridgeSandVert[d];
       const hasHoleQuad = holeVert[a] && holeVert[b] && holeVert[c] && holeVert[d] &&
         (holeDist[a] <= 2 || holeDist[b] <= 2 || holeDist[c] <= 2 || holeDist[d] <= 2);
-      if (!hasSeaQuad && !hasHoleQuad) continue;
+      if (!hasSeaQuad && !hasHoleQuad && !hasBridgeSandQuad) continue;
 
       const ia = getOrCreateVert(a);
       const ib = getOrCreateVert(b);
@@ -755,6 +842,13 @@ function buildCoastalEnvironment(city, seaLevel) {
           trackCol.copy(wetSandCol).lerp(seabedCol, deepMix);
         }
         tmpCol.lerp(trackCol, sandTrackMask[gIdx]);
+      }
+      if (grassTrackMask[gIdx] > 0 && !holeVert[gIdx]) {
+        // Exact match to Casa_urban_base olive turf (0x435131..0x4d5b3a) so inland bridge corners blend naturally
+        const casaTurfA = rockTint.setHex(0x435131);
+        const casaTurfB = desertCol.setHex(0x4d5b3a);
+        trackCol.copy(casaTurfA).lerp(casaTurfB, Math.max(0, Math.min(1, patchNoise)));
+        tmpCol.lerp(trackCol, grassTrackMask[gIdx]);
       }
 
       colors[v * 3] = tmpCol.r;
