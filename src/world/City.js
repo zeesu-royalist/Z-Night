@@ -249,7 +249,7 @@ export class City {
     }
     if (this._coastalHeightFn) {
       const coastY = this._coastalHeightFn(x, z);
-      if (coastY !== null && coastY <= referenceY && (bvhY === null || coastY > bvhY)) {
+      if (coastY !== null && coastY <= referenceY + 0.95 && (bvhY === null || coastY > bvhY)) {
         bvhY = coastY;
       }
     }
@@ -355,8 +355,8 @@ export class City {
     if (moveLen < 1e-5) return moveDelta;
 
     if (this.obstacleBVH) {
-      const sideOffset = radius > 0.35 ? radius * 0.52 : 0;
-      const probeHeights = [0.45, 0.85];
+      const sideOffset = Math.max(0.14, radius * 0.65);
+      const probeHeights = [0.24, 0.45, 0.65, 0.95];
       for (let pass = 0; pass < 2; pass++) {
         const curLen = Math.hypot(moveDelta.x, moveDelta.z);
         if (curLen < 1e-5) break;
@@ -369,7 +369,7 @@ export class City {
         let bestDist = Infinity;
         let bestNx = 0;
         let bestNz = 0;
-        const origins = sideOffset > 0 ? [0, 1, -1] : [0];
+        const origins = [0, 1, -1];
 
         for (let oi = 0; oi < origins.length; oi++) {
           const ox = currentPos.x + px * origins[oi];
@@ -399,6 +399,16 @@ export class City {
           if (nLen > 1e-5) {
             bestNx /= nLen;
             bestNz /= nLen;
+            // Ensure wall normal always faces BACK toward mover (blocks single-sided & DoubleSide backfaces alike)
+            if (bestNx * dx + bestNz * dz > 0) {
+              bestNx = -bestNx;
+              bestNz = -bestNz;
+            }
+            if (bestDist < radius - 0.01) {
+              const push = Math.min(0.08, radius - bestDist);
+              currentPos.x += bestNx * push;
+              currentPos.z += bestNz * push;
+            }
             const dot = moveDelta.x * bestNx + moveDelta.z * bestNz;
             if (dot < 0) {
               moveDelta.x -= bestNx * dot;

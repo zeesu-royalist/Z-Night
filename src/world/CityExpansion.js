@@ -187,13 +187,13 @@ const PERSIAN_SPEC = {
   yaw: -Math.PI * 0.5
 };
 
-// Casa Coastal Metropolis placed strictly West of Main City's NW waterfront (zero overhang/overlap) & joined by sandy promenade
+// Casa Coastal Metropolis placed strictly West of Main City's NW waterfront & scaled for Hero/vehicle proportions
 const CASACITY_SPEC = {
   key: 'casa',
-  centerX: -650,
-  centerZ: -655,
+  centerX: -785,
+  centerZ: -725,
   baseY: 1.65,
-  scale: 20.0,
+  scale: 27.0,
   yaw: -0.45
 };
 
@@ -233,10 +233,10 @@ export class CityExpansion {
     if (assets?.persian?.scene) {
       this._mountPersianCity(assets.persian.scene, sandMat);
     }
+    this._mountStraitBridges(assets?.bridge1?.scene, assets?.bridge2?.scene);
     if (assets?.casa?.scene) {
       this._mountCasaCity(assets.casa.scene);
     }
-    this._mountStraitBridges(assets?.bridge1?.scene, assets?.bridge2?.scene);
     // Natural sandy beach paths connecting districts are built directly into OceanSystem's 2m terrain skirt
     // to eliminate saw-tooth intersections and texture seams.
 
@@ -1379,36 +1379,53 @@ export class CityExpansion {
       });
     }
 
+    let deckSlices = null;
+    if (spec.fullSuspensionSeal) {
+      let roadMesh = null;
+      sceneObj.traverse((c) => {
+        if (!roadMesh && c.isMesh && (c.name || '').toLowerCase().includes('road')) roadMesh = c;
+      });
+      if (roadMesh) deckSlices = this._collectBridgeDeckSlices(roadMesh, spec);
+    }
+
     sceneObj.traverse((child) => {
       child.matrixAutoUpdate = false;
       child.updateMatrix();
       if (!child.isMesh) return;
       const n = (child.name || '').toLowerCase();
-      const isDeck = n.includes('road') || n.includes('sidewalk');
+      const isDeck = n.includes('road');
+      const isSidewalkWall = n.includes('sidewalk');
       child.castShadow = !isDeck;
       child.receiveShadow = true;
       child.frustumCulled = true;
       const mats = Array.isArray(child.material) ? child.material : [child.material];
       for (const m of mats) {
         if (!m) continue;
-        if (isDeck) {
+        if (isDeck || isSidewalkWall) {
           m.side = THREE.DoubleSide;
-          if (spec.roadMatTweaks) Object.assign(m, spec.roadMatTweaks);
+          if (isDeck && spec.roadMatTweaks) Object.assign(m, spec.roadMatTweaks);
+          else if (spec.archMatTweaks) Object.assign(m, spec.archMatTweaks);
         } else if (spec.archMatTweaks) {
           Object.assign(m, spec.archMatTweaks);
         }
         if (m.map && m.map.anisotropy < 4) m.map.anisotropy = Math.min(4, this.maxAnisotropy);
       }
-      if (isDeck) {
+      if (isDeck || (isSidewalkWall && spec.fullSuspensionSeal)) {
         this.bridgeGroundMeshes.push(child);
+      } else if (spec.fullSuspensionSeal && deckSlices) {
+        const obsMesh = this._buildBridgeCarvedObstacle(child, spec, deckSlices);
+        if (obsMesh) this.bridgeObstacleMeshes.push(obsMesh);
       } else {
         this.bridgeObstacleMeshes.push(child);
       }
       this.bridgeBoundingBox.expandByObject(child);
     });
 
-    // Seal center median slot on multi-carriageway decks (e.g. bridge_2's ~0.7m center gap) so hero/cars never drop through
-    if (spec.fillMedianSlot) {
+    // Seal center median slot, widened Main junction, sidewalks, and outer barriers cleanly
+    if (spec.fullSuspensionSeal && deckSlices) {
+      const roadMesh = this.bridgeGroundMeshes.find((m) => (m.name || '').toLowerCase().includes('road') && sceneObj.getObjectById(m.id));
+      if (roadMesh) this._buildFullSuspensionDeckAndBarriers(roadMesh, spec, deckSlices);
+    } else if (spec.fillMedianSlot) {
       const roadMesh = this.bridgeGroundMeshes.find((m) => (m.name || '').toLowerCase().includes('road') && sceneObj.getObjectById(m.id));
       if (roadMesh?.geometry?.attributes?.position) {
         const pos = roadMesh.geometry.attributes.position;
@@ -1464,15 +1481,44 @@ export class CityExpansion {
     }
 
     if (spec.caissonLocal) {
-      const cx = (spec.caissonLocal[0] * cos + spec.caissonLocal[2] * sin) * scale + sceneObj.position.x;
-      const cz = (-spec.caissonLocal[0] * sin + spec.caissonLocal[2] * cos) * scale + sceneObj.position.z;
-      const caissonH = 6.2 + (spec.archLiftWorld || 0);
-      const cGeo = new THREE.BoxGeometry(2.4, caissonH, 6.2);
-      const cMat = new THREE.MeshStandardMaterial({ color: 0x454a50, roughness: 0.94, metalness: 0.04 });
+      let cx = (spec.caissonLocal[0] * cos + spec.caissonLocal[2] * sin) * scale + sceneObj.position.x;
+      let cz = (-spec.caissonLocal[0] * sin + spec.caissonLocal[2] * cos) * scale + sceneObj.position.z;
+      const ux = dxW / lenW, uz = dzW / lenW;
+      const rx = -uz, rz = ux;
+      let minU = Infinity, maxU = -Infinity, minV = Infinity, maxV = -Infinity, minLegY = Infinity;
+      const v = new THREE.Vector3();
+      for (const m of this.bridgeObstacleMeshes) {
+        if (!sceneObj.getObjectById(m.id) || !m.geometry?.attributes?.position) continue;
+        const pos = m.geometry.attributes.position;
+        for (let i = 0; i < pos.count; i++) {
+          v.set(pos.getX(i), pos.getY(i), pos.getZ(i)).applyMatrix4(m.matrixWorld);
+          const u = (v.x - cx) * ux + (v.z - cz) * uz;
+          const w = (v.x - cx) * rx + (v.z - cz) * rz;
+          if (Math.abs(u) > 3.6 || Math.abs(w) > 12.0 || v.y > 9.2) continue;
+          if (u < minU) minU = u;
+          if (u > maxU) maxU = u;
+          if (w < minV) minV = w;
+          if (w > maxV) maxV = w;
+          if (v.y < minLegY) minLegY = v.y;
+        }
+      }
+      const pierL = Number.isFinite(minU) ? THREE.MathUtils.clamp((maxU - minU) + 1.2, 3.6, 5.4) : 4.2;
+      const pierW = Number.isFinite(minV) ? THREE.MathUtils.clamp((maxV - minV) + 1.6, 12.5, 17.5) : 14.5;
+      const midU = Number.isFinite(minU) ? (minU + maxU) * 0.5 : 0;
+      const midV = Number.isFinite(minV) ? (minV + maxV) * 0.5 : 0;
+      cx += ux * midU + rx * midV;
+      cz += uz * midU + rz * midV;
+      const botY = -4.5;
+      const topY = Number.isFinite(minLegY) ? THREE.MathUtils.clamp(minLegY + 1.8, 7.6, 9.4) : 8.4;
+      const caissonH = topY - botY;
+      const yawChord = Math.atan2(-uz, ux);
+
+      const cGeo = new THREE.BoxGeometry(pierL, caissonH, pierW);
+      const cMat = new THREE.MeshStandardMaterial({ color: 0x3b4047, roughness: 0.94, metalness: 0.04 });
       const cMesh = new THREE.Mesh(cGeo, cMat);
       cMesh.name = `${spec.name}_CaissonPier`;
-      cMesh.position.set(cx, -4.05 + caissonH * 0.5, cz);
-      cMesh.rotation.y = ry;
+      cMesh.position.set(cx, botY + caissonH * 0.5, cz);
+      cMesh.rotation.y = yawChord;
       cMesh.castShadow = true;
       cMesh.receiveShadow = true;
       cMesh.matrixAutoUpdate = false;
@@ -1480,10 +1526,534 @@ export class CityExpansion {
       this.group.add(cMesh);
       this.bridgeObstacleMeshes.push(cMesh);
       this.bridgeBoundingBox.expandByObject(cMesh);
-      this._disposables.push(cGeo, cMat);
+
+      // Stepped heavy marine footing collar around waterline
+      const fGeo = new THREE.BoxGeometry(pierL + 1.6, 4.2, pierW + 1.8);
+      const fMesh = new THREE.Mesh(fGeo, cMat);
+      fMesh.name = `${spec.name}_CaissonFooting`;
+      fMesh.position.set(cx, -2.5, cz);
+      fMesh.rotation.y = yawChord;
+      fMesh.castShadow = true;
+      fMesh.receiveShadow = true;
+      fMesh.matrixAutoUpdate = false;
+      fMesh.updateMatrix();
+      this.group.add(fMesh);
+      this.bridgeObstacleMeshes.push(fMesh);
+      this.bridgeBoundingBox.expandByObject(fMesh);
+      this._disposables.push(cGeo, fGeo, cMat);
+    }
+
+    const deckMeshForWall = this.bridgeGroundMeshes.find((m) => (m.name || '').toLowerCase().includes('road') && sceneObj.getObjectById(m.id));
+    if (deckMeshForWall && !spec.fullSuspensionSeal) {
+      this._buildBridgeSideBarriers(deckMeshForWall, spec);
     }
 
     this.group.add(sceneObj);
+  }
+
+  /**
+   * Builds invisible solid side-curtain barriers tracing exact topological outer deck edges
+   * of straight or S-curved bridges so hero/bikes never enter side troughs or phase under spans,
+   * while keeping shore road mouths and center boat channels open.
+   */
+  _buildBridgeSideBarriers(roadMesh, spec) {
+    const geom = roadMesh?.geometry;
+    const pos = geom?.attributes?.position;
+    if (!pos) return;
+    const dx = spec.pB[0] - spec.pA[0];
+    const dz = spec.pB[2] - spec.pA[2];
+    const len = Math.hypot(dx, dz);
+    if (len < 1) return;
+    const ux = dx / len, uz = dz / len;
+
+    const index = geom.index;
+    const triCount = index ? index.count / 3 : pos.count / 3;
+    const worldPts = new Float32Array(pos.count * 3);
+    const vKeys = new Array(pos.count);
+    const v = new THREE.Vector3();
+    for (let i = 0; i < pos.count; i++) {
+      v.set(pos.getX(i), pos.getY(i), pos.getZ(i)).applyMatrix4(roadMesh.matrixWorld);
+      worldPts[i * 3] = v.x;
+      worldPts[i * 3 + 1] = v.y;
+      worldPts[i * 3 + 2] = v.z;
+      vKeys[i] = `${Math.round(v.x * 10)},${Math.round(v.y * 10)},${Math.round(v.z * 10)}`;
+    }
+
+    // Count edges by quantized world position so UV-split outer road borders are detected cleanly
+    const edgeMap = new Map();
+    const addEdge = (a, b) => {
+      const ka = vKeys[a], kb = vKeys[b];
+      if (ka === kb) return;
+      const eKey = ka < kb ? `${ka}|${kb}` : `${kb}|${ka}`;
+      const prev = edgeMap.get(eKey);
+      if (prev) prev.count++;
+      else edgeMap.set(eKey, { a, b, count: 1 });
+    };
+    for (let t = 0; t < triCount; t++) {
+      const i0 = index ? index.getX(t * 3) : t * 3;
+      const i1 = index ? index.getX(t * 3 + 1) : t * 3 + 1;
+      const i2 = index ? index.getX(t * 3 + 2) : t * 3 + 2;
+      addEdge(i0, i1);
+      addEdge(i1, i2);
+      addEdge(i2, i0);
+    }
+
+    // Precompute flat XZ triangles of roadMesh for O(N) exact outer-border vs interior-seam classification
+    const triBoxes = new Float32Array(triCount * 4);
+    const triPts = new Float32Array(triCount * 6);
+    for (let t = 0; t < triCount; t++) {
+      const i0 = index ? index.getX(t * 3) : t * 3;
+      const i1 = index ? index.getX(t * 3 + 1) : t * 3 + 1;
+      const i2 = index ? index.getX(t * 3 + 2) : t * 3 + 2;
+      const x0 = worldPts[i0 * 3], z0 = worldPts[i0 * 3 + 2];
+      const x1 = worldPts[i1 * 3], z1 = worldPts[i1 * 3 + 2];
+      const x2 = worldPts[i2 * 3], z2 = worldPts[i2 * 3 + 2];
+      triPts[t * 6] = x0; triPts[t * 6 + 1] = z0;
+      triPts[t * 6 + 2] = x1; triPts[t * 6 + 3] = z1;
+      triPts[t * 6 + 4] = x2; triPts[t * 6 + 5] = z2;
+      triBoxes[t * 4] = Math.min(x0, x1, x2);
+      triBoxes[t * 4 + 1] = Math.max(x0, x1, x2);
+      triBoxes[t * 4 + 2] = Math.min(z0, z1, z2);
+      triBoxes[t * 4 + 3] = Math.max(z0, z1, z2);
+    }
+    const pointOnRoadXZ = (px, pz) => {
+      for (let t = 0; t < triCount; t++) {
+        const b = t * 4;
+        if (px < triBoxes[b] || px > triBoxes[b + 1] || pz < triBoxes[b + 2] || pz > triBoxes[b + 3]) continue;
+        const p = t * 6;
+        const ax = triPts[p], az = triPts[p + 1];
+        const bx = triPts[p + 2], bz = triPts[p + 3];
+        const cx = triPts[p + 4], cz = triPts[p + 5];
+        const d1 = (px - bx) * (az - bz) - (ax - bx) * (pz - bz);
+        const d2 = (px - cx) * (bz - cz) - (bx - cx) * (pz - cz);
+        const d3 = (px - ax) * (cz - az) - (cx - ax) * (pz - az);
+        if (!((d1 < 0 || d2 < 0 || d3 < 0) && (d1 > 0 || d2 > 0 || d3 > 0))) return true;
+      }
+      return false;
+    };
+
+    const wPos = [], wIdx = [];
+    if (spec.railHalfWidth) {
+      // Straight suspension bridge: continuous inner-curb guardrails using actual per-slice deck Y
+      const rx = -uz, rz = ux;
+      const latCenter = spec.railCenterOffset || 0;
+      // Collect sorted slice Y points directly from road vertices so arch deck height never has gaps
+      const slicePts = [];
+      for (let i = 0; i < pos.count; i++) {
+        const vx = worldPts[i * 3], vy = worldPts[i * 3 + 1], vz = worldPts[i * 3 + 2];
+        const ts = THREE.MathUtils.clamp(((vx - spec.pA[0]) * ux + (vz - spec.pA[2]) * uz) / len, 0, 1);
+        const bi = Math.round(ts * 24);
+        const existing = slicePts[bi];
+        if (!existing || vy > existing.y) slicePts[bi] = { t: ts, y: vy };
+      }
+      const railSlices = slicePts.filter(Boolean).sort((a, b) => a.t - b.t);
+      if (railSlices.length >= 2) {
+        for (const sideSign of [-1, 1]) {
+          const startV = wPos.length / 3;
+          for (let s = 0; s < railSlices.length; s++) {
+            const { t, y: yDeck } = railSlices[s];
+            const cx = spec.pA[0] + dx * t + rx * (latCenter + sideSign * spec.railHalfWidth);
+            const cz = spec.pA[2] + dz * t + rz * (latCenter + sideSign * spec.railHalfWidth);
+            const isShore = t < 0.14 || t > 0.86;
+            wPos.push(cx, isShore ? yDeck - 3.0 : yDeck - 1.4, cz, cx, yDeck + 2.4, cz);
+            if (s < railSlices.length - 1) {
+              const p0 = startV + s * 2;
+              wIdx.push(p0, p0 + 1, p0 + 2, p0 + 1, p0 + 3, p0 + 2);
+            }
+          }
+        }
+      }
+    } else {
+      // Detect exact full-width angled mouth centers & tangents using deck elevation near each shore landing
+      let aSumX = 0, aSumZ = 0, aCnt = 0;
+      let a2SumX = 0, a2SumZ = 0, a2Cnt = 0;
+      let bSumX = 0, bSumZ = 0, bCnt = 0;
+      let b2SumX = 0, b2SumZ = 0, b2Cnt = 0;
+      for (let i = 0; i < pos.count; i++) {
+        const vx = worldPts[i * 3], vy = worldPts[i * 3 + 1], vz = worldPts[i * 3 + 2];
+        const ts = ((vx - spec.pA[0]) * ux + (vz - spec.pA[2]) * uz) / len;
+        if (ts < 0.12) {
+          if (vy <= spec.pA[1] + 0.14) { aSumX += vx; aSumZ += vz; aCnt++; }
+          else if (vy >= spec.pA[1] + 0.35 && vy <= spec.pA[1] + 1.25) { a2SumX += vx; a2SumZ += vz; a2Cnt++; }
+        }
+        if (ts > 0.88) {
+          if (vy <= spec.pB[1] + 0.14) { bSumX += vx; bSumZ += vz; bCnt++; }
+          else if (vy >= spec.pB[1] + 0.35 && vy <= spec.pB[1] + 1.25) { b2SumX += vx; b2SumZ += vz; b2Cnt++; }
+        }
+      }
+      let dirAx = ux, dirAz = uz;
+      if (aCnt > 0 && a2Cnt > 0) {
+        const vx = a2SumX / a2Cnt - aSumX / aCnt;
+        const vz = a2SumZ / a2Cnt - aSumZ / aCnt;
+        const vL = Math.hypot(vx, vz) || 1;
+        dirAx = vx / vL; dirAz = vz / vL;
+      }
+      let dirBx = ux, dirBz = uz;
+      if (bCnt > 0 && b2Cnt > 0) {
+        const vx = bSumX / bCnt - b2SumX / b2Cnt;
+        const vz = bSumZ / bCnt - b2SumZ / b2Cnt;
+        const vL = Math.hypot(vx, vz) || 1;
+        dirBx = vx / vL; dirBz = vz / vL;
+      }
+
+      // Build flush beveled entry aprons at both shore mouths so bikes/hero glide above any under-slab lip
+      if (spec.addApproachAprons) {
+        this._buildBridgeApproachAprons(roadMesh, worldPts, spec, len, ux, uz, dirAx, dirAz, dirBx, dirBz);
+      }
+
+      for (const edge of edgeMap.values()) {
+        if (edge.count !== 1) continue;
+        const ax = worldPts[edge.a * 3], ay = worldPts[edge.a * 3 + 1], az = worldPts[edge.a * 3 + 2];
+        const bx = worldPts[edge.b * 3], by = worldPts[edge.b * 3 + 1], bz = worldPts[edge.b * 3 + 2];
+        const eLen = Math.hypot(bx - ax, bz - az);
+        if (eLen < 0.25) continue;
+        const mx = (ax + bx) * 0.5, my = (ay + by) * 0.5, mz = (az + bz) * 0.5;
+        const tChord = THREE.MathUtils.clamp(((mx - spec.pA[0]) * ux + (mz - spec.pA[2]) * uz) / len, 0, 1);
+
+        const enx = -(bz - az) / eLen;
+        const enz = (bx - ax) / eLen;
+        const hasPlus = pointOnRoadXZ(mx + enx * 1.15, mz + enz * 1.15);
+        const hasMinus = pointOnRoadXZ(mx - enx * 1.15, mz - enz * 1.15);
+        // Skip interior UV seams, cross-road joints, and narrow median slots
+        if (hasPlus === hasMinus) continue;
+
+        // Outward normal points OFF the bridge road edge; skip entire ~15m entrance/exit mouth caps
+        const outSign = hasPlus ? -1 : 1;
+        const outX = enx * outSign;
+        const outZ = enz * outSign;
+        if (tChord < 0.08 && my <= spec.pA[1] + 0.28 && (outX * dirAx + outZ * dirAz) < -0.45) continue;
+        if (tChord > 0.92 && my <= spec.pB[1] + 0.28 && (outX * dirBx + outZ * dirBz) > 0.45) continue;
+
+        const inward = hasPlus ? 0.40 : -0.40;
+        const ox = enx * inward, oz = enz * inward;
+        const isShoreApproach = tChord < 0.20 || tChord > 0.80;
+        const botA = isShoreApproach ? -1.5 : ay - 1.3;
+        const botB = isShoreApproach ? -1.5 : by - 1.3;
+        const topA = ay + 1.85;
+        const topB = by + 1.85;
+        const p0 = wPos.length / 3;
+        wPos.push(ax + ox, botA, az + oz, ax + ox, topA, az + oz, bx + ox, botB, bz + oz, bx + ox, topB, bz + oz);
+        wIdx.push(p0, p0 + 1, p0 + 2, p0 + 1, p0 + 3, p0 + 2);
+      }
+    }
+    if (!wIdx.length) return;
+
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(wPos, 3));
+    geo.setIndex(wIdx);
+    const mat = new THREE.MeshBasicMaterial({ visible: false, side: THREE.DoubleSide });
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.name = `${spec.name}_SideBarrierCollider`;
+    mesh.matrixAutoUpdate = false;
+    mesh.updateMatrix();
+    this.group.add(mesh);
+    this.bridgeObstacleMeshes.push(mesh);
+    this._disposables.push(geo, mat);
+  }
+
+  _buildBridgeApproachAprons(roadMesh, worldPts, spec, len, ux, uz, dirAx, dirAz, dirBx, dirBz) {
+    const pos = roadMesh?.geometry?.attributes?.position;
+    if (!pos) return;
+    const pPos = [], pIdx = [];
+    const buildEndApron = (isStart, dxIn, dzIn) => {
+      let cx = 0, cz = 0, cnt = 0;
+      const baseY = isStart ? spec.pA[1] : spec.pB[1];
+      const pts = [];
+      for (let i = 0; i < pos.count; i++) {
+        const vx = worldPts[i * 3], vy = worldPts[i * 3 + 1], vz = worldPts[i * 3 + 2];
+        const ts = ((vx - spec.pA[0]) * ux + (vz - spec.pA[2]) * uz) / len;
+        if ((isStart ? ts < 0.12 : ts > 0.88) && vy <= baseY + 0.14) {
+          cx += vx; cz += vz; cnt++;
+          pts.push(vx, vz);
+        }
+      }
+      if (!cnt) return;
+      cx /= cnt; cz /= cnt;
+      // Find actual outer left/right corners of the angled bridge mouth
+      const lx = -dzIn, lz = dxIn;
+      let minL = Infinity, maxL = -Infinity, ax0 = cx, az0 = cz, ax1 = cx, az1 = cz;
+      for (let i = 0; i < pts.length; i += 2) {
+        const lat = (pts[i] - cx) * lx + (pts[i + 1] - cz) * lz;
+        if (lat < minL) { minL = lat; ax0 = pts[i]; az0 = pts[i + 1]; }
+        if (lat > maxL) { maxL = lat; ax1 = pts[i]; az1 = pts[i + 1]; }
+      }
+      if (maxL - minL < 2.0) return;
+      // Inset slightly (0.4m) inside curbs so aprons stay strictly inside carriageway width
+      const s0x = ax0 + lx * 0.4, s0z = az0 + lz * 0.4;
+      const s1x = ax1 - lx * 0.4, s1z = az1 - lz * 0.4;
+
+      const ox = isStart ? -dxIn : dxIn;
+      const oz = isStart ? -dzIn : dzIn;
+      const baseV = pPos.length / 3;
+      const topY = baseY + 0.02;
+      const botY = baseY - 0.55;
+      pPos.push(
+        s0x - ox * 0.6, topY, s0z - oz * 0.6,
+        s1x - ox * 0.6, topY, s1z - oz * 0.6,
+        s0x + ox * 6.5, botY, s0z + oz * 6.5,
+        s1x + ox * 6.5, botY, s1z + oz * 6.5
+      );
+      pIdx.push(baseV, baseV + 2, baseV + 1, baseV + 1, baseV + 2, baseV + 3);
+    };
+
+    buildEndApron(true, dirAx, dirAz);
+    buildEndApron(false, dirBx, dirBz);
+    if (!pIdx.length) return;
+
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(pPos, 3));
+    geo.setIndex(pIdx);
+    geo.computeVertexNormals();
+    const mat = new THREE.MeshBasicMaterial({ visible: false, side: THREE.DoubleSide });
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.name = `${spec.name}_ApproachAprons`;
+    mesh.matrixAutoUpdate = false;
+    mesh.updateMatrix();
+    this.group.add(mesh);
+    // Registered strictly as walkable/drivable ground (never an obstacle)
+    this.bridgeGroundMeshes.push(mesh);
+    this.bridgeBoundingBox.expandByObject(mesh);
+    this._disposables.push(geo, mat);
+  }
+
+  _collectBridgeDeckSlices(roadMesh, spec, numSlices = 48) {
+    const pos = roadMesh?.geometry?.attributes?.position;
+    if (!pos) return null;
+    const dx = spec.pB[0] - spec.pA[0];
+    const dz = spec.pB[2] - spec.pA[2];
+    const len = Math.hypot(dx, dz) || 1;
+    const ux = dx / len, uz = dz / len;
+    const rx = -uz, rz = ux;
+
+    const raw = Array.from({ length: numSlices + 1 }, () => null);
+    const v = new THREE.Vector3();
+    for (let i = 0; i < pos.count; i++) {
+      v.set(pos.getX(i), pos.getY(i), pos.getZ(i)).applyMatrix4(roadMesh.matrixWorld);
+      const ts = THREE.MathUtils.clamp(((v.x - spec.pA[0]) * ux + (v.z - spec.pA[2]) * uz) / len, 0, 1);
+      const bi = Math.min(numSlices, Math.max(0, Math.round(ts * numSlices)));
+      const lat = (v.x - spec.pA[0]) * rx + (v.z - spec.pA[2]) * rz;
+      let b = raw[bi];
+      if (!b) b = raw[bi] = { t: bi / numSlices, y: v.y, minLat: lat, maxLat: lat, lats: [] };
+      if (v.y > b.y) b.y = v.y;
+      if (lat < b.minLat) b.minLat = lat;
+      if (lat > b.maxLat) b.maxLat = lat;
+      b.lats.push(lat);
+    }
+
+    const slices = raw.map((b, i) => {
+      if (!b) return null;
+      const mid = (b.minLat + b.maxLat) * 0.5;
+      let innerLeft = mid - 1.4;
+      let innerRight = mid + 1.4;
+      if (b.maxLat - b.minLat >= 5.5) {
+        innerLeft = -Infinity;
+        innerRight = Infinity;
+        for (let k = 0; k < b.lats.length; k++) {
+          const l = b.lats[k];
+          if (l <= mid - 0.15 && l > innerLeft) innerLeft = l;
+          if (l >= mid + 0.15 && l < innerRight) innerRight = l;
+        }
+        if (!Number.isFinite(innerLeft)) innerLeft = mid - 1.5;
+        if (!Number.isFinite(innerRight)) innerRight = mid + 1.5;
+      }
+      return { t: i / numSlices, y: b.y, minLat: b.minLat, maxLat: b.maxLat, innerLeft, innerRight, valid: b.maxLat - b.minLat >= 5.5 };
+    });
+
+    // Linearly interpolate missing/partial slices smoothly between consecutive full dual-lane cross-sections
+    const validIdx = [];
+    for (let i = 0; i <= numSlices; i++) {
+      if (slices[i]?.valid) validIdx.push(i);
+    }
+    if (!validIdx.length) return null;
+    for (let i = 0; i <= numSlices; i++) {
+      if (slices[i]?.valid) continue;
+      let prevIdx = validIdx[0], nextIdx = validIdx[validIdx.length - 1];
+      for (let k = 0; k < validIdx.length; k++) {
+        if (validIdx[k] < i) prevIdx = validIdx[k];
+        if (validIdx[k] > i) { nextIdx = validIdx[k]; break; }
+      }
+      const span = nextIdx - prevIdx;
+      const a = span > 0 ? THREE.MathUtils.clamp((i - prevIdx) / span, 0, 1) : 0;
+      const pRef = slices[prevIdx], nRef = slices[nextIdx];
+      const interpY = span > 0
+        ? THREE.MathUtils.lerp(pRef.y, nRef.y, a)
+        : THREE.MathUtils.lerp(spec.pA[1], spec.pB[1], i / numSlices);
+      const y = slices[i] ? slices[i].y : interpY;
+      slices[i] = {
+        t: i / numSlices,
+        y: i === 0 ? spec.pA[1] : (i === numSlices ? Math.max(y, 30.39) : y),
+        minLat: THREE.MathUtils.lerp(pRef.minLat, nRef.minLat, a),
+        maxLat: THREE.MathUtils.lerp(pRef.maxLat, nRef.maxLat, a),
+        innerLeft: THREE.MathUtils.lerp(pRef.innerLeft, nRef.innerLeft, a),
+        innerRight: THREE.MathUtils.lerp(pRef.innerRight, nRef.innerRight, a)
+      };
+    }
+    slices[0].y = spec.pA[1];
+    slices[numSlices].y = Math.max(slices[numSlices].y, 30.39);
+    return slices;
+  }
+
+  _buildBridgeCarvedObstacle(mesh, spec, slices) {
+    const geom = mesh?.geometry;
+    const pos = geom?.attributes?.position;
+    if (!pos) return null;
+    mesh.updateMatrixWorld(true);
+    const idx = geom.index;
+    const triCount = idx ? idx.count / 3 : pos.count / 3;
+    const dx = spec.pB[0] - spec.pA[0];
+    const dz = spec.pB[2] - spec.pA[2];
+    const len = Math.hypot(dx, dz) || 1;
+    const ux = dx / len, uz = dz / len;
+    const rx = -uz, rz = ux;
+    const nS = slices.length - 1;
+
+    const v0 = new THREE.Vector3(), v1 = new THREE.Vector3(), v2 = new THREE.Vector3();
+    const outPos = [];
+    for (let t = 0; t < triCount; t++) {
+      const i0 = idx ? idx.getX(t * 3) : t * 3;
+      const i1 = idx ? idx.getX(t * 3 + 1) : t * 3 + 1;
+      const i2 = idx ? idx.getX(t * 3 + 2) : t * 3 + 2;
+      v0.set(pos.getX(i0), pos.getY(i0), pos.getZ(i0)).applyMatrix4(mesh.matrixWorld);
+      v1.set(pos.getX(i1), pos.getY(i1), pos.getZ(i1)).applyMatrix4(mesh.matrixWorld);
+      v2.set(pos.getX(i2), pos.getY(i2), pos.getZ(i2)).applyMatrix4(mesh.matrixWorld);
+
+      const cx = (v0.x + v1.x + v2.x) / 3;
+      const cy = (v0.y + v1.y + v2.y) / 3;
+      const cz = (v0.z + v1.z + v2.z) / 3;
+      const ts = ((cx - spec.pA[0]) * ux + (cz - spec.pA[2]) * uz) / len;
+      if (ts >= -0.04 && ts <= 1.04) {
+        const s = slices[Math.min(nS, Math.max(0, Math.round(ts * nS)))];
+        const lat = (cx - spec.pA[0]) * rx + (cz - spec.pA[2]) * rz;
+        const isMouth = ts < 0.05 || ts > 0.95;
+        const latPad = isMouth ? 0.65 : 0.35;
+        const topPad = isMouth ? 2.45 : 2.15;
+        if (lat >= s.minLat - latPad && lat <= s.maxLat + latPad && cy >= s.y - 0.85 && cy <= s.y + topPad) {
+          continue;
+        }
+      }
+      outPos.push(v0.x, v0.y, v0.z, v1.x, v1.y, v1.z, v2.x, v2.y, v2.z);
+    }
+    if (!outPos.length) return null;
+    const oGeo = new THREE.BufferGeometry();
+    oGeo.setAttribute('position', new THREE.Float32BufferAttribute(outPos, 3));
+    const oMat = new THREE.MeshBasicMaterial({ visible: false, side: THREE.DoubleSide });
+    const oMesh = new THREE.Mesh(oGeo, oMat);
+    oMesh.name = `${mesh.name}_ObstacleCollider`;
+    oMesh.matrixAutoUpdate = false;
+    oMesh.updateMatrix();
+    this.group.add(oMesh);
+    this._disposables.push(oGeo, oMat);
+    return oMesh;
+  }
+
+  _buildFullSuspensionDeckAndBarriers(roadMesh, spec, slices) {
+    const dx = spec.pB[0] - spec.pA[0];
+    const dz = spec.pB[2] - spec.pA[2];
+    const len = Math.hypot(dx, dz) || 1;
+    const ux = dx / len, uz = dz / len;
+    const rx = -uz, rz = ux;
+    const first = slices[0], last = slices[slices.length - 1];
+
+    // 1. Dark asphalt split-approach filler strictly inside Main V-split (t >= 0.76); center grate stays clean
+    const medSlices = [
+      ...slices.filter((s) => s.t >= 0.76).map((s) => ({
+        t: s.t,
+        y: s.y - 0.04,
+        left: s.innerLeft + 0.35,
+        right: s.innerRight - 0.35
+      })),
+      { t: 1.004, y: 30.36, left: last.minLat, right: last.maxLat }
+    ];
+    const mPos = [], mIdx = [];
+    for (let i = 0; i < medSlices.length; i++) {
+      const s = medSlices[i];
+      const bx = spec.pA[0] + dx * s.t, bz = spec.pA[2] + dz * s.t;
+      mPos.push(bx + rx * s.left, s.y, bz + rz * s.left, bx + rx * s.right, s.y, bz + rz * s.right);
+      if (i < medSlices.length - 1) {
+        const a = i * 2;
+        mIdx.push(a, a + 2, a + 1, a + 1, a + 2, a + 3);
+      }
+    }
+    const mGeo = new THREE.BufferGeometry();
+    mGeo.setAttribute('position', new THREE.Float32BufferAttribute(mPos, 3));
+    mGeo.setIndex(mIdx);
+    mGeo.computeVertexNormals();
+    const mMat = new THREE.MeshStandardMaterial({ color: 0x353940, roughness: 0.92, side: THREE.DoubleSide });
+    const mMesh = new THREE.Mesh(mGeo, mMat);
+    mMesh.name = `${spec.name}_MedianDeck`;
+    mMesh.receiveShadow = true;
+    mMesh.matrixAutoUpdate = false;
+    mMesh.updateMatrix();
+    this.group.add(mMesh);
+    this.bridgeGroundMeshes.push(mMesh);
+    this.bridgeBoundingBox.expandByObject(mMesh);
+    this._disposables.push(mGeo, mMat);
+
+    // 2. Invisible full-width support deck collider (-1.35..+1.35 outside road edges + entry aprons)
+    const deckSlices = [
+      { t: -0.025, y: spec.pA[1] - 0.35, minLat: first.minLat, maxLat: first.maxLat },
+      ...slices,
+      { t: 1.028, y: 30.39, minLat: last.minLat, maxLat: last.maxLat }
+    ];
+    const dPos = [], dIdx = [];
+    for (let i = 0; i < deckSlices.length; i++) {
+      const s = deckSlices[i];
+      const bx = spec.pA[0] + dx * s.t, bz = spec.pA[2] + dz * s.t;
+      const yFloor = s.y - 0.015;
+      dPos.push(
+        bx + rx * (s.minLat - 1.35), yFloor, bz + rz * (s.minLat - 1.35),
+        bx + rx * (s.maxLat + 1.35), yFloor, bz + rz * (s.maxLat + 1.35)
+      );
+      if (i < deckSlices.length - 1) {
+        const a = i * 2;
+        dIdx.push(a, a + 2, a + 1, a + 1, a + 2, a + 3);
+      }
+    }
+    const dGeo = new THREE.BufferGeometry();
+    dGeo.setAttribute('position', new THREE.Float32BufferAttribute(dPos, 3));
+    dGeo.setIndex(dIdx);
+    dGeo.computeVertexNormals();
+    const dMat = new THREE.MeshBasicMaterial({ visible: false, side: THREE.DoubleSide });
+    const dMesh = new THREE.Mesh(dGeo, dMat);
+    dMesh.name = `${spec.name}_FullDeckCollider`;
+    dMesh.matrixAutoUpdate = false;
+    dMesh.updateMatrix();
+    this.group.add(dMesh);
+    this.bridgeGroundMeshes.push(dMesh);
+    this.bridgeBoundingBox.expandByObject(dMesh);
+    this._disposables.push(dGeo, dMat);
+
+    // 3. Outer parapet side barriers tracking true lane edges cleanly from t=0.02..0.98 (mouths open!)
+    const wPos = [], wIdx = [];
+    const nEnd = slices.length - 1;
+    for (const isRight of [false, true]) {
+      const baseV = wPos.length / 3;
+      let countS = 0;
+      for (let i = 1; i <= nEnd - 1; i++) {
+        const s = slices[i];
+        const bx = spec.pA[0] + dx * s.t, bz = spec.pA[2] + dz * s.t;
+        const lat = isRight ? s.maxLat + 0.15 : s.minLat - 0.15;
+        const cx = bx + rx * lat, cz = bz + rz * lat;
+        const isShore = s.t < 0.14 || s.t > 0.86;
+        wPos.push(cx, isShore ? s.y - 3.0 : s.y - 1.5, cz, cx, s.y + 2.5, cz);
+        if (countS > 0) {
+          const p0 = baseV + (countS - 1) * 2;
+          wIdx.push(p0, p0 + 1, p0 + 2, p0 + 1, p0 + 3, p0 + 2);
+        }
+        countS++;
+      }
+    }
+    const wGeo = new THREE.BufferGeometry();
+    wGeo.setAttribute('position', new THREE.Float32BufferAttribute(wPos, 3));
+    wGeo.setIndex(wIdx);
+    const wMat = new THREE.MeshBasicMaterial({ visible: false, side: THREE.DoubleSide });
+    const wMesh = new THREE.Mesh(wGeo, wMat);
+    wMesh.name = `${spec.name}_SideBarrierCollider`;
+    wMesh.matrixAutoUpdate = false;
+    wMesh.updateMatrix();
+    this.group.add(wMesh);
+    this.bridgeObstacleMeshes.push(wMesh);
+    this._disposables.push(wGeo, wMat);
   }
 
   _mountStraitBridges(bridge1Scene, bridge2Scene) {
@@ -1493,24 +2063,25 @@ export class CityExpansion {
       name: 'South_Strait_Arch_Bridge',
       aL: [-178.7, 0.22, 72.5],
       bL: [208.5, 0.24, 0.0],
-      pA: [-556, 1.66, -124],
+      pA: [-660.5, 1.66, -3.5],
       pB: [-428, 1.66, -163],
       archLiftWorld: 6.8,
+      addApproachAprons: true,
       caissonLocal: [0, 0, 0],
       archMatTweaks: { color: new THREE.Color(0xd2b5b0), roughness: 0.72 },
       roadMatTweaks: { color: new THREE.Color(0xffffff), emissive: new THREE.Color(0x1b1e24), emissiveIntensity: 0.45, roughness: 0.86 }
     });
 
     // 2. Far-North Crossing (~460m North, `bridge_road_lowpoly_2.glb`):
-    // Casa NE coastal sand-hugged street (-295, -586) <-> outer West curb of Main City North 4-lane highway (-36.2, 30.42, -600)
+    // Casa NE coastal sand-hugged street (-305.75, -631.85) <-> outer West edge of Main City North 4-lane highway (-36.2, 30.48, -600)
     this._mountStraitBridge(bridge2Scene, {
       name: 'North_Strait_Suspension_Bridge',
       aL: [-421.24, -16.56, -2.18],
       bL: [407.25, -16.56, 0.22],
-      pA: [-295, 1.66, -586],
-      pB: [-36.2, 30.42, -600],
-      shearSpan: { startX: -421.24, endX: 407.25, endLiftWorld: 32.25, groundThresholdLocal: -34 },
-      fillMedianSlot: { zMidLocal: -1.1, halfWidthWorld: 2.25 }
+      pA: [-305.75, 1.66, -631.85],
+      pB: [-36.2, 30.48, -600],
+      shearSpan: { startX: -421.24, endX: 407.25, endLiftWorld: 32.31, groundThresholdLocal: -34 },
+      fullSuspensionSeal: true
     });
   }
 
@@ -1641,8 +2212,8 @@ export class CityExpansion {
 
       // Turn cleanly to golden beach sand along the block rim AND gently curve pure golden sand coves
       // right alongside both Casa bridge landings, blending cleanly into green grass lawns
-      const southBridgeCov = Math.max(0, 1 - Math.hypot((wx + 558) / 22, (wz + 125) / 16));
-      const northBridgeCov = Math.max(0, 1 - Math.hypot((wx + 291) / 14, (wz + 586) / 14));
+      const southBridgeCov = Math.max(0, 1 - Math.hypot((wx + 657) / 24, (wz + 4) / 18));
+      const northBridgeCov = Math.max(0, 1 - Math.hypot((wx + 302) / 16, (wz + 632) / 16));
       const bridgeSand = Math.max(southBridgeCov, northBridgeCov);
       const sBridgeSand = THREE.MathUtils.smoothstep(bridgeSand, 0.18, 0.58);
       const sandBlend = THREE.MathUtils.clamp((0.86 - mask) / 0.14, 0, 1);
@@ -1695,10 +2266,10 @@ export class CityExpansion {
       cz: CASACITY_SPEC.centerZ,
       cos: Math.cos(-CASACITY_SPEC.yaw),
       sin: Math.sin(-CASACITY_SPEC.yaw),
-      minX: -225,
-      maxX: 395,
-      minZ: -455,
-      maxZ: 500
+      minX: -305,
+      maxX: 535,
+      minZ: -615,
+      maxZ: 675
     };
   }
 

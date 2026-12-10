@@ -145,7 +145,7 @@ const SAND_CORRIDOR_SEGMENTS = [
 // Elliptical wind-blown coastal sand drift burying Main SW's exposed grey concrete spit seamlessly into beach sand.
 const SAND_CORNER_MOUNDS = [
   // South Bridge — Main SW north corner + Main SW exposed grey road spit (pure sandy beach coast)
-  { cx: -415, cz: -152.0, rx: 23.0, rz: 14.5, lift: 1.72, road: [-436, -161.2, -402, -166.8, 2.5] }
+  { cx: -415, cz: -152.0, rx: 23.0, rz: 14.5, lift: 0.72, road: [-436, -161.2, -402, -166.8, 2.5] }
 ];
 
 function sampleBridgeCornerMound(x, z) {
@@ -942,6 +942,7 @@ function buildCoastalEnvironment(city, seaLevel) {
       finalY,
       isSea,
       isHole,
+      isBridgeSandVert,
       distToLand
     }
   };
@@ -1211,7 +1212,8 @@ export class OceanSystem {
 
     const hasSeaCell = g.isSea[i00] || g.isSea[i10] || g.isSea[i01] || g.isSea[i11];
     const hasHoleCell = g.isHole && (g.isHole[i00] || g.isHole[i10] || g.isHole[i01] || g.isHole[i11]);
-    if (!hasSeaCell && !hasHoleCell) {
+    const hasBridgeSandCell = g.isBridgeSandVert && (g.isBridgeSandVert[i00] || g.isBridgeSandVert[i10] || g.isBridgeSandVert[i01] || g.isBridgeSandVert[i11]);
+    if (!hasSeaCell && !hasHoleCell && !hasBridgeSandCell) {
       return null;
     }
 

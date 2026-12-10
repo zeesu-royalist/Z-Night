@@ -710,7 +710,7 @@ export class CarManager {
     const sinY = Math.sin(car.yaw);
     const cosY = Math.cos(car.yaw);
     const sampleDist = Math.max(0.6, car.halfLength * 0.75);
-    const maxRefY = pos.y + 0.8;
+    const maxRefY = pos.y + 1.25;
 
     const yFront = preYFront !== null
       ? preYFront
@@ -1001,7 +1001,7 @@ export class CarManager {
     const cy = car.group.position.y;
     const cz = car.group.position.z;
     const os = this.oceanSystem;
-    const maxRefY = cy + 1.35;
+    const maxRefY = cy + 1.65;
     const sinY = Math.sin(car.yaw);
     const cosY = Math.cos(car.yaw);
     const sampleDist = Math.max(0.6, car.halfLength * 0.75);
@@ -1057,8 +1057,8 @@ export class CarManager {
       } else if (yCenter !== null && yCenter > cy) {
         car.group.position.y = yCenter + 0.02;
       }
-      if (yCenter !== null && car.group.position.y < yCenter - 0.06) {
-        car.group.position.y = yCenter - 0.04;
+      if (yCenter !== null && car.group.position.y < yCenter) {
+        car.group.position.y = yCenter;
       }
       this._alignCarToSlope(car, dt, yFront, yRear);
     }

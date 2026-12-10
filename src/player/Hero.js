@@ -30,7 +30,7 @@ export class Hero {
 
     // Movement & physics configuration (proportionally scaled to city streets & vehicles)
     this.targetHeight = 0.68;
-    this.collisionRadius = 0.18;
+    this.collisionRadius = 0.26;
     this.runSpeed = 2.45;
     this.sprintSpeed = 3.75;
     this.steerSpeed = 2.65; // Heading turn rate (rad/s) for A/D steering
@@ -579,8 +579,8 @@ export class Hero {
     const pos = this.group.position;
     const os = this.oceanSystem;
     const queryRefY = (this.isInWater || this.waterDepth > 0.05) && os
-      ? Math.max(pos.y + 0.48, os.seaLevel + 1.8)
-      : pos.y + 0.48;
+      ? Math.max(pos.y + 0.85, os.seaLevel + 1.8)
+      : pos.y + 0.85;
     const worldY = this.world.getSupportHeight
       ? this.world.getSupportHeight(pos.x, pos.z, 0.24, queryRefY, pos.y)
       : this.world.getGroundHeight(pos.x, pos.z, queryRefY, true);
@@ -655,6 +655,7 @@ export class Hero {
           const climbingOut = floorY > pos.y + 0.08;
           const rate = climbingOut ? 11.5 : 18.0;
           pos.y = THREE.MathUtils.lerp(pos.y, floorY, 1 - Math.exp(-rate * dt));
+          if (pos.y < floorY) pos.y = floorY;
           this._settledOnLand = !this.isMoving && Math.abs(pos.y - floorY) < 0.002;
         }
         this.isSwimming = false;

@@ -625,7 +625,7 @@ export class BikeManager {
     const sinY = Math.sin(bike.yaw);
     const cosY = Math.cos(bike.yaw);
     const sd = Math.max(0.32, bike.halfLength * 0.72);
-    const maxRefY = by + 1.35;
+    const maxRefY = by + 1.65;
     let yC = this.city.getGroundHeight(bx, bz, maxRefY);
     if (yC === null) {
       const skyY = this.city.getGroundHeight(bx, bz, 60);
@@ -655,6 +655,9 @@ export class BikeManager {
       if (yR !== null && Math.abs(yR - by) < 0.95) { hSum += yR * 0.25; wSum += 0.25; }
       const targetY = wSum > 0 ? hSum / wSum : (yC !== null && Math.abs(yC - by) < 12.0 ? yC : (yC !== null && yC > by ? yC + 0.02 : by));
       bike.group.position.y = THREE.MathUtils.lerp(by, targetY, 1 - Math.exp(-11.0 * dt));
+      if (yC !== null && bike.group.position.y < yC) {
+        bike.group.position.y = yC;
+      }
     }
 
     this._alignToSlope(bike, dt, yF, yR);
