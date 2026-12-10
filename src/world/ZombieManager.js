@@ -2,11 +2,11 @@ import * as THREE from 'three';
 import { clone as skeletonClone } from 'three/examples/jsm/utils/SkeletonUtils.js';
 
 // Pool & horde cap: zombies knocked by vehicles lie flat temporarily then revive cleanly
-const POOL_SIZE = 20;
-const MAX_ALIVE_NIGHT = 18;
-const MIN_SPAWN_RADIUS = 12.0;
-const MAX_SPAWN_RADIUS = 34.0;
-const DESPAWN_RADIUS = 48.0;
+const POOL_SIZE = 24;
+const MAX_ALIVE_NIGHT = 22;
+const MIN_SPAWN_RADIUS = 9.0;
+const MAX_SPAWN_RADIUS = 26.0;
+const DESPAWN_RADIUS = 42.0;
 const ZOMBIE_COLLISION_RADIUS = 0.22;
 const TARGET_HEIGHTS = [0.71, 0.69, 0.67, 0.72, 0.70];
 const MIN_CAR_RAM_SPEED = 4.6;
@@ -397,13 +397,13 @@ export class ZombieManager {
     }
 
     // 1. Spawn initial horde immediately on Nightfall (never on/around Safe Sanctuary Island)
-    const desiredCount = Math.min(MAX_ALIVE_NIGHT, Math.round(14 + 4 * nightFactor));
+    const desiredCount = Math.min(MAX_ALIVE_NIGHT, Math.round(18 + 4 * nightFactor));
     if (justBecameNight) this.spawnCooldown = 0;
     this.spawnCooldown -= clampedDt;
     if (!heroOnIsland && this.spawnCooldown <= 0 && this._activeCount < desiredCount) {
-      const batch = justBecameNight ? Math.min(8, desiredCount) : Math.min(4, desiredCount - this._activeCount);
+      const batch = justBecameNight ? Math.min(12, desiredCount) : Math.min(6, desiredCount - this._activeCount);
       const spawned = this._spawnWave(focusPos, batch);
-      this.spawnCooldown = spawned > 0 ? 0.2 : 0.5;
+      this.spawnCooldown = spawned > 0 ? 0.12 : 0.22;
     }
 
     // 2. Hero noise/detection radius & car impact constants
@@ -478,7 +478,7 @@ export class ZombieManager {
         }
       }
 
-      const sensesHero = !heroOnIsland && (dist <= heroNoiseRadius * z.detectBias || i < 4);
+      const sensesHero = !heroOnIsland && (dist <= heroNoiseRadius * z.detectBias || i < 8);
 
       if (dist <= attackReach) {
         z.state = 'attack';
@@ -494,9 +494,9 @@ export class ZombieManager {
         z.state = 'chase';
         const moved = this._moveTowardTarget(z, dx, dz, dist, z.chaseSpeed, clampedDt, i);
         // Relocate zombies stuck behind distant alley walls so horde stays active near Hero
-        if (moved < z.chaseSpeed * clampedDt * 0.25 && dist > 16.0) {
+        if (moved < z.chaseSpeed * clampedDt * 0.25 && dist > 14.0) {
           z.stuckTimer += clampedDt;
-          if (z.stuckTimer > 3.5) {
+          if (z.stuckTimer > 2.6) {
             this._deactivateZombie(z);
             continue;
           }
@@ -935,45 +935,58 @@ export class ZombieManager {
     const movedX = z.pos.x - z.lastGroundX;
     const movedZ = z.pos.z - z.lastGroundZ;
     if (movedX * movedX + movedZ * movedZ >= GROUND_SAMPLE_DIST_SQ) {
-      // Check terrain plus low raised courtyard steps/plinths (<= +0.55m above feet) while ignoring overhead awnings
-      const gy = this.city.getGroundHeight(z.pos.x, z.pos.z, z.pos.y + 0.55, true);
+      // Sample strictly walkable ground/terrain (includeRooftops=false) so zombies never walk on roofs or hang mid-air
+      const gy = this.city.getGroundHeight(z.pos.x, z.pos.z, z.pos.y + 1.25, false);
       z.lastGroundX = z.pos.x;
       z.lastGroundZ = z.pos.z;
-      if (Number.isFinite(gy) && gy >= 0.45 && Math.abs(gy - z.pos.y) < 2.2) {
+      if (Number.isFinite(gy) && gy >= 0.45 && gy <= z.pos.y + 1.5) {
         z.targetGroundY = gy;
       }
     }
-    const alpha = z.targetGroundY > z.pos.y ? 0.90 : 0.55;
+    const alpha = z.targetGroundY > z.pos.y ? 0.90 : 0.68;
     z.pos.y = THREE.MathUtils.lerp(z.pos.y, z.targetGroundY, alpha);
   }
 
+  _isSpawnSpotClear(x, y, z) {
+    this._probe.set(x, y, z);
+    const radius = ZOMBIE_COLLISION_RADIUS + 0.14;
+    for (let s = 0.28; s >= -0.28; s -= 0.56) {
+      this._side.set(s, 0, s);
+      this.city.resolveHorizontalCollision(this._probe, this._side, radius);
+      if (Math.hypot(this._side.x - s, this._side.z - s) > 0.08) return false;
+    }
+    return true;
+  }
+
   _spawnWave(focusPos, maxCount) {
+    const refY = this.city.getGroundHeight(focusPos.x, focusPos.z, 60, false);
     let spawned = 0;
     for (let i = 0; i < this.pool.length && spawned < maxCount; i++) {
       const z = this.pool[i];
-      if (!z.active && this._tryPlaceZombie(z, focusPos)) {
+      if (!z.active && this._tryPlaceZombie(z, focusPos, refY)) {
         spawned++;
       }
     }
     return spawned;
   }
 
-  _tryPlaceZombie(z, focusPos) {
-    for (let attempt = 0; attempt < 10; attempt++) {
+  _tryPlaceZombie(z, focusPos, refY = null) {
+    const hasValidRef = Number.isFinite(refY) && refY >= 0.56;
+    for (let attempt = 0; attempt < 24; attempt++) {
       const angle = Math.random() * Math.PI * 2;
-      const radius = MIN_SPAWN_RADIUS + Math.random() * (MAX_SPAWN_RADIUS - MIN_SPAWN_RADIUS);
+      const maxR = attempt < 14 ? MAX_SPAWN_RADIUS : 20.0;
+      const radius = MIN_SPAWN_RADIUS + Math.random() * (maxR - MIN_SPAWN_RADIUS);
       const sx = focusPos.x + Math.cos(angle) * radius;
       const sz = focusPos.z + Math.sin(angle) * radius;
 
       if (this._isBlockedSafeGround(sx, sz)) continue;
 
-      const gy = this.city.getGroundHeight(sx, sz, focusPos.y + 0.75, true);
-      if (!Number.isFinite(gy) || Math.abs(gy - focusPos.y) > 2.4 || gy < 0.56) continue;
+      // Ground-only raycast from sky (includeRooftops=false) catches all dunes/courtyards while never hitting rooftops or mid-air
+      const gy = this.city.getGroundHeight(sx, sz, 60, false);
+      if (!Number.isFinite(gy) || gy < 0.56 || gy > 24.0) continue;
+      if (hasValidRef && Math.abs(gy - refY) > 12.0) continue;
 
-      this._probe.set(sx, gy, sz);
-      this._side.set(0.01, 0, 0.01);
-      this.city.resolveHorizontalCollision(this._probe, this._side, ZOMBIE_COLLISION_RADIUS + 0.14);
-      if (Math.hypot(this._side.x - 0.01, this._side.z - 0.01) > 0.08) continue;
+      if (!this._isSpawnSpotClear(sx, gy, sz)) continue;
 
       let crowded = false;
       for (let i = 0; i < this.pool.length; i++) {

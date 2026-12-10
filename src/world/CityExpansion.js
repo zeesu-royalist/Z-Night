@@ -22,7 +22,7 @@ const TRACK6_SPEC = {
   posY: 1.32,
   scale: 0.22,
   yaw: 0,
-  minTerrainY: 0.56
+  minTerrainY: 0.78
 };
 
 function toFloat32Attr(attr, itemSize) {
@@ -213,11 +213,12 @@ export class CityExpansion {
     if (assets?.industrial?.scene) {
       this._mountIndustrial(assets.industrial.scene);
     }
+    let sandMat = null;
     if (assets?.track6?.scene) {
-      this._mountTrack6(assets.track6.scene);
+      sandMat = this._mountTrack6(assets.track6.scene, assets.treeModel?.scene || null);
     }
     if (assets?.persian?.scene) {
-      this._mountPersianCity(assets.persian.scene);
+      this._mountPersianCity(assets.persian.scene, sandMat);
     }
     // Natural sandy beach paths connecting districts are built directly into OceanSystem's 2m terrain skirt
     // to eliminate saw-tooth intersections and texture seams.
@@ -251,6 +252,14 @@ export class CityExpansion {
       { minX: 124, maxX: 146, minZ: 486, maxZ: 496 }  // South Beach Gate
     ];
 
+    const shackMats = new Set([
+      'wood_planks', 'wooden_floor', 'soft_wood', 'corrugate', 'barrel', 'barrel2',
+      'bulb_off', 'wire', 'push_glow', 'switch', 'button', 'model_table_mt_basecolor',
+      'default_material', 'rubber', 'body', 'material', 'power', 'display_2',
+      'backcolor', 'backcolor_1', 'sponge', 'plastic', 'leather'
+    ]);
+    const shackScale = { px: 116.8, py: 0.87, pz: 386.1, s: 0.40 };
+
     this._ingestMergedDistrict(sceneObj, 'Ind', (name) => {
       const isGround =
         name.includes('seamless_asphalt') ||
@@ -281,6 +290,7 @@ export class CityExpansion {
         isVisualClutter,
         isShadowCaster,
         isThinSheet: isVisualClutter,
+        scalePivot: shackMats.has(name) ? shackScale : null,
         carveGates: name.includes('concrete_fence_v1') ? industrialGateOpenings : null
       };
     });
@@ -293,7 +303,7 @@ export class CityExpansion {
     };
   }
 
-  _mountTrack6(sceneObj) {
+  _mountTrack6(sceneObj, treeModelScene = null) {
     const tmpWrap = new THREE.Group();
     tmpWrap.position.set(TRACK6_SPEC.centerX, TRACK6_SPEC.posY, TRACK6_SPEC.centerZ);
     tmpWrap.rotation.y = TRACK6_SPEC.yaw;
@@ -303,7 +313,12 @@ export class CityExpansion {
 
     let terrainMat = null;
     const rawHillGeos = [];
+    const foliageSeeds = [];
+    const windmillGeos = [];
+    const seedBox = new THREE.Box3();
+    const seedSize = new THREE.Vector3();
     const trackResults = this._ingestMergedDistrict(sceneObj, 'Track6', (name, mat, child) => {
+      const vCount = child.geometry?.attributes?.position?.count || 0;
       const isHill = name.includes('terrain') || name.includes('gravel');
       if (isHill) {
         if (name.includes('terrain') && !terrainMat) terrainMat = mat;
@@ -318,19 +333,39 @@ export class CityExpansion {
         return { skip: true };
       }
 
+      if (name.includes('alpha_atlas') && vCount <= 20) {
+        // Extract old floating billboard tree/shrub positions to re-ground as real 3D Spruce trees
+        seedBox.setFromObject(child);
+        seedBox.getSize(seedSize);
+        foliageSeeds.push({
+          x: (seedBox.min.x + seedBox.max.x) * 0.5,
+          z: (seedBox.min.z + seedBox.max.z) * 0.5,
+          isTree: seedSize.y >= 1.55 || vCount >= 10
+        });
+        return { skip: true };
+      }
+
+      // Detach windmills ("pawan chakki", vCount === 1403) so each can be grounded on dunes & fitted with a climb ramp
+      if (name.includes('house') && vCount === 1403) {
+        windmillGeos.push({ mat, geo: normalizeGeometryForMerge(child.geometry, child.matrixWorld) });
+        return { skip: true };
+      }
+
+      const isRoundHouse = name.includes('tracks_props') && vCount === 528;
       const isGround =
         name.includes('pavement') ||
         name.includes('pianos') ||
-        name.includes('road_dirt');
+        name.includes('road_dirt') ||
+        isRoundHouse;
 
       const isVisualClutter =
         name.includes('alpha_atlas') ||
-        name.includes('tracks_props') ||
+        (name.includes('tracks_props') && !isRoundHouse) ||
         name.includes('goal');
 
       const isShadowCaster =
         !isGround &&
-        (name.includes('house') || name.includes('alpha_atlas') || name.includes('goal'));
+        (name.includes('house') || name.includes('goal'));
 
       return {
         isGround,
@@ -338,13 +373,16 @@ export class CityExpansion {
         isShadowCaster,
         isThinSheet: name.includes('alpha_atlas') || name.includes('fence'),
         isDoubleSided: name.includes('alpha_atlas') || name.includes('fence'),
-        clampMinY: isGround ? TRACK6_SPEC.minTerrainY : null
+        clampMinY: isGround && !isRoundHouse ? TRACK6_SPEC.minTerrainY : null
       };
     });
 
-    const roadGeos = trackResults.filter((r) => r.cls.isGround).map((r) => r.geo);
-    this._buildNaturalRegistanDunes(rawHillGeos, roadGeos, terrainMat);
+    const roadGeos = trackResults.filter((r) => r.cls.isGround && r.matName !== 'tracks_props_04').map((r) => r.geo);
+    const { dunesMesh, queryRoadY } = this._buildNaturalRegistanDunes(rawHillGeos, roadGeos, terrainMat);
     for (let i = 0; i < rawHillGeos.length; i++) rawHillGeos[i].dispose();
+
+    const clearZones = this._mountClimbableWindmillsAndRoofs(windmillGeos, trackResults, dunesMesh, queryRoadY);
+    this._mountGroundedRealTrees(foliageSeeds, dunesMesh, queryRoadY, treeModelScene, clearZones);
 
     this._districtBoxes.speedway = {
       minX: TRACK6_SPEC.centerX - 98,
@@ -352,6 +390,7 @@ export class CityExpansion {
       minZ: TRACK6_SPEC.centerZ - 90,
       maxZ: TRACK6_SPEC.centerZ + 92
     };
+    return dunesMesh?.material || terrainMat;
   }
 
   /**
@@ -616,9 +655,315 @@ export class CityExpansion {
       this.obstacleMeshes.push(cliffCollider);
       this._disposables.push(cliffGeo);
     }
+
+    return { dunesMesh: mesh, queryRoadY };
   }
 
-  _mountPersianCity(sceneObj) {
+  /**
+   * Slices 1 real photo-textured 3D Spruce tree (trunk + branches) from the already-loaded diorama GLB
+   * and grounds it cleanly across Registan dunes as 2 instanced draw calls + 1 merged trunk collider.
+   */
+  _mountGroundedRealTrees(seeds, dunesMesh, queryRoadY, treeModelScene, clearZones = []) {
+    if (!seeds?.length || !dunesMesh || !treeModelScene) return;
+
+    const sliceTreePart = (srcGeo, matrixWorld, isCanopy) => {
+      const baked = normalizeGeometryForMerge(srcGeo, matrixWorld);
+      const pos = baked.attributes.position;
+      const norm = baked.attributes.normal;
+      const uv = baked.attributes.uv;
+      const keptPos = [], keptNorm = [], keptUv = [];
+      const minY = isCanopy ? 6.2 : 5.10;
+
+      for (let i = 0; i + 2 < pos.count; i += 3) {
+        const cx = (pos.getX(i) + pos.getX(i + 1) + pos.getX(i + 2)) / 3;
+        const cy = (pos.getY(i) + pos.getY(i + 1) + pos.getY(i + 2)) / 3;
+        const cz = (pos.getZ(i) + pos.getZ(i + 1) + pos.getZ(i + 2)) / 3;
+        if (Math.hypot(cx + 7.90, cz + 9.53) >= 2.2 || cy < minY) continue;
+        for (let k = 0; k < 3; k++) {
+          keptPos.push(pos.getX(i + k) + 7.90, pos.getY(i + k) - 5.16, pos.getZ(i + k) + 9.53);
+          keptNorm.push(norm.getX(i + k), norm.getY(i + k), norm.getZ(i + k));
+          keptUv.push(uv ? uv.getX(i + k) : 0, uv ? uv.getY(i + k) : 0);
+        }
+      }
+      baked.dispose();
+      if (!keptPos.length) return null;
+      const out = new THREE.BufferGeometry();
+      out.setAttribute('position', new THREE.Float32BufferAttribute(keptPos, 3));
+      out.setAttribute('normal', new THREE.Float32BufferAttribute(keptNorm, 3));
+      out.setAttribute('uv', new THREE.Float32BufferAttribute(keptUv, 2));
+      return out;
+    };
+
+    treeModelScene.updateMatrixWorld(true);
+    let trunkPart = null;
+    let canopyPart = null;
+    treeModelScene.traverse((child) => {
+      if (!child.isMesh || !child.geometry) return;
+      const mat = Array.isArray(child.material) ? child.material[0] : child.material;
+      const key = `${child.name} ${mat?.name || ''}`.toLowerCase();
+      if (!trunkPart && key.includes('sprucetree')) {
+        const geo = sliceTreePart(child.geometry, child.matrixWorld, false);
+        if (geo) {
+          const clonedMat = mat.clone();
+          clonedMat.side = THREE.FrontSide;
+          clonedMat.roughness = 0.92;
+          clonedMat.metalness = 0.0;
+          trunkPart = { geo, mat: clonedMat };
+        }
+      } else if (!canopyPart && (key.includes('spruceplants') || key.includes('material.011'))) {
+        const geo = sliceTreePart(child.geometry, child.matrixWorld, true);
+        if (geo) {
+          const clonedMat = mat.clone();
+          clonedMat.transparent = false;
+          clonedMat.alphaTest = 0.34;
+          clonedMat.side = THREE.DoubleSide;
+          clonedMat.roughness = 0.90;
+          clonedMat.metalness = 0.0;
+          canopyPart = { geo, mat: clonedMat };
+        }
+      }
+    });
+    if (!trunkPart || !canopyPart) {
+      trunkPart?.geo?.dispose(); trunkPart?.mat?.dispose();
+      canopyPart?.geo?.dispose(); canopyPart?.mat?.dispose();
+      return;
+    }
+
+    const raycaster = new THREE.Raycaster();
+    const origin = new THREE.Vector3();
+    const down = new THREE.Vector3(0, -1, 0);
+    const orderedSeeds = [...seeds].sort((a, b) => Number(b.isTree) - Number(a.isTree));
+    const offsets = [[0, 0], [2.6, 0], [-2.6, 0], [0, 2.6], [0, -2.6]];
+    const placed = [];
+
+    for (let i = 0; i < orderedSeeds.length && placed.length < 75; i++) {
+      const s = orderedSeeds[i];
+      for (let o = 0; o < offsets.length; o++) {
+        const px = s.x + offsets[o][0];
+        const pz = s.z + offsets[o][1];
+        if (Math.hypot(px - 268, pz - 382) < 9 || Math.hypot(px - 268, pz - 448) < 9 || Math.hypot(px - 420, pz - 466) < 9) continue;
+        if (clearZones.some((cz) => (cz.x - px) ** 2 + (cz.z - pz) ** 2 < 34)) continue;
+        if (queryRoadY && (queryRoadY(px, pz) !== null || queryRoadY(px + 2.8, pz) !== null || queryRoadY(px - 2.8, pz) !== null || queryRoadY(px, pz + 2.8) !== null || queryRoadY(px, pz - 2.8) !== null)) continue;
+
+        origin.set(px, 85, pz);
+        raycaster.set(origin, down);
+        const hits = raycaster.intersectObject(dunesMesh, false);
+        if (!hits.length) continue;
+        const h = hits[0];
+        if (h.point.y < 1.15 || h.point.y > 14.5 || (h.face && h.face.normal.y < 0.78)) continue;
+        if (placed.some((p) => (p.x - px) ** 2 + (p.z - pz) ** 2 < 24)) continue;
+
+        const rnd = (salt) => {
+          const v = Math.sin(px * 12.9898 + pz * 78.233 + salt * 37.719) * 43758.5453;
+          return v - Math.floor(v);
+        };
+        placed.push({
+          x: px,
+          y: h.point.y - 0.14,
+          z: pz,
+          yaw: rnd(1) * Math.PI * 2,
+          scale: s.isTree ? (0.30 + rnd(2) * 0.10) : (0.23 + rnd(2) * 0.08)
+        });
+        break;
+      }
+    }
+    if (!placed.length) {
+      trunkPart.geo.dispose(); trunkPart.mat.dispose();
+      canopyPart.geo.dispose(); canopyPart.mat.dispose();
+      return;
+    }
+
+    const trunkInst = new THREE.InstancedMesh(trunkPart.geo, trunkPart.mat, placed.length);
+    const canopyInst = new THREE.InstancedMesh(canopyPart.geo, canopyPart.mat, placed.length);
+    trunkInst.name = 'Track6_real_trees_trunk';
+    canopyInst.name = 'Track6_real_trees_canopy';
+    trunkInst.castShadow = canopyInst.castShadow = true;
+    trunkInst.receiveShadow = canopyInst.receiveShadow = true;
+    trunkInst.matrixAutoUpdate = canopyInst.matrixAutoUpdate = false;
+
+    const m4 = new THREE.Matrix4();
+    const posV = new THREE.Vector3();
+    const quat = new THREE.Quaternion();
+    const sclV = new THREE.Vector3();
+    const yAxis = new THREE.Vector3(0, 1, 0);
+    const colliders = [];
+
+    for (let i = 0; i < placed.length; i++) {
+      const p = placed[i];
+      posV.set(p.x, p.y, p.z);
+      quat.setFromAxisAngle(yAxis, p.yaw);
+      sclV.setScalar(p.scale);
+      m4.compose(posV, quat, sclV);
+      trunkInst.setMatrixAt(i, m4);
+      canopyInst.setMatrixAt(i, m4);
+
+      const cyl = new THREE.CylinderGeometry(0.14, 0.18, 2.2, 6);
+      const nonIdx = cyl.toNonIndexed();
+      cyl.dispose();
+      for (const a of Object.keys(nonIdx.attributes)) if (a !== 'position') nonIdx.deleteAttribute(a);
+      nonIdx.translate(p.x, p.y + 1.1, p.z);
+      colliders.push(nonIdx);
+    }
+    trunkInst.instanceMatrix.needsUpdate = canopyInst.instanceMatrix.needsUpdate = true;
+    trunkInst.computeBoundingSphere(); canopyInst.computeBoundingSphere();
+    trunkInst.updateMatrix(); canopyInst.updateMatrix();
+    this.group.add(trunkInst, canopyInst);
+    this._disposables.push(trunkPart.geo, trunkPart.mat, canopyPart.geo, canopyPart.mat);
+
+    const colGeo = colliders.length === 1 ? colliders[0] : mergeGeometries(colliders, false);
+    if (colliders.length > 1) colliders.forEach((c) => c.dispose());
+    if (colGeo) {
+      const colMesh = new THREE.Mesh(colGeo);
+      colMesh.name = 'Track6_desert_tree_colliders';
+      colMesh.visible = false;
+      colMesh.matrixAutoUpdate = false;
+      colMesh.updateMatrix();
+      colMesh.updateMatrixWorld(true);
+      this.obstacleMeshes.push(colMesh);
+      this._disposables.push(colGeo);
+    }
+    console.log(`[CityExpansion] Grounded ${placed.length} real 3D Spruce trees (2 instanced draw calls).`);
+  }
+
+  /**
+   * Grounds floating Registan windmills onto dunes and builds 1 lightweight invisible walkable ramp/platform
+   * mesh in groundMeshes so Hero can walk straight up windmills and round dome houses with W.
+   */
+  _mountClimbableWindmillsAndRoofs(windmillGeos, trackResults, dunesMesh, queryRoadY) {
+    if (!dunesMesh) return;
+    const raycaster = new THREE.Raycaster();
+    const origin = new THREE.Vector3();
+    const down = new THREE.Vector3(0, -1, 0);
+    const sampleY = (x, z) => {
+      origin.set(x, 85, z);
+      raycaster.set(origin, down);
+      return Math.max(1.12, raycaster.intersectObject(dunesMesh, false)[0]?.point.y ?? -99);
+    };
+    const stripGeo = (g) => {
+      const n = g.toNonIndexed();
+      g.dispose();
+      for (const a of Object.keys(n.attributes)) if (a !== 'position') n.deleteAttribute(a);
+      return n;
+    };
+    const addRamp = (x1, y1, z1, x2, y2, z2, outGeos) => {
+      const dx = x2 - x1, dy = y2 - y1, dz = z2 - z1;
+      const lenXZ = Math.hypot(dx, dz), fullLen = Math.hypot(lenXZ, dy);
+      const r = stripGeo(new THREE.BoxGeometry(1.45, 0.14, fullLen + 0.6));
+      r.rotateX(-Math.atan2(dy, lenXZ));
+      r.rotateY(Math.atan2(dx, dz));
+      r.translate((x1 + x2) * 0.5, (y1 + y2) * 0.5 - 0.05, (z1 + z2) * 0.5);
+      outGeos.push(r);
+    };
+
+    const climbGeos = [];
+    const groundedVisual = [];
+    const windmillStarts = [];
+    const clearZones = [];
+    const obsRay = new THREE.Raycaster();
+    const pFrom = new THREE.Vector3();
+    const pTo = new THREE.Vector3();
+    const rDir = new THREE.Vector3();
+    const dirs = [[5.0, 0], [-5.0, 0], [0, 5.0], [0, -5.0], [3.6, 3.6], [-3.6, 3.6], [3.6, -3.6], [-3.6, -3.6]];
+
+    for (const w of windmillGeos) {
+      w.geo.computeBoundingBox();
+      const bb = w.geo.boundingBox;
+      const cx = (bb.min.x + bb.max.x) * 0.5;
+      const cz = (bb.min.z + bb.max.z) * 0.5;
+      const gy = sampleY(cx, cz);
+      const deltaY = (gy - 0.16) - bb.min.y;
+      w.geo.translate(0, deltaY, 0);
+      groundedVisual.push(w.geo);
+      clearZones.push({ x: cx, z: cz });
+
+      const standY = bb.min.y + deltaY + 5.00;
+      const pad = stripGeo(new THREE.CylinderGeometry(0.75, 0.75, 0.14, 8));
+      pad.translate(cx, standY - 0.07, cz);
+      climbGeos.push(pad);
+
+      // Pick off-road, obstacle-free, lowest-slope side (checks forward & reverse rays so backfaces can't hide cliffs)
+      let bestDir = dirs[0];
+      let bestScore = Infinity;
+      for (const [dx, dz] of dirs) {
+        if (queryRoadY && (queryRoadY(cx + dx, cz + dz) !== null || queryRoadY(cx + dx * 0.5, cz + dz * 0.5) !== null)) continue;
+        const sy = sampleY(cx + dx, cz + dz);
+        let blocked = false;
+        for (const hOff of [0.45, 0.85]) {
+          pFrom.set(cx + dx, sy + hOff, cz + dz);
+          pTo.set(cx, standY + hOff, cz);
+          rDir.subVectors(pTo, pFrom);
+          const dist = rDir.length();
+          rDir.normalize();
+          obsRay.set(pFrom, rDir);
+          obsRay.far = dist;
+          if (obsRay.intersectObjects(this.obstacleMeshes, false).length) { blocked = true; break; }
+          rDir.negate();
+          obsRay.set(pTo, rDir);
+          if (obsRay.intersectObjects(this.obstacleMeshes, false).length) { blocked = true; break; }
+        }
+        const score = (blocked ? 1000 : 0) + sy;
+        if (score < bestScore) { bestScore = score; bestDir = [dx, dz]; }
+      }
+      const [ox, oz] = bestDir;
+      const len = Math.hypot(ox, oz) || 1;
+      const startY = sampleY(cx + ox, cz + oz);
+      addRamp(cx + ox, startY, cz + oz, cx + (ox / len) * 0.55, standY, cz + (oz / len) * 0.55, climbGeos);
+      windmillStarts.push({ x: cx + ox, y: startY, z: cz + oz, cx, cz, standY });
+    }
+
+    if (groundedVisual.length) {
+      const mat = windmillGeos[0].mat;
+      const merged = groundedVisual.length === 1 ? groundedVisual[0] : mergeGeometries(groundedVisual, false);
+      if (groundedVisual.length > 1) groundedVisual.forEach((g) => g.dispose());
+      if (merged) {
+        const mesh = new THREE.Mesh(merged, mat);
+        mesh.name = 'Track6_windmills_grounded';
+        mesh.castShadow = true;
+        mesh.receiveShadow = true;
+        mesh.matrixAutoUpdate = false;
+        mesh.updateMatrix();
+        this.group.add(mesh);
+        this._disposables.push(merged);
+      }
+    }
+
+    // Add gentle balcony->dome-peak climb slopes for the 4 Round Houses ("gol gol ghar")
+    const roundMesh = trackResults.find((r) => r.cls.isGround && r.matName === 'tracks_props_04')?.mesh;
+    if (roundMesh) {
+      const pos = roundMesh.geometry.attributes.position;
+      const buckets = [];
+      for (let i = 0; i < pos.count; i++) {
+        const vx = pos.getX(i), vy = pos.getY(i), vz = pos.getZ(i);
+        let b = buckets.find((it) => Math.hypot(it.px - vx, it.pz - vz) < 8.5);
+        if (!b) { b = { px: vx, py: vy, pz: vz, minY: vy }; buckets.push(b); }
+        if (vy > b.py) { b.py = vy; b.px = vx; b.pz = vz; }
+        if (vy < b.minY) b.minY = vy;
+      }
+      for (const b of buckets) {
+        clearZones.push({ x: b.px, z: b.pz });
+        addRamp(b.px + 2.3, b.minY + 1.85, b.pz, b.px, b.py - 0.06, b.pz, climbGeos);
+      }
+    }
+
+    if (climbGeos.length) {
+      const climbMerged = climbGeos.length === 1 ? climbGeos[0] : mergeGeometries(climbGeos, false);
+      if (climbGeos.length > 1) climbGeos.forEach((g) => g.dispose());
+      if (climbMerged) {
+        const climbMesh = new THREE.Mesh(climbMerged);
+        climbMesh.name = 'Track6_climbable_ramps';
+        climbMesh.visible = false;
+        climbMesh.userData.windmillStarts = windmillStarts;
+        climbMesh.matrixAutoUpdate = false;
+        climbMesh.updateMatrix();
+        this.group.add(climbMesh);
+        this.groundMeshes.push(climbMesh);
+        this._disposables.push(climbMerged);
+      }
+    }
+    return clearZones;
+  }
+
+  _mountPersianCity(sceneObj, sandMat = null) {
     const { scale, yaw, centerX, baseY, centerZ, rawCenterX, rawGroundTopY, rawCenterZ } = PERSIAN_SPEC;
     const cosY = Math.cos(yaw);
     const sinY = Math.sin(yaw);
@@ -654,7 +999,7 @@ export class CityExpansion {
       return { isGround: false, isVisualClutter, isShadowCaster, isThinSheet };
     });
 
-    this._buildMergedDesertTerrain(desertMat);
+    this._buildMergedDesertTerrain(sandMat || desertMat);
 
     this._districtBoxes.persian = {
       minX: 429,
@@ -712,18 +1057,19 @@ export class CityExpansion {
           y = Math.max(1.32, y * (1 - sw * 0.35) + 1.35 * (sw * 0.35));
         }
       } else if (wx > 498 || !inCityZ) {
-        // Rounded N/E/S outer dune skirt curving smoothly down below sea level
-        const dx = Math.max(0, wx - 498);
-        const dz = wz < 426 ? (426 - wz) : (wz > 496 ? wz - 496 : 0);
+        // Rounded, wind-sculpted N/E/S outer dune skirt curving organically below sea level (no boxy edge)
+        const shoreNoise = 3.6 * Math.sin(wx * 0.08 + wz * 0.06) + 2.4 * Math.cos(wz * 0.10 - wx * 0.07);
+        const dx = Math.max(0, wx - (496 + shoreNoise));
+        const dz = wz < 426 ? Math.max(0, (426 + shoreNoise * 0.6) - wz) : (wz > 496 ? Math.max(0, wz - (496 + shoreNoise * 0.6)) : 0);
         const dist = Math.hypot(dx, dz);
-        const td = THREE.MathUtils.clamp(dist / 18, 0, 1);
+        const td = THREE.MathUtils.clamp(dist / 20, 0, 1);
         const sd = td * td * (3 - 2 * td);
         const ripple = 0.14 * Math.sin(wx * 0.21) * Math.cos(wz * 0.23) * (1 - td);
         y = baseY * (1 - sd) + (-1.95) * sd + ripple;
       }
 
       pos.setY(i, y);
-      uv.setXY(i, (wx - minX) / 28, (wz - minZ) / 28);
+      uv.setXY(i, wx / 14, wz / 14);
     }
     pos.needsUpdate = true;
     uv.needsUpdate = true;
@@ -731,22 +1077,10 @@ export class CityExpansion {
 
     let groundMat;
     if (desertMat) {
-      groundMat = desertMat.clone();
-      if (groundMat.map) {
-        groundMat.map = desertMat.map.clone();
-        groundMat.map.wrapS = THREE.RepeatWrapping;
-        groundMat.map.wrapT = THREE.RepeatWrapping;
-        groundMat.map.repeat.set(1, 1);
-        groundMat.map.offset.set(0, 0);
-        groundMat.map.anisotropy = Math.min(2, this.maxAnisotropy);
-        groundMat.map.needsUpdate = true;
-      }
-      groundMat.roughness = 0.94;
-      groundMat.metalness = 0.02;
-      groundMat.side = THREE.FrontSide;
-      groundMat.needsUpdate = true;
+      groundMat = desertMat;
     } else {
       groundMat = new THREE.MeshStandardMaterial({ color: 0xa58359, roughness: 0.94, metalness: 0.02 });
+      this._disposables.push(groundMat);
     }
 
     const mesh = new THREE.Mesh(geo, groundMat);
@@ -758,8 +1092,7 @@ export class CityExpansion {
     mesh.updateMatrix();
     this.group.add(mesh);
     this.groundMeshes.push(mesh);
-    this._disposables.push(geo, groundMat);
-    if (groundMat.map) this._disposables.push(groundMat.map);
+    this._disposables.push(geo);
   }
 
   _ingestMergedDistrict(sceneObj, tag, classifyFn) {
@@ -790,6 +1123,14 @@ export class CityExpansion {
         bucket = { mat, matName, cls, geos: [] };
         buckets.set(key, bucket);
       }
+      if (cls.scalePivot) {
+        const { px, py, pz, s } = cls.scalePivot;
+        const pos = baked.attributes.position;
+        for (let i = 0; i < pos.count; i++) {
+          pos.setXYZ(i, px + (pos.getX(i) - px) * s, py + (pos.getY(i) - py) * s, pz + (pos.getZ(i) - pz) * s);
+        }
+        pos.needsUpdate = true;
+      }
       if (cls.clampMinY !== null && cls.clampMinY !== undefined) {
         const pos = baked.attributes.position;
         for (let i = 0; i < pos.count; i++) {
@@ -804,62 +1145,66 @@ export class CityExpansion {
     });
 
     for (const bucket of buckets.values()) {
-      if (!bucket.geos.length) continue;
-      const mergedGeo = bucket.geos.length === 1
-        ? bucket.geos[0]
-        : mergeGeometries(bucket.geos, false);
-
-      if (bucket.geos.length > 1) {
-        for (let i = 0; i < bucket.geos.length; i++) bucket.geos[i].dispose();
-      }
-      if (!mergedGeo) continue;
-      if (bucket.cls.smoothNormals) {
-        smoothSharedVertexNormals(mergedGeo);
-      }
-
-      const { mat, matName, cls } = bucket;
-      mat.depthWrite = true;
-      mat.transparent = false;
-      if (matName.includes('alpha_atlas') || matName.includes('fence') || matName.includes('wire') || matName.includes('lattice')) {
-        mat.alphaTest = Math.max(mat.alphaTest || 0, 0.36);
-      }
-      mat.side = (cls.isThinSheet || cls.isDoubleSided) ? THREE.DoubleSide : THREE.FrontSide;
-      mat.roughness = Math.max(mat.roughness ?? 0.85, 0.72);
-      if (mat.map && mat.map.anisotropy > 2) mat.map.anisotropy = 2;
-      else if (mat.map && mat.map.anisotropy < Math.min(2, this.maxAnisotropy)) {
-        mat.map.anisotropy = Math.min(2, this.maxAnisotropy);
-      }
-      mat.needsUpdate = true;
-
-      const mesh = new THREE.Mesh(mergedGeo, mat);
-      mesh.name = `${tag}_${matName || 'part'}`;
-      mesh.castShadow = cls.isShadowCaster;
-      mesh.receiveShadow = true;
-      mesh.matrixAutoUpdate = false;
-      mesh.updateMatrix();
-
-      this.group.add(mesh);
-      this._disposables.push(mergedGeo);
-      created.push({ mesh, geo: mergedGeo, matName, cls });
-      if (cls.isGround) {
-        this.groundMeshes.push(mesh);
-        if (cls.extractCliffCollider) {
-          const cliffGeo = buildSteepCliffColliderGeometry(mergedGeo, 0.72);
-          if (cliffGeo) {
-            const cliffCollider = new THREE.Mesh(cliffGeo);
-            cliffCollider.name = `${mesh.name}_cliffCollider`;
-            cliffCollider.matrixAutoUpdate = false;
-            cliffCollider.updateMatrix();
-            cliffCollider.updateMatrixWorld(true);
-            this.obstacleMeshes.push(cliffCollider);
-            this._disposables.push(cliffGeo);
-          }
-        }
-      } else if (!cls.isVisualClutter) {
-        this.obstacleMeshes.push(mesh);
-      }
+      this._emitMergedBucket(tag, bucket, created);
     }
     return created;
+  }
+
+  _emitMergedBucket(tag, bucket, created = null) {
+    if (!bucket.geos.length) return;
+    const mergedGeo = bucket.geos.length === 1
+      ? bucket.geos[0]
+      : mergeGeometries(bucket.geos, false);
+
+    if (bucket.geos.length > 1) {
+      for (let i = 0; i < bucket.geos.length; i++) bucket.geos[i].dispose();
+    }
+    if (!mergedGeo) return;
+    if (bucket.cls.smoothNormals) {
+      smoothSharedVertexNormals(mergedGeo);
+    }
+
+    const { mat, matName, cls } = bucket;
+    mat.depthWrite = true;
+    mat.transparent = false;
+    if (matName.includes('alpha_atlas') || matName.includes('fence') || matName.includes('wire') || matName.includes('lattice')) {
+      mat.alphaTest = Math.max(mat.alphaTest || 0, 0.36);
+    }
+    mat.side = (cls.isThinSheet || cls.isDoubleSided) ? THREE.DoubleSide : THREE.FrontSide;
+    mat.roughness = Math.max(mat.roughness ?? 0.85, 0.72);
+    if (mat.map && mat.map.anisotropy > 2) mat.map.anisotropy = 2;
+    else if (mat.map && mat.map.anisotropy < Math.min(2, this.maxAnisotropy)) {
+      mat.map.anisotropy = Math.min(2, this.maxAnisotropy);
+    }
+    mat.needsUpdate = true;
+
+    const mesh = new THREE.Mesh(mergedGeo, mat);
+    mesh.name = `${tag}_${matName || 'part'}`;
+    mesh.castShadow = cls.isShadowCaster;
+    mesh.receiveShadow = true;
+    mesh.matrixAutoUpdate = false;
+    mesh.updateMatrix();
+
+    this.group.add(mesh);
+    this._disposables.push(mergedGeo);
+    if (created) created.push({ mesh, geo: mergedGeo, matName, cls });
+    if (cls.isGround) {
+      this.groundMeshes.push(mesh);
+      if (cls.extractCliffCollider) {
+        const cliffGeo = buildSteepCliffColliderGeometry(mergedGeo, 0.72);
+        if (cliffGeo) {
+          const cliffCollider = new THREE.Mesh(cliffGeo);
+          cliffCollider.name = `${mesh.name}_cliffCollider`;
+          cliffCollider.matrixAutoUpdate = false;
+          cliffCollider.updateMatrix();
+          cliffCollider.updateMatrixWorld(true);
+          this.obstacleMeshes.push(cliffCollider);
+          this._disposables.push(cliffGeo);
+        }
+      }
+    } else if (!cls.isVisualClutter) {
+      this.obstacleMeshes.push(mesh);
+    }
   }
 
   /**

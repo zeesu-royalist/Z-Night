@@ -216,14 +216,16 @@ function buildCoastalEnvironment(city, seaLevel) {
   const groundY = new Float32Array(total);
   const hasGround = new Uint8Array(total);
   const hasObstacle = new Uint8Array(total);
+  const isIslandCell = new Uint8Array(total);
 
   for (let iz = 0; iz < nz; iz++) {
     const z = minZ + iz * step;
     for (let ix = 0; ix < nx; ix++) {
       const x = minX + ix * step;
       const idx = iz * nx + ix;
+      if (city.isIslandPoint?.(x, z)) isIslandCell[idx] = 1;
       const gy = city.getGroundHeight(x, z, 75);
-      if (gy !== null && gy >= seaLevel - 0.05) {
+      if (gy !== null && gy >= seaLevel + 0.12) {
         hasGround[idx] = 1;
         groundY[idx] = gy;
       } else if (city.obstacleBVH && city.obstacleBVH.raycast(x, 75, z, 0, -1, 0, 0, 80, city._hit) && city._hit.y >= seaLevel - 0.05) {
@@ -304,11 +306,12 @@ function buildCoastalEnvironment(city, seaLevel) {
       if (isSea[i]) continue;
       let maxY = groundY[i];
       let seaCount = 0;
+      const maxCurbLift = (minX + ix * step) < 242 ? 0.28 : 0.0;
       for (let oz = -1; oz <= 1; oz++) {
         for (let ox = -1; ox <= 1; ox++) {
           const nb = (iz + oz) * nx + (ix + ox);
           if (!isSea[nb]) {
-            if (groundY[nb] > maxY && groundY[nb] - groundY[i] < 1.2) {
+            if (maxCurbLift > 0 && groundY[nb] > maxY && groundY[nb] - groundY[i] < maxCurbLift) {
               maxY = groundY[nb];
             }
           } else {
@@ -341,11 +344,13 @@ function buildCoastalEnvironment(city, seaLevel) {
   const distToLand = new Float32Array(total).fill(1e6);
   const anchorY = new Float32Array(total);
   const anchorCorner = new Float32Array(total);
+  const anchorIsland = new Uint8Array(total);
   for (let i = 0; i < total; i++) {
     if (!isSea[i]) {
       distToLand[i] = 0;
       anchorY[i] = rimAnchorY[i];
       anchorCorner[i] = cornerScore[i];
+      anchorIsland[i] = isIslandCell[i];
     }
   }
 
@@ -357,17 +362,19 @@ function buildCoastalEnvironment(city, seaLevel) {
       let bestD = distToLand[i];
       let bestY = anchorY[i];
       let bestC = anchorCorner[i];
+      let bestIsl = anchorIsland[i];
       let nd = distToLand[i - 1] + step;
-      if (nd < bestD) { bestD = nd; bestY = anchorY[i - 1]; bestC = anchorCorner[i - 1]; }
+      if (nd < bestD) { bestD = nd; bestY = anchorY[i - 1]; bestC = anchorCorner[i - 1]; bestIsl = anchorIsland[i - 1]; }
       nd = distToLand[i - nx] + step;
-      if (nd < bestD) { bestD = nd; bestY = anchorY[i - nx]; bestC = anchorCorner[i - nx]; }
+      if (nd < bestD) { bestD = nd; bestY = anchorY[i - nx]; bestC = anchorCorner[i - nx]; bestIsl = anchorIsland[i - nx]; }
       nd = distToLand[i - nx - 1] + dDiag;
-      if (nd < bestD) { bestD = nd; bestY = anchorY[i - nx - 1]; bestC = anchorCorner[i - nx - 1]; }
+      if (nd < bestD) { bestD = nd; bestY = anchorY[i - nx - 1]; bestC = anchorCorner[i - nx - 1]; bestIsl = anchorIsland[i - nx - 1]; }
       nd = distToLand[i - nx + 1] + dDiag;
-      if (nd < bestD) { bestD = nd; bestY = anchorY[i - nx + 1]; bestC = anchorCorner[i - nx + 1]; }
+      if (nd < bestD) { bestD = nd; bestY = anchorY[i - nx + 1]; bestC = anchorCorner[i - nx + 1]; bestIsl = anchorIsland[i - nx + 1]; }
       distToLand[i] = bestD;
       anchorY[i] = bestY;
       anchorCorner[i] = bestC;
+      anchorIsland[i] = bestIsl;
     }
   }
   for (let iz = nz - 2; iz >= 1; iz--) {
@@ -377,17 +384,19 @@ function buildCoastalEnvironment(city, seaLevel) {
       let bestD = distToLand[i];
       let bestY = anchorY[i];
       let bestC = anchorCorner[i];
+      let bestIsl = anchorIsland[i];
       let nd = distToLand[i + 1] + step;
-      if (nd < bestD) { bestD = nd; bestY = anchorY[i + 1]; bestC = anchorCorner[i + 1]; }
+      if (nd < bestD) { bestD = nd; bestY = anchorY[i + 1]; bestC = anchorCorner[i + 1]; bestIsl = anchorIsland[i + 1]; }
       nd = distToLand[i + nx] + step;
-      if (nd < bestD) { bestD = nd; bestY = anchorY[i + nx]; bestC = anchorCorner[i + nx]; }
+      if (nd < bestD) { bestD = nd; bestY = anchorY[i + nx]; bestC = anchorCorner[i + nx]; bestIsl = anchorIsland[i + nx]; }
       nd = distToLand[i + nx + 1] + dDiag;
-      if (nd < bestD) { bestD = nd; bestY = anchorY[i + nx + 1]; bestC = anchorCorner[i + nx + 1]; }
+      if (nd < bestD) { bestD = nd; bestY = anchorY[i + nx + 1]; bestC = anchorCorner[i + nx + 1]; bestIsl = anchorIsland[i + nx + 1]; }
       nd = distToLand[i + nx - 1] + dDiag;
-      if (nd < bestD) { bestD = nd; bestY = anchorY[i + nx - 1]; bestC = anchorCorner[i + nx - 1]; }
+      if (nd < bestD) { bestD = nd; bestY = anchorY[i + nx - 1]; bestC = anchorCorner[i + nx - 1]; bestIsl = anchorIsland[i + nx - 1]; }
       distToLand[i] = bestD;
       anchorY[i] = bestY;
       anchorCorner[i] = bestC;
+      anchorIsland[i] = bestIsl;
     }
   }
 
@@ -463,6 +472,11 @@ function buildCoastalEnvironment(city, seaLevel) {
       }
       const x = minX + ix * step;
       const z = minZ + iz * step;
+      if (anchorIsland[i]) {
+        if (isSea[i]) rawY[i] = city.getGroundHeight(x, z, 75) ?? SEA_FLOOR_Y;
+        continue;
+      }
+
       const corridor = sampleExpansionSandCorridor(x, z);
       if (distToLand[i] > 46 && (!corridor || !corridor.active)) continue;
 
@@ -485,7 +499,8 @@ function buildCoastalEnvironment(city, seaLevel) {
         rawY[i] = rimAnchorY[i] - 0.015;
       } else {
         const d = distToLand[i];
-        const baseY = d <= step * 1.5 ? anchorY[i] : smoothAnchorY[i];
+        const sMix = Math.max(0, Math.min(1, (d - step * 1.5) / 8.0));
+        const baseY = THREE.MathUtils.lerp(anchorY[i], smoothAnchorY[i], sMix);
         const isDesert = x >= 242 && z >= 340;
         const isHighCoast = baseY > 5.2 && !nearAirport;
         const cornerWeight = Math.max(0, Math.min(1, (anchorCorner[i] - 0.56) * 4.5));
@@ -528,13 +543,12 @@ function buildCoastalEnvironment(city, seaLevel) {
             // Mountain spurs bulge outward near t=0.25..0.6 before cascading into the bay
             relief = (ridgeA * 0.65 + ridgeB * 0.35) * peakAmp * Math.sin(Math.pow(t, 0.72) * Math.PI);
           } else {
-            // Soft wide sandy beach berm before dipping beneath surf
-            const beachCrown = Math.sin(t * Math.PI) * 0.22;
-            const sandDune = Math.sin(x * 0.12 + z * 0.10) * 0.08 * Math.sin(t * Math.PI);
-            relief = beachCrown + sandDune;
+            // Strictly monotonic sandy beach slope into surf (zero sandbar dips that trap water inland)
+            const dryRelief = Math.max(0, Math.min(1, (baseY - (seaLevel + 0.35)) * 0.6));
+            relief = Math.sin(x * 0.12 + z * 0.10) * 0.06 * Math.sin(t * Math.PI) * dryRelief;
           }
 
-          rawY[i] = THREE.MathUtils.lerp(baseY - 0.055, SEA_FLOOR_Y, ease) + relief;
+          rawY[i] = THREE.MathUtils.lerp(baseY - 0.015, SEA_FLOOR_Y, ease) + relief;
         }
 
         if (corridor && corridor.bankW > 0) {
@@ -767,8 +781,8 @@ function buildCoastalEnvironment(city, seaLevel) {
     mesh.updateMatrix();
   }
 
-  // Bake compact 256x256 GPU coast depth & shoreline proximity texture for photoreal water shading
-  const mapRes = 256;
+  // Bake crisp 512x512 (~2m) GPU coast depth & shoreline mask so water never leaks under terrain
+  const mapRes = 512;
   const coastData = new Uint8Array(mapRes * mapRes * 4);
   const spanX = maxX - minX || 1;
   const spanZ = maxZ - minZ || 1;
@@ -935,15 +949,21 @@ export class OceanSystem {
       vertexShader: `
         #include <fog_pars_vertex>
         uniform float uTime;
+        uniform sampler2D uCoastMap;
+        uniform vec4 uCoastBounds;
         varying vec3 vWorldPos;
         varying float vWaveH;
 
         void main() {
           vec4 wp = modelMatrix * vec4(position, 1.0);
-          float h =
+          vec2 vUv = (wp.xz - uCoastBounds.xy) * uCoastBounds.zw;
+          float vIn = step(0.0, vUv.x) * step(vUv.x, 1.0) * step(0.0, vUv.y) * step(vUv.y, 1.0);
+          float coastDepth = mix(1.0, texture2D(uCoastMap, clamp(vUv, 0.002, 0.998)).r, vIn);
+          float h = (
             sin(wp.x * 0.24 + wp.z * 0.16 + uTime * 1.25) * 0.040 +
             cos(wp.z * 0.34 - wp.x * 0.21 + uTime * 1.55) * 0.028 +
-            sin((wp.x - wp.z) * 0.46 + uTime * 1.95) * 0.014;
+            sin((wp.x - wp.z) * 0.46 + uTime * 1.95) * 0.014
+          ) * smoothstep(0.02, 0.24, coastDepth);
           wp.y += h;
           vWorldPos = wp.xyz;
           vWaveH = h;
@@ -982,7 +1002,7 @@ export class OceanSystem {
           float shoreBand = mix(0.0, coastSample.g, inBounds);
           float landMask = mix(0.0, coastSample.b, inBounds);
 
-          if (landMask > 0.72 && depthNorm < 0.03) discard;
+          if (landMask > 0.55 && depthNorm < 0.05) discard;
 
           vec2 uv1 = vWorldPos.xz * 0.14 + vec2(uTime * 0.020, uTime * 0.014);
           vec2 rotXz = vec2(

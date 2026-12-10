@@ -130,8 +130,7 @@ export class IslandManager {
     const pos = geo.attributes.position;
     const colors = new Float32Array(pos.count * 3);
 
-    const colSeabed = new THREE.Color(0x5b827d);
-    const colSand = new THREE.Color(0xdcc38e);
+    const colSeabed = new THREE.Color(0x4f766a);
     const colMeadow = new THREE.Color(0x74884c);
     const colMoss = new THREE.Color(0x5e6e3e);
     const colRock = new THREE.Color(0x7e7463);
@@ -166,24 +165,20 @@ export class IslandManager {
       y = THREE.MathUtils.lerp(Math.max(0.72, y), 0.90, meadowPad * 0.85);
       y += Math.sin(wx * 0.55) * Math.cos(wz * 0.52) * 0.04 * (1 - meadowPad * 0.75);
 
-      if (rad > 0.66 && rad <= 0.84) {
-        const bt = (rad - 0.66) / 0.18;
-        const bs = bt * bt * (3 - 2 * bt);
-        y = THREE.MathUtils.lerp(y, 0.70, bs);
-      } else if (rad > 0.84) {
-        const dt = Math.min(1, (rad - 0.84) / 0.14);
+      if (rad > 0.74) {
+        const dt = Math.min(1, (rad - 0.74) / 0.24);
         const ds = dt * dt * (3 - 2 * dt);
-        y = THREE.MathUtils.lerp(0.70, -1.25, ds);
+        y = THREE.MathUtils.lerp(y, -1.25, ds);
       }
 
       pos.setY(i, y);
 
-      if (y < 0.48) {
-        const t = Math.max(0, Math.min(1, (y + 1.25) / 1.73));
-        tmpCol.copy(colSeabed).lerp(colSand, t);
-      } else if (y < 0.86) {
-        const t = Math.max(0, Math.min(1, (y - 0.48) / 0.38));
-        tmpCol.copy(colSand).lerp(colMeadow, t * 0.60);
+      if (y < 0.56) {
+        const t = Math.max(0, Math.min(1, (y + 1.25) / 1.81));
+        tmpCol.copy(colSeabed).lerp(colMoss, t);
+      } else if (y < 0.92) {
+        const t = Math.max(0, Math.min(1, (y - 0.56) / 0.36));
+        tmpCol.copy(colMoss).lerp(colMeadow, t);
       } else if (y < 1.50) {
         const t = Math.max(0, Math.min(1, (y - 0.92) / 0.58));
         tmpCol.copy(colMeadow).lerp(colMoss, t);
@@ -351,18 +346,18 @@ export class IslandManager {
     if (!gltf?.scene || !city || this._resident) return;
 
     const candidates = [
-      [414.2, 5.2],
-      [412.6, 7.0],
-      [406.0, 9.2],
-      [413.5, 4.0]
+      [413.0, 4.8],
+      [412.2, 4.0],
+      [411.5, 5.4],
+      [396.5, -4.5]
     ];
-    let spawnX = 414.2;
-    let spawnZ = 5.2;
-    let spawnY = 0.72;
+    let spawnX = 413.0;
+    let spawnZ = 4.8;
+    let spawnY = 0.88;
     for (let i = 0; i < candidates.length; i++) {
       const [cx, cz] = candidates[i];
       const gy = city.getGroundHeight(cx, cz, 12);
-      if (gy !== null && gy >= 0.62 && gy <= 0.92) {
+      if (gy !== null && gy >= 0.70 && gy <= 1.20) {
         spawnX = cx;
         spawnZ = cz;
         spawnY = gy;

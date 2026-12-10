@@ -537,7 +537,8 @@ export class Game {
       {
         industrial: assets.get('industrial_map'),
         track6: assets.get('track6_map'),
-        persian: assets.get('persian_map')
+        persian: assets.get('persian_map'),
+        treeModel: assets.get('island_d1')
       },
       this.renderer.maxAnisotropy
     );
