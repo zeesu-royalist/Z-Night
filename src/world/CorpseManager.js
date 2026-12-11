@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 
-const TARGET_CORPSES = 2600;
+const TARGET_CORPSES = 5000;
 const VISIBLE_RADIUS_SQ = 66 * 66;
 const STREAM_STEP_SQ = 6 * 6;
 const GRID_CELL = 32;
@@ -301,22 +301,20 @@ export class CorpseManager {
     ];
     for (const es of earlySpots) tryAddSpot(es.x, es.z);
 
-    // 2. Heavy clusters beside abandoned cars (~50% of all corpses)
-    if (this.carManager?.cars?.length) {
-      const cars = this.carManager.cars;
-      const indices = cars.map((_, i) => i);
-      for (let i = indices.length - 1; i > 0; i--) {
+    const shuffle = (arr) => {
+      for (let i = arr.length - 1; i > 0; i--) {
         const j = Math.floor(this._rand() * (i + 1));
-        [indices[i], indices[j]] = [indices[j], indices[i]];
+        [arr[i], arr[j]] = [arr[j], arr[i]];
       }
+    };
 
-      const carBodyQuota = Math.floor(TARGET_CORPSES * 0.50);
-      for (let i = 0; i < indices.length && spots.length < carBodyQuota; i++) {
-        const c = cars[indices[i]];
+    const spawnCarClusters = (carList, quota) => {
+      for (let i = 0; i < carList.length && spots.length < quota; i++) {
+        const c = carList[i];
         const cp = c.group.position;
         const r = this._rand();
         const clusterSize = r > 0.78 ? 3 : (r > 0.35 ? 2 : 1);
-        for (let m = 0; m < clusterSize && spots.length < carBodyQuota; m++) {
+        for (let m = 0; m < clusterSize && spots.length < quota; m++) {
           const side = this._rand() > 0.5 ? 1 : -1;
           const offsetSide = c.halfWidth + 0.36 + this._rand() * 0.60;
           const offsetFwd = (this._rand() - 0.5) * (c.halfLength * 1.5);
@@ -328,21 +326,33 @@ export class CorpseManager {
           );
         }
       }
+    };
+
+    // 2. Heavy clusters beside abandoned cars (~48% of all corpses, prioritizing Casa vehicles first)
+    if (this.carManager?.cars?.length) {
+      const cars = this.carManager.cars;
+      const casaCars = [];
+      const otherCars = [];
+      for (let i = 0; i < cars.length; i++) {
+        const p = cars[i].group.position;
+        if (this.city.getExpansionZone?.(p.x, p.z) === 'casa') casaCars.push(cars[i]);
+        else otherCars.push(cars[i]);
+      }
+      shuffle(casaCars);
+      shuffle(otherCars);
+
+      spawnCarClusters(casaCars, spots.length + 600);
+      const carBodyQuota = Math.floor(TARGET_CORPSES * 0.44);
+      spawnCarClusters(otherCars, carBodyQuota);
     }
 
-    // 3. Dense citywide street, intersection, plaza & alley sweep (downtown core prioritized first)
+    // 3. Dense citywide street, intersection, plaza & alley sweep (downtown core + Casa City)
     const b = this.city.boundingBox;
     const coreBox = {
       minX: Math.max(b.min.x + 8, -220),
       maxX: Math.min(b.max.x - 8, 220),
       minZ: Math.max(b.min.z + 8, -300),
       maxZ: Math.min(b.max.z - 8, 200)
-    };
-    const shuffle = (arr) => {
-      for (let i = arr.length - 1; i > 0; i--) {
-        const j = Math.floor(this._rand() * (i + 1));
-        [arr[i], arr[j]] = [arr[j], arr[i]];
-      }
     };
     const cands = [];
     for (let gx = coreBox.minX; gx <= coreBox.maxX; gx += 4.6) {
@@ -352,6 +362,31 @@ export class CorpseManager {
     }
     shuffle(cands);
 
+    const casaInnerCands = [];
+    const casaEdgeCands = [];
+    const casaOpenCands = [];
+    const bvh = this.city.obstacleBVH;
+    for (let gx = Math.max(b.min.x + 8, -1380); gx <= Math.min(b.max.x - 8, -40); gx += 3.0) {
+      for (let gz = Math.max(b.min.z + 8, -1440); gz <= Math.min(b.max.z - 8, 140); gz += 3.0) {
+        const x = gx + (this._rand() - 0.5) * 2.2;
+        const z = gz + (this._rand() - 0.5) * 2.2;
+        if (this.city.getExpansionZone?.(x, z) !== 'casa') continue;
+        let nearWalls = 0;
+        if (bvh) {
+          if (bvh.raycast(x, 1.8, z, 1, 0, 0, 0, 22, this._hit)) nearWalls++;
+          if (bvh.raycast(x, 1.8, z, -1, 0, 0, 0, 22, this._hit)) nearWalls++;
+          if (bvh.raycast(x, 1.8, z, 0, 0, 1, 0, 22, this._hit)) nearWalls++;
+          if (bvh.raycast(x, 1.8, z, 0, 0, -1, 0, 22, this._hit)) nearWalls++;
+        }
+        if (nearWalls >= 2) casaInnerCands.push({ x, z });
+        else if (nearWalls === 1) casaEdgeCands.push({ x, z });
+        else casaOpenCands.push({ x, z });
+      }
+    }
+    shuffle(casaInnerCands);
+    shuffle(casaEdgeCands);
+    shuffle(casaOpenCands);
+
     const outerCands = [];
     for (let gx = b.min.x + 8; gx <= b.max.x - 8; gx += 7.5) {
       for (let gz = b.min.z + 8; gz <= b.max.z - 8; gz += 7.5) {
@@ -359,6 +394,7 @@ export class CorpseManager {
         const z = gz + (this._rand() - 0.5) * 5.0;
         if (x >= coreBox.minX && x <= coreBox.maxX && z >= coreBox.minZ && z <= coreBox.maxZ) continue;
         if (this.city.isIslandPoint?.(x, z)) continue;
+        if (this.city.getExpansionZone?.(x, z) === 'casa') continue;
         outerCands.push({ x, z });
       }
     }
@@ -378,6 +414,9 @@ export class CorpseManager {
         }
       }
     };
+    fillFromList(casaInnerCands, spots.length + 1250);
+    fillFromList(casaEdgeCands, spots.length + 220);
+    fillFromList(casaOpenCands, spots.length + 110);
     fillFromList(cands, coreQuota);
     fillFromList(outerCands, TARGET_CORPSES);
     fillFromList(cands, TARGET_CORPSES);
@@ -469,6 +508,7 @@ export class CorpseManager {
   }
 
   _isFlatOpenSpot(x, groundY, z) {
+    if (groundY < 0.72) return false;
     // Reject car footprint overlaps
     if (this.carManager?.carGrid) {
       const cx = Math.floor(x / this.carManager.carCellSize);

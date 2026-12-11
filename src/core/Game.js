@@ -17,6 +17,8 @@ import { HelicopterManager } from '../world/HelicopterManager.js';
 import { PlaneManager } from '../world/PlaneManager.js';
 import { FoodManager } from '../world/FoodManager.js';
 import { MedicineManager } from '../world/MedicineManager.js';
+import { MedicineBoxMission } from '../world/MedicineBoxMission.js';
+import { UndergroundLab } from '../world/UndergroundLab.js';
 import { CorpseManager } from '../world/CorpseManager.js';
 import { ZombieManager } from '../world/ZombieManager.js';
 import { AnimalManager } from '../world/AnimalManager.js';
@@ -70,6 +72,7 @@ export class Game {
       waterVignette: document.getElementById('water-vignette'),
       damageVignette: document.getElementById('damage-vignette'),
       gameoverOverlay: document.getElementById('gameover-overlay'),
+      gameoverKicker: document.getElementById('gameover-kicker'),
       gameoverTitle: document.getElementById('gameover-title'),
       gameoverStats: document.getElementById('gameover-stats'),
       respawnBtn: document.getElementById('respawn-btn'),
@@ -89,7 +92,9 @@ export class Game {
       heroineDist: document.getElementById('heroine-dist'),
       heroineDialogue: document.getElementById('heroine-dialogue'),
       heroineDialogueSpeaker: document.getElementById('heroine-dialogue-speaker'),
-      heroineDialogueText: document.getElementById('heroine-dialogue-text')
+      heroineDialogueText: document.getElementById('heroine-dialogue-text'),
+      medboxHud: document.getElementById('medbox-hud'),
+      medboxLabel: document.getElementById('medbox-label')
     };
 
     // Subsystems
@@ -115,6 +120,8 @@ export class Game {
     this.planeManager = null;
     this.foodManager = null;
     this.medicineManager = null;
+    this.medicineBoxMission = null;
+    this.undergroundLab = null;
     this.corpseManager = null;
     this.zombieManager = null;
     this.animalManager = null;
@@ -127,6 +134,7 @@ export class Game {
     this.health = 100;
     this.maxHealth = 100;
     this.isDead = false;
+    this.isWon = false;
     this._damageFlashTimer = null;
     this._hitmarkerTimer = null;
     this._recoilUiTimer = null;
@@ -173,7 +181,10 @@ export class Game {
       heroineLabel: '',
       heroineDist: '',
       heroineArrowVisible: null,
-      heroineAngle: 999
+      heroineAngle: 999,
+      medboxVisible: null,
+      medboxState: '',
+      medboxLabel: ''
     };
 
     // Pre-allocated Heroine update context (zero GC churn per frame)
@@ -409,6 +420,30 @@ export class Game {
         label: 'Medical Supplies'
       },
       {
+        key: 'medicine_box',
+        url: '/models/medicines/medicine_box.glb',
+        weight: 1,
+        label: 'Emergency Supply Crates'
+      },
+      {
+        key: 'basement_entrance',
+        url: '/models/city/basement_entrance.glb',
+        weight: 1,
+        label: 'Beach Bunker Hatch'
+      },
+      {
+        key: 'basement_room',
+        url: '/models/city/basement.glb',
+        weight: 1,
+        label: 'Underground Basement'
+      },
+      {
+        key: 'lab_console',
+        url: '/models/city/sf_bridge_console.glb',
+        weight: 1,
+        label: 'Bio-Cure Lab Console'
+      },
+      {
         key: 'corpse_hl2',
         url: '/models/dead%20body/corpse_hl2.glb',
         weight: 1,
@@ -637,7 +672,11 @@ export class Game {
     if (this.oceanSystem.coastalSkirt?.geometry?.boundingBox) {
       this.city.boundingBox.union(this.oceanSystem.coastalSkirt.geometry.boundingBox);
     }
-    // Register strait bridges into City BVH AFTER OceanSystem finishes beach carving so open ocean stays beneath spans
+    this.undergroundLab = new UndergroundLab(scene, assets, this.city, this.oceanSystem, this.renderer.maxAnisotropy);
+    if (this.undergroundLab.entranceCollider) {
+      this.city._obstacleMeshes.push(this.undergroundLab.entranceCollider);
+    }
+    // Register strait bridges + beach bunker collider into City BVH ONCE
     this.cityExpansion?.attachBridgesToCity?.(this.city);
     this.city.setCoastalHeightSampler((x, z) => (
       this.oceanSystem?.mesh?.visible ? this.oceanSystem.getCoastalGroundY(x, z) : null
@@ -680,6 +719,13 @@ export class Game {
       this.animalManager.onHarvest((animal) => this._onAnimalHarvested(animal));
     }
 
+    const medBoxGLTF = assets.get('medicine_box');
+    if (medBoxGLTF) {
+      this.medicineBoxMission = new MedicineBoxMission(scene, this.city, this.carManager, this.oceanSystem, this.renderer.maxAnisotropy);
+      this.medicineBoxMission.init(medBoxGLTF);
+      this.medicineBoxMission.onCollect = (count, total) => this._onMedicineBoxProgress(count, total);
+    }
+
     // 3g. Moor all 4 coastal vessels + flagship Moskva Helicopter Carrier (with 4 built-in flyable Ka-25 helicopters)
     this.boatManager = new BoatManager(scene, this.city, assets, this.oceanSystem);
     if (this.boatManager?.carrierBoat) {
@@ -700,6 +746,9 @@ export class Game {
     // Pre-compile city, vehicle, helicopter, airplanes, boats, ocean, food, corpse, zombie, heroine, medicine & active weapon shaders once during load
     this.weaponSystem.setShaderWarmup(true);
     this.medicineManager.setShaderWarmup(true);
+    this.medicineBoxMission?.setShaderWarmup(true);
+    this.undergroundLab?.setActiveStage('all');
+    this.undergroundLab?.setEntranceVisible(true);
     this.heroineManager?.setShaderWarmup(true);
     this.animalManager?.setShaderWarmup(true);
     if (this.helicopterManager) this.helicopterManager.setShaderWarmup(true);
@@ -709,6 +758,9 @@ export class Game {
     this.renderer.instance.compile(scene, this.camera.instance);
     this.weaponSystem.setShaderWarmup(false);
     this.medicineManager.setShaderWarmup(false);
+    this.medicineBoxMission?.setShaderWarmup(false);
+    this.undergroundLab?.setActiveStage(null);
+    this.undergroundLab?.setEntranceVisible(false);
     this.heroineManager?.setShaderWarmup(false);
     this.animalManager?.setShaderWarmup(false);
     if (this.helicopterManager) this.helicopterManager.setShaderWarmup(false);
@@ -728,6 +780,7 @@ export class Game {
     if (this.boatManager) this.boatManager.setSuspended(true);
     this.foodManager.setSuspended(true);
     this.medicineManager.setSuspended(true);
+    this.medicineBoxMission?.setSuspended(true);
     this.corpseManager.setSuspended(true);
     this.zombieManager.setSuspended(true);
     this.animalManager?.setSuspended(true);
@@ -765,9 +818,10 @@ export class Game {
    * Smoothly transition between SafeHouse interior ('home') and exterior Abandoned City ('city').
    * @param {'home'|'city'} targetZone
    */
-  transitionZone(targetZone) {
+  transitionZone(targetZone, opts = null) {
     if (this.isTransitioning || this.activeZone === targetZone) return;
     this.isTransitioning = true;
+    this._breachCooldown = 1.1;
     this.isAimMode = false;
     this.input.endFrame();
 
@@ -777,6 +831,8 @@ export class Game {
     setTimeout(() => {
       if (targetZone === 'city') {
         this.safeHouse.setActive(false);
+        this.undergroundLab?.setActiveStage(null);
+        this.undergroundLab?.setEntranceVisible(true);
         this.city.setActive(true);
         if (this.airport) this.airport.setActive(true);
         this.cityExpansion?.setActive(true);
@@ -790,6 +846,7 @@ export class Game {
         if (this.boatManager) this.boatManager.setSuspended(false);
         this.foodManager.setSuspended(false);
         this.medicineManager.setSuspended(false);
+        this.medicineBoxMission?.setSuspended(false);
         this.corpseManager.setSuspended(false);
         if (this.zombieManager) this.zombieManager.setSuspended(false);
         this.animalManager?.setSuspended(false);
@@ -799,9 +856,10 @@ export class Game {
         this.lighting.setZone('city', atmo);
         this.renderer.instance.toneMappingExposure = atmo.exposure;
 
-        const spawn = this.city.getStreetSpawnPoint();
-        this.hero.setWorld(this.city, spawn, -Math.PI / 2);
-        this.heroineManager?.onZoneTransition('city', this.city, spawn, -Math.PI / 2);
+        const spawn = opts?.spawnAt ? opts.spawnAt.clone() : this.city.getStreetSpawnPoint();
+        const yaw = opts?.yaw ?? -Math.PI / 2;
+        this.hero.setWorld(this.city, spawn, yaw);
+        this.heroineManager?.onZoneTransition('city', this.city, spawn, yaw);
         this.medicineManager.isNight = Boolean(atmo.isNight);
         if (atmo.isNight) {
           this.medicineManager.respawnAround(spawn);
@@ -809,13 +867,16 @@ export class Game {
           this.medicineManager.clearAll();
         }
         this.camera.setInteriorMode(false);
-        this.camera.snapTo(spawn, -Math.PI / 2);
+        this.camera.snapTo(spawn, yaw);
         this.lighting.update(spawn);
 
         if (this.ui.bottomStatus) {
           this.ui.bottomStatus.innerHTML = 'Abandoned City &bull; Approach Any Car &amp; Press E to Drive';
         }
       } else {
+        const isBasement = targetZone === 'basement' && this.undergroundLab;
+        const isLab = targetZone === 'lab' && this.undergroundLab;
+        const isUnderground = isBasement || isLab;
         this.city.setActive(false);
         if (this.airport) this.airport.setActive(false);
         this.cityExpansion?.setActive(false);
@@ -829,28 +890,49 @@ export class Game {
         if (this.boatManager) this.boatManager.setSuspended(true);
         this.foodManager.setSuspended(true);
         this.medicineManager.setSuspended(true);
+        this.medicineBoxMission?.setSuspended(true);
         this.corpseManager.setSuspended(true);
         if (this.zombieManager) this.zombieManager.setSuspended(true);
         this.animalManager?.setSuspended(true);
-        this.safeHouse.setActive(true);
-        this.activeZone = 'home';
+        this.undergroundLab?.setEntranceVisible(false);
+        this.safeHouse.setActive(!isUnderground);
+        this.undergroundLab?.setActiveStage(isBasement ? 'basement' : (isLab ? 'lab' : null));
+        this.activeZone = isBasement ? 'basement' : (isLab ? 'lab' : 'home');
         this.sceneManager.setZone('home', this.dayNight.state);
         this.lighting.setZone('home', this.dayNight.state);
         this.renderer.instance.toneMappingExposure = 1.04;
 
-        const ep = this.safeHouse.exitPosition;
-        const indoorEntry = ep.clone().set(ep.x - 0.42, this.safeHouse.getGroundHeight(ep.x - 0.42, ep.z, 0.8), ep.z);
-        this.hero.setWorld(this.safeHouse, indoorEntry, -Math.PI / 2);
-        this.heroineManager?.onZoneTransition('home', this.safeHouse, indoorEntry, -Math.PI / 2);
+        let indoorEntry;
+        let entryYaw = -Math.PI / 2;
+        const targetWorld = isUnderground ? this.undergroundLab : this.safeHouse;
+        if (isBasement) {
+          indoorEntry = this.undergroundLab.getSpawnPoint('basement', Boolean(opts?.fromLab));
+          entryYaw = opts?.fromLab
+            ? this.undergroundLab.basementReturnYaw
+            : this.undergroundLab.basementSpawnYaw;
+        } else if (isLab) {
+          indoorEntry = this.undergroundLab.getSpawnPoint('lab');
+          entryYaw = this.undergroundLab.labSpawnYaw;
+        } else {
+          const ep = this.safeHouse.exitPosition;
+          indoorEntry = ep.clone().set(ep.x - 0.42, this.safeHouse.getGroundHeight(ep.x - 0.42, ep.z, 0.8), ep.z);
+        }
+        this.hero.setWorld(targetWorld, indoorEntry, entryYaw);
+        this.heroineManager?.onZoneTransition('home', targetWorld, indoorEntry, entryYaw);
         this.camera.setInteriorMode(true);
-        this.camera.snapTo(indoorEntry, -Math.PI / 2);
+        this.camera.snapTo(indoorEntry, entryYaw);
         this.lighting.update(indoorEntry);
 
         if (this.ui.bottomStatus) {
-          this.ui.bottomStatus.innerHTML = 'Safe House &bull; Head to the Exit Door [E] to Enter City';
+          this.ui.bottomStatus.innerHTML = isBasement
+            ? 'Underground Basement &bull; Step Through the Broken Wall Breach to Enter Cure Lab'
+            : (isLab
+              ? 'Secret Cure Lab &bull; Approach the Console [E] to Deliver 4 Medicine Boxes'
+              : 'Safe House &bull; Head to the Exit Door [E] to Enter City');
         }
       }
 
+      this._updatePromptHUD(null, '', '');
       this._updateTimeHUD(this.dayNight.state);
       if (fadeEl) fadeEl.classList.remove('active');
       this.isTransitioning = false;
@@ -894,6 +976,7 @@ export class Game {
     // Clamped delta time avoids negative spikes or huge jumps after tab switch
     const dt = Math.max(0, Math.min((timestamp - this.lastTime) / 1000, 0.05));
     this.lastTime = timestamp;
+    if (this._breachCooldown > 0) this._breachCooldown = Math.max(0, this._breachCooldown - dt);
 
     // 0. Advance automatic 24h Day-Night cycle; sync sky & lighting only on quantized dirty ticks
     const atmo = this.dayNight.update(dt);
@@ -945,12 +1028,12 @@ export class Game {
     );
 
     if (this.hero) {
-      if (this.activeZone === 'city' && !inVehicleBeforeTick && !this.isDead) {
+      if (this.activeZone === 'city' && !inVehicleBeforeTick && !this.isDead && !this.isWon) {
         this.hero.group.visible = !shootingActive;
-      } else if (this.activeZone === 'home') {
+      } else if (this.activeZone === 'home' || this.activeZone === 'basement' || this.activeZone === 'lab') {
         this.hero.group.visible = true;
       }
-      if (!this.isTransitioning && !this.isDead) {
+      if (!this.isTransitioning && !this.isDead && !this.isWon) {
         if (shootingActive) {
           this.hero.updateFirstPerson(dt, this.input, this.camera.yaw, this.carManager, this.helicopterManager, this.planeManager, this.bikeManager);
         } else {
@@ -978,11 +1061,13 @@ export class Game {
     let vehicleState = null;
     let doorPrompt = '';
     let medPrompt = '';
+    let medBoxPrompt = '';
     let foodPrompt = '';
+    let labPrompt = '';
     let residentNear = false;
 
     if (this.activeZone === 'home') {
-      if (!this.isDead && this.health < this.maxHealth) {
+      if (!this.isDead && !this.isWon && this.health < this.maxHealth) {
         this.health = Math.min(this.maxHealth, this.health + dt * 2.5);
       }
       if (this.hero && this.safeHouse.isNearExit(this.hero.getPosition())) {
@@ -995,7 +1080,43 @@ export class Game {
         this.foodManager.update(dt, this.hero, this.input, 'home', false);
       }
       this._updatePromptHUD(null, doorPrompt, '');
-    } else if (!this.isDead) {
+    } else if (this.activeZone === 'basement' && !this.isDead && !this.isWon) {
+      const hp = this.hero?.getPosition();
+      if (hp && this.undergroundLab?.isNearBasementExit(hp)) {
+        doorPrompt = '<kbd>E</kbd> Exit Basement to Casa Beach';
+        if (this.input.consumeKeyPress('KeyE')) {
+          this.transitionZone('city', {
+            spawnAt: this.undergroundLab.beachReturnPoint,
+            yaw: this.undergroundLab.beachReturnYaw
+          });
+        }
+      } else if (hp && this.undergroundLab?.isNearBasementLabBreach(hp, 0.72) && (this._breachCooldown || 0) <= 0) {
+        this.transitionZone('lab');
+      } else if (hp && this.undergroundLab?.isNearBasementLabBreach(hp, 1.25)) {
+        labPrompt = 'Broken Wall Passage &bull; Walk Closer to Enter Secret Lab';
+      }
+      this._updatePromptHUD(null, doorPrompt, labPrompt);
+    } else if (this.activeZone === 'lab' && !this.isDead && !this.isWon) {
+      const hp = this.hero?.getPosition();
+      if (hp && this.undergroundLab?.isNearLabExit(hp, 0.72) && (this._breachCooldown || 0) <= 0) {
+        this.transitionZone('basement', { fromLab: true });
+      } else if (hp && this.undergroundLab?.isNearLabExit(hp, 1.20)) {
+        labPrompt = 'Broken Wall Passage &bull; Walk Closer to Return to Basement';
+      } else if (hp && this.undergroundLab?.isNearConsole(hp)) {
+        const have = this.medicineBoxMission?.collectedCount ?? 0;
+        const need = this.medicineBoxMission?.totalBoxes ?? 4;
+        if (have >= need) {
+          labPrompt = '<kbd>E</kbd> Deliver 4 Medicine Boxes & Cure Heroine';
+          if (this.input.consumeKeyPress('KeyE')) {
+            this._triggerVictory();
+          }
+        } else {
+          labPrompt = `Cure Lab Console &bull; Find All 4 Medicine Boxes First (${have}/${need})`;
+        }
+      }
+      this._updatePromptHUD(null, doorPrompt, labPrompt);
+    } else if (!this.isDead && !this.isWon) {
+      this.undergroundLab?.updateExterior(dt);
       if (this.carManager && this.hero) {
         const managers = [this.carManager, this.bikeManager, this.helicopterManager, this.planeManager, this.boatManager];
         const activeMgr = inBikeBeforeTick ? this.bikeManager
@@ -1012,6 +1133,11 @@ export class Game {
           doorPrompt = '<kbd>E</kbd> Enter Safe House';
           if (this.input.consumeKeyPress('KeyE')) {
             this.transitionZone('home');
+          }
+        } else if (!activeMgr && !vehicleState.inVehicle && !vehicleState.promptLabel && this.undergroundLab?.isNearBeachEntrance(this.hero.getPosition())) {
+          doorPrompt = '<kbd>E</kbd> Enter Underground Basement';
+          if (this.input.consumeKeyPress('KeyE')) {
+            this.transitionZone('basement');
           }
         }
 
@@ -1050,21 +1176,44 @@ export class Game {
             medPrompt = `<kbd>E</kbd> Use ${nearMed.label} (+${nearMed.heal}% Health)`;
           }
         }
+        if (this.medicineBoxMission) {
+          const activeVeh =
+            this.carManager.activeCar ||
+            (this.bikeManager && this.bikeManager.activeBike) ||
+            (this.helicopterManager && this.helicopterManager.activeHeli) ||
+            (this.planeManager && this.planeManager.activePlane) ||
+            (this.boatManager && this.boatManager.activeBoat);
+          const boxFocus = vehicleState.inVehicle && activeVeh
+            ? activeVeh.group.position
+            : this.hero.getPosition();
+          const allowBoxKeyE = !hasHigherPriorityPrompt && !medPrompt;
+          const nearCrate = this.medicineBoxMission.update(
+            dt,
+            this.hero,
+            this.input,
+            boxFocus,
+            allowBoxKeyE,
+            Boolean(vehicleState.inVehicle)
+          );
+          if (nearCrate && allowBoxKeyE) {
+            medBoxPrompt = `<kbd>E</kbd> Collect Medicine Box (${this.medicineBoxMission.collectedCount + 1}/${this.medicineBoxMission.totalBoxes})`;
+          }
+        }
         if (this.foodManager) {
-          const allowFoodKeyE = !hasHigherPriorityPrompt && !medPrompt;
+          const allowFoodKeyE = !hasHigherPriorityPrompt && !medPrompt && !medBoxPrompt;
           const nearFood = this.foodManager.update(dt, this.hero, this.input, 'city', allowFoodKeyE);
           if (nearFood && allowFoodKeyE) {
             foodPrompt = `<kbd>E</kbd> Collect ${nearFood.label} (+${nearFood.nutrition}% Food)`;
           }
         }
-        const carcass = !hasHigherPriorityPrompt && !medPrompt && !foodPrompt
+        const carcass = !hasHigherPriorityPrompt && !medPrompt && !medBoxPrompt && !foodPrompt
           ? this.animalManager?.nearestDeadCarcass
           : null;
         const carcassPrompt = carcass
           ? `Approach ${carcass.cfg.label} Carcass for 100% Food`
           : '';
         const allowResidentTalk = Boolean(
-          this.islandManager && !vehicleState.inVehicle && !hasHigherPriorityPrompt && !medPrompt && !foodPrompt && !carcassPrompt
+          this.islandManager && !vehicleState.inVehicle && !hasHigherPriorityPrompt && !medPrompt && !medBoxPrompt && !foodPrompt && !carcassPrompt
         );
         const residentState = this.islandManager
           ? this.islandManager.updateResident(
@@ -1077,15 +1226,17 @@ export class Game {
           : { isNear: false };
         residentNear = Boolean(residentState.isNear);
         const residentPrompt = residentState.isNear ? '<kbd>E</kbd> Talk to Island Resident' : '';
-        const swimPrompt = (!hasHigherPriorityPrompt && !medPrompt && !foodPrompt && !carcassPrompt && !residentPrompt && this.hero.isSwimming)
+        const swimPrompt = (!hasHigherPriorityPrompt && !medPrompt && !medBoxPrompt && !foodPrompt && !carcassPrompt && !residentPrompt && this.hero.isSwimming)
           ? 'Swimming &bull; Head Toward Shore to Climb Out'
           : '';
-        this._updatePromptHUD(vehicleState, doorPrompt, medPrompt || foodPrompt || carcassPrompt || residentPrompt || swimPrompt);
+        this._updatePromptHUD(vehicleState, doorPrompt, medPrompt || medBoxPrompt || foodPrompt || carcassPrompt || residentPrompt || swimPrompt);
       }
     }
 
     // 3. Update Camera (3rd-person normal roam vs persistent FPS M4 Aiming Mode)
-    const activeWorld = this.activeZone === 'home' ? this.safeHouse : this.city;
+    const activeWorld = this.activeZone === 'home'
+      ? this.safeHouse
+      : ((this.activeZone === 'basement' || this.activeZone === 'lab') ? this.undergroundLab : this.city);
     const activeCar = (this.activeZone === 'city' && this.carManager) ? this.carManager.activeCar : null;
     const activeBike = (this.activeZone === 'city' && this.bikeManager) ? this.bikeManager.activeBike : null;
     const activeHeli = (this.activeZone === 'city' && this.helicopterManager) ? this.helicopterManager.activeHeli : null;
@@ -1111,7 +1262,11 @@ export class Game {
       let interactLabel = '';
       let interactDimmed = false;
       if (doorPrompt) {
-        interactLabel = this.activeZone === 'home' ? 'EXIT HOUSE' : 'ENTER HOUSE';
+        interactLabel = this.activeZone === 'home'
+          ? 'EXIT HOUSE'
+          : (this.activeZone === 'basement' ? 'EXIT BASEMENT' : (doorPrompt.includes('Basement') ? 'ENTER BASEMENT' : 'ENTER HOUSE'));
+      } else if (labPrompt && labPrompt.includes('<kbd>E</kbd>')) {
+        interactLabel = 'DELIVER';
       } else if (inVehicleNow && vehicleState) {
         interactLabel = 'EXIT';
         const airVeh = activeHeli || activePlane;
@@ -1128,7 +1283,7 @@ export class Game {
         interactLabel = isAirPrompt ? 'FLY' : (isBoatPrompt ? 'SAIL' : (isBikePrompt ? 'RIDE' : 'DRIVE'));
       } else if (medPrompt) {
         interactLabel = 'HEAL';
-      } else if (foodPrompt) {
+      } else if (medBoxPrompt || foodPrompt) {
         interactLabel = 'COLLECT';
       } else if (residentNear) {
         interactLabel = 'TALK';
@@ -1142,7 +1297,7 @@ export class Game {
       );
 
       this.mobileControls.updateContext({
-        isDead: this.isDead,
+        isDead: this.isDead || this.isWon,
         isTransitioning: this.isTransitioning,
         zone: this.activeZone,
         inVehicle: inVehicleNow,
@@ -1273,6 +1428,7 @@ export class Game {
     this._updateFoodHUD();
     this._updateHealthHUD();
     this._updateHeroineHUD(activeVehicle);
+    this._updateMedicineBoxHUD();
     this._updateWeaponHUD(onFootCity, m4ActiveNow);
     this.updateStats(timestamp, vehicleState);
     if (this.input) this.input.endFrame();
@@ -1338,7 +1494,7 @@ export class Game {
     if (this.ui.nightThreatBadge) {
       const mode = !atmo.isNight
         ? 'HIDDEN'
-        : (this.activeZone === 'home' ? 'SAFE' : 'RISK');
+        : (this.activeZone === 'home' || this.activeZone === 'basement' || this.activeZone === 'lab' ? 'SAFE' : 'RISK');
       if (this._hudCache.nightBadge !== mode) {
         this._hudCache.nightBadge = mode;
         const badge = this.ui.nightThreatBadge;
@@ -1407,6 +1563,22 @@ export class Game {
     this._showSurvivalToast(text, true, 2200);
   }
 
+  _onMedicineBoxProgress(collectedCount, totalBoxes) {
+    const complete = collectedCount >= totalBoxes;
+    if (this.weaponSystem?._audioCtx) {
+      this.weaponSystem._playTone('sine', 520, complete ? 980 : 820, 0.14, 0.065);
+    }
+    this._showSurvivalToast(
+      complete ? `ALL ${totalBoxes} MEDICINE BOXES FOUND!` : `MEDICINE BOX ${collectedCount}/${totalBoxes} FOUND &bull; ${totalBoxes - collectedCount} LEFT`,
+      false,
+      complete ? 3200 : 2400
+    );
+    if (complete) {
+      this._showHeroineDialogue('All 4 emergency medicine boxes found across the world! Stand by for the next mission.', 'MISSION COMPLETE');
+    }
+    this._updateMedicineBoxHUD();
+  }
+
   _showHeroineDialogue(line, speaker = 'HEROINE') {
     if (!this.ui.heroineDialogue || !this.ui.heroineDialogueText) return;
     if (this.weaponSystem && this.weaponSystem._audioCtx) {
@@ -1414,7 +1586,10 @@ export class Game {
     }
     if (this.ui.heroineDialogueSpeaker) {
       this.ui.heroineDialogueSpeaker.textContent = speaker;
-      this.ui.heroineDialogueSpeaker.style.color = speaker === 'ISLAND RESIDENT' ? '#34d399' : '#fb7185';
+      this.ui.heroineDialogueSpeaker.style.color =
+        speaker === 'ISLAND RESIDENT' || speaker === 'MISSION COMPLETE'
+          ? '#34d399'
+          : (speaker === 'MEDICINE MISSION' ? '#fbbf24' : '#fb7185');
     }
     this.ui.heroineDialogueText.textContent = `"${line}"`;
     this.ui.heroineDialogue.classList.remove('hidden');
@@ -1425,7 +1600,7 @@ export class Game {
   }
 
   _damageHero(amount, allowInVehicle = false, deathTitle = 'YOU WERE OVERRUN') {
-    if (this.isDead || this.activeZone === 'home') return;
+    if (this.isDead || this.isWon || this.activeZone === 'home' || this.activeZone === 'basement' || this.activeZone === 'lab') return;
     if (
       !allowInVehicle &&
       ((this.carManager && this.carManager.activeCar) ||
@@ -1455,6 +1630,9 @@ export class Game {
       this.ui.heroineDialogue?.classList.add('hidden');
       clearTimeout(this._dialogueTimer);
       if (this.zombieManager) this.zombieManager.deactivateAll();
+      if (this.ui.gameoverKicker) {
+        this.ui.gameoverKicker.textContent = 'SIGNAL LOST // SURVIVOR DOWN';
+      }
       if (this.ui.gameoverTitle) {
         this.ui.gameoverTitle.textContent = deathTitle;
       }
@@ -1462,15 +1640,52 @@ export class Game {
         const d = this.dayNight.state.dayCount;
         this.ui.gameoverStats.textContent = `Survived ${d} ${d === 1 ? 'Day' : 'Days'} in Z-Night`;
       }
+      if (this.ui.respawnBtn) {
+        this.ui.respawnBtn.innerHTML = 'Respawn in Safe House <kbd>R</kbd>';
+      }
       if (this.ui.gameoverOverlay) {
-        this.ui.gameoverOverlay.classList.remove('hidden');
+        this.ui.gameoverOverlay.classList.remove('victory', 'hidden');
       }
     }
   }
 
+  _triggerVictory() {
+    if (this.isWon || this.isDead) return;
+    this.isWon = true;
+    this.isAimMode = false;
+    if (this.heroineManager) {
+      this.heroineManager.state = 'FOLLOWING';
+    }
+    this._updateHeroineHUD();
+    this._updateMedicineBoxHUD();
+    if (this.weaponSystem?._audioCtx) {
+      this.weaponSystem._playTone('sine', 523, 1046, 0.25, 0.075);
+    }
+    this._showHeroineDialogue('All 4 medicine boxes delivered! The cure is ready and everyone is saved!', 'MISSION COMPLETE');
+    if (this.ui.gameoverKicker) {
+      this.ui.gameoverKicker.textContent = 'MISSION ACCOMPLISHED // HEROINE SAVED';
+    }
+    if (this.ui.gameoverTitle) {
+      this.ui.gameoverTitle.textContent = 'YOU WON Z-NIGHT!';
+    }
+    if (this.ui.gameoverStats && this.dayNight) {
+      const d = this.dayNight.state.dayCount;
+      const kills = this.weaponSystem?.kills || 0;
+      this.ui.gameoverStats.textContent = `Cure Synthesized • 4/4 Medicine Boxes • ${d} ${d === 1 ? 'Day' : 'Days'} • ${kills} Kills`;
+    }
+    if (this.ui.respawnBtn) {
+      this.ui.respawnBtn.innerHTML = 'Play Again <kbd>R</kbd>';
+    }
+    if (this.ui.gameoverOverlay) {
+      this.ui.gameoverOverlay.classList.add('victory');
+      this.ui.gameoverOverlay.classList.remove('hidden');
+    }
+  }
+
   respawnPlayer() {
-    if (!this.isDead) return;
+    if (!this.isDead && !this.isWon) return;
     this.isDead = false;
+    this.isWon = false;
     this.health = this.maxHealth;
     if (this.foodManager) {
       this.foodManager.food = Math.max(this.foodManager.food, 65);
@@ -1499,11 +1714,14 @@ export class Game {
     }
     if (this.ui.gameoverOverlay) {
       this.ui.gameoverOverlay.classList.add('hidden');
+      this.ui.gameoverOverlay.classList.remove('victory');
     }
     this.heroineManager?.resetForNewRun(this.city?.getStreetSpawnPoint());
+    this.medicineBoxMission?.randomizeBoxes();
     this.animalManager?.resetForNewRun();
     this._updateHealthHUD();
     this._updateFoodHUD();
+    this._updateMedicineBoxHUD();
     this.transitionZone('home');
   }
 
@@ -1653,7 +1871,7 @@ export class Game {
 
   _updateHeroineHUD(activeVehicle = null) {
     if (!this.heroineManager || !this.ui.heroineHud) return;
-    const isLostInHome = this.activeZone === 'home' && this.heroineManager.state === 'LOST';
+    const isLostInHome = (this.activeZone === 'home' || this.activeZone === 'basement' || this.activeZone === 'lab') && this.heroineManager.state === 'LOST';
     const shouldShow = !this.isDead && !isLostInHome;
     if (this._hudCache.heroineVisible !== shouldShow) {
       this._hudCache.heroineVisible = shouldShow;
@@ -1694,6 +1912,29 @@ export class Game {
           this.ui.heroineArrow.style.transform = `rotate(${deg}deg)`;
         }
       }
+    }
+  }
+
+  _updateMedicineBoxHUD() {
+    if (!this.medicineBoxMission || !this.ui.medboxHud) return;
+    const show = !this.isDead;
+    if (this._hudCache.medboxVisible !== show) {
+      this._hudCache.medboxVisible = show;
+      this.ui.medboxHud.classList.toggle('hidden', !show);
+    }
+    if (!show) return;
+
+    const count = this.medicineBoxMission.collectedCount;
+    const total = this.medicineBoxMission.totalBoxes;
+    const state = count >= total ? 'COMPLETE' : 'SEARCHING';
+    if (this._hudCache.medboxState !== state) {
+      this._hudCache.medboxState = state;
+      this.ui.medboxHud.dataset.state = state;
+    }
+    const label = `MED BOXES ${count}/${total}`;
+    if (this._hudCache.medboxLabel !== label && this.ui.medboxLabel) {
+      this._hudCache.medboxLabel = label;
+      this.ui.medboxLabel.textContent = label;
     }
   }
 
@@ -1827,8 +2068,8 @@ export class Game {
         this.ui.debugPanel.classList.toggle('hidden');
       }
     }
-    // [R] Respawn inside Safe House if Overrun
-    if (event.code === 'KeyR' && this.isDead) {
+    // [R] Respawn or Play Again on Game Over / Victory
+    if (event.code === 'KeyR' && (this.isDead || this.isWon)) {
       this.respawnPlayer();
     }
   }

@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { prepareCleanGeometry, mergeCleanGeometries } from '../systems/AssetLoader.js';
 import { createContactShadowMesh } from '../systems/ContactShadow.js';
+import { SpatialBVH } from '../systems/SpatialBVH.js';
 
 /**
  * CarManager
@@ -497,6 +498,119 @@ export class CarManager {
     const spSparse = collectSparseExpansion('speedway', 2);
     const persianSparse = collectSparseExpansion('persian', 2);
 
+    // Off-road scatter inside Casa City: pack cars INSIDE built-up city blocks (w >= 2 walls), keep beach/outer grass sparse
+    const casaStreetMeshes = (this.city._groundMeshes || []).filter((m) => m?.userData?.isCasaStreet);
+    const casaRoadBVH = casaStreetMeshes.length ? new SpatialBVH(casaStreetMeshes) : null;
+    const isOrientedSpotClear = (x, gy, z, yaw, padW, padL, roadPadW, roadPadL) => {
+      const bvh = this.city.obstacleBVH;
+      if (bvh && bvh.raycast(x, 80, z, 0, -1, 0, 0, 80 - (gy + 0.12), this._hit)) return false;
+
+      const sinY = Math.sin(yaw);
+      const cosY = Math.cos(yaw);
+
+      // 8-point rectangular obstacle clearance (bumper + cabin height)
+      if (bvh) {
+        const checks = [
+          [sinY, cosY, padL], [-sinY, -cosY, padL],
+          [cosY, -sinY, padW], [-cosY, sinY, padW],
+          [cosY * padW + sinY * padL, -sinY * padW + cosY * padL, Math.hypot(padW, padL)],
+          [-cosY * padW + sinY * padL, sinY * padW + cosY * padL, Math.hypot(padW, padL)],
+          [cosY * padW - sinY * padL, -sinY * padW - cosY * padL, Math.hypot(padW, padL)],
+          [-cosY * padW - sinY * padL, sinY * padW - cosY * padL, Math.hypot(padW, padL)]
+        ];
+        for (let i = 0; i < checks.length; i++) {
+          const [vx, vz, dist] = checks[i];
+          const nx = vx / dist;
+          const nz = vz / dist;
+          if (bvh.raycast(x, gy + 0.35, z, nx, 0, nz, 0, dist, this._hit)) return false;
+          if (bvh.raycast(x, gy + 0.80, z, nx, 0, nz, 0, dist, this._hit)) return false;
+        }
+      }
+
+      // Rectangular road avoidance (0 overlap on Casa narrow streets)
+      if (casaRoadBVH) {
+        for (let sx = -1; sx <= 1; sx++) {
+          for (let sz = -1; sz <= 1; sz++) {
+            const rx = x + cosY * roadPadW * sx + sinY * roadPadL * sz;
+            const rz = z - sinY * roadPadW * sx + cosY * roadPadL * sz;
+            if (casaRoadBVH.raycast(rx, gy + 5.0, rz, 0, -1, 0, 0, 9.0, this._hit)) return false;
+          }
+        }
+      }
+
+      // Check flat support under actual wheelbase corners (compact cars fit raised 1.75m courtyards/plazas cleanly)
+      for (const sx of [-0.40, 0.40]) {
+        for (const sz of [-1.05, 1.05]) {
+          const px = x + cosY * sx + sinY * sz;
+          const pz = z - sinY * sx + cosY * sz;
+          const h = this.city.getGroundHeight(px, pz, gy + 1.5);
+          if (h === null || h < 0.82 || Math.abs(h - gy) > 0.16) return false;
+        }
+      }
+      return true;
+    };
+
+    const casaInner = [];
+    const casaEdge = [];
+    const casaBeach = [];
+    const casaMinX = Math.max(minX, -1380);
+    const casaMaxX = Math.min(maxX, -40);
+    const casaMinZ = Math.max(minZ, -1440);
+    const casaMaxZ = Math.min(maxZ, 140);
+    const bvh = this.city.obstacleBVH;
+    const casaYawA = -0.45;
+    const casaYawB = casaYawA + Math.PI * 0.5;
+
+    for (let gx = casaMinX; gx <= casaMaxX; gx += 3.0) {
+      for (let gz = casaMinZ; gz <= casaMaxZ; gz += 3.0) {
+        const x = gx + (this._rand() - 0.5) * 2.2;
+        const z = gz + (this._rand() - 0.5) * 2.2;
+        if (this.city.getExpansionZone?.(x, z) !== 'casa') continue;
+        const gy = this.city.getGroundHeight(x, z, 40);
+        if (gy === null || gy < 0.88 || gy > 1.95) continue;
+
+        const dSouth = (x + 660.5) * (x + 660.5) + (z + 3.5) * (z + 3.5);
+        const dNorth = (x + 305.75) * (x + 305.75) + (z + 631.85) * (z + 631.85);
+        if (dSouth < 28 * 28 || dNorth < 28 * 28) continue;
+
+        let nearWalls = 0;
+        if (bvh) {
+          const py = gy + 0.6;
+          if (bvh.raycast(x, py, z, 1, 0, 0, 0, 20, this._hit)) nearWalls++;
+          if (bvh.raycast(x, py, z, -1, 0, 0, 0, 20, this._hit)) nearWalls++;
+          if (bvh.raycast(x, py, z, 0, 0, 1, 0, 20, this._hit)) nearWalls++;
+          if (bvh.raycast(x, py, z, 0, 0, -1, 0, 20, this._hit)) nearWalls++;
+        }
+
+        // Choose Casa-aligned street axis with greater open length
+        const clrA = this._probeAxisClearance(x, gy, z, Math.sin(casaYawA), Math.cos(casaYawA));
+        const clrB = this._probeAxisClearance(x, gy, z, Math.sin(casaYawB), Math.cos(casaYawB));
+        const bestYaw = (clrA >= clrB ? casaYawA : casaYawB) + (this._rand() > 0.5 ? Math.PI : 0);
+        const altYaw = (clrA >= clrB ? casaYawB : casaYawA) + (this._rand() > 0.5 ? Math.PI : 0);
+
+        let pickedYaw = null;
+        let isWide = false;
+        if (isOrientedSpotClear(x, gy, z, bestYaw, 1.30, 2.05, 1.40, 2.15)) {
+          pickedYaw = bestYaw;
+          isWide = true;
+        } else if (isOrientedSpotClear(x, gy, z, bestYaw, 0.72, 1.32, 0.82, 1.42)) {
+          pickedYaw = bestYaw;
+        } else if (isOrientedSpotClear(x, gy, z, altYaw, 0.72, 1.32, 0.82, 1.42)) {
+          pickedYaw = altYaw;
+        }
+        if (pickedYaw === null) continue;
+
+        const spot = { x, y: gy, z, fixedYaw: pickedYaw + (this._rand() - 0.5) * 0.22, compactOnly: !isWide };
+        if (nearWalls >= 2) casaInner.push(spot);
+        else if (nearWalls === 1) casaEdge.push(spot);
+        else casaBeach.push(spot);
+      }
+    }
+    shuffle(casaInner);
+    shuffle(casaEdge);
+    shuffle(casaBeach);
+    if (casaRoadBVH) casaRoadBVH.dispose();
+
     // Spatial hash occupancy filter (O(1) spacing check across all cars)
     const maxTotalCars = 960;
     const coreQuota = 660;
@@ -532,12 +646,24 @@ export class CarManager {
         }
         if (tooClose) continue;
 
-        const ewClear = this._probeAxisClearance(cand.x, cand.y, cand.z, 1, 0);
-        const nsClear = this._probeAxisClearance(cand.x, cand.y, cand.z, 0, 1);
-        let baseYaw = ewClear >= nsClear ? Math.PI / 2 : 0;
-        if (this._rand() > 0.5) baseYaw += Math.PI;
+        let yaw;
+        if (Number.isFinite(cand.fixedYaw)) {
+          yaw = cand.fixedYaw;
+        } else {
+          const ewClear = this._probeAxisClearance(cand.x, cand.y, cand.z, 1, 0);
+          const nsClear = this._probeAxisClearance(cand.x, cand.y, cand.z, 0, 1);
+          let baseYaw = ewClear >= nsClear ? Math.PI / 2 : 0;
+          if (this._rand() > 0.5) baseYaw += Math.PI;
+          yaw = baseYaw + (this._rand() - 0.5) * 1.05;
+        }
 
-        const entry = { x: cand.x, y: cand.y, z: cand.z, yaw: baseYaw + (this._rand() - 0.5) * 1.05 };
+        const entry = {
+          x: cand.x,
+          y: cand.y,
+          z: cand.z,
+          yaw,
+          compactOnly: Boolean(cand.compactOnly)
+        };
         placements.push(entry);
 
         const k = occKey(entry.x, entry.z);
@@ -554,6 +680,10 @@ export class CarManager {
     placeCandidates(indSparse, maxTotalCars + 2, 34 * 34);
     placeCandidates(spSparse, maxTotalCars + 4, 34 * 34);
     placeCandidates(persianSparse, maxTotalCars + 6, 34 * 34);
+    // Pack abandoned vehicles densely INSIDE Casa City blocks, lightly along outer edges, and keep beachside sparse (~22)
+    placeCandidates(casaInner, placements.length + 340, 4.4 * 4.4);
+    placeCandidates(casaEdge, placements.length + 45, 13 * 13);
+    placeCandidates(casaBeach, placements.length + 22, 26 * 26);
 
     // Shuffle template order so all 19 distinct cars appear across the city
     const order = this.templates.map((_, idx) => idx);
@@ -561,10 +691,13 @@ export class CarManager {
       const j = Math.floor(this._rand() * (i + 1));
       [order[i], order[j]] = [order[j], order[i]];
     }
+    const compactOrder = order.filter((idx) => this.templates[idx].length <= 2.40);
+    const compactPool = compactOrder.length ? compactOrder : order;
 
     for (let i = 0; i < placements.length; i++) {
-      const tpl = this.templates[order[i % order.length]];
       const spot = placements[i];
+      const tplIdx = spot.compactOnly ? compactPool[i % compactPool.length] : order[i % order.length];
+      const tpl = this.templates[tplIdx];
       // Clamp swerve angle on long vehicles (bus/limo/trucks) so they stay inside street lanes
       let yaw = spot.yaw;
       if (tpl.length > 2.8) {

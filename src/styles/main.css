@@ -570,11 +570,23 @@ html.force-landscape #game-viewport {
   color: #fecdd3;
 }
 
-/* Lost Heroine Tracker Pill & Companion Speech Banner */
-.heroine-hud {
+/* Mission Tracker Pills & Companion Speech Banner */
+.mission-stack {
   position: absolute;
   top: 204px;
   left: 28px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  z-index: 20;
+  pointer-events: none;
+}
+
+.mission-stack > .hidden {
+  display: none;
+}
+
+.heroine-hud {
   width: 210px;
   padding: 6px 12px;
   display: flex;
@@ -592,6 +604,27 @@ html.force-landscape #game-viewport {
   box-shadow: 0 4px 16px rgba(0, 0, 0, 0.45);
   contain: layout style;
   transition: opacity 0.25s ease, border-color 0.35s ease, transform 0.25s ease;
+}
+
+.medbox-hud {
+  border-color: rgba(251, 191, 36, 0.48);
+  color: #fde68a;
+}
+
+.medbox-hud .heroine-dot {
+  background: #fbbf24;
+  box-shadow: 0 0 8px rgba(251, 191, 36, 0.85);
+}
+
+.medbox-hud[data-state='COMPLETE'] {
+  border-color: rgba(52, 211, 153, 0.52);
+  color: #a7f3d0;
+}
+
+.medbox-hud[data-state='COMPLETE'] .heroine-dot {
+  background: #34d399;
+  box-shadow: 0 0 8px rgba(52, 211, 153, 0.85);
+  animation: none;
 }
 
 .heroine-hud.hidden {
@@ -803,6 +836,18 @@ html.force-landscape #game-viewport {
   border-radius: 3px;
   background: rgba(0, 0, 0, 0.25);
   color: #fff;
+}
+
+.gameover-overlay.victory .gameover-card {
+  border-color: rgba(52, 211, 153, 0.55);
+}
+
+.gameover-overlay.victory .gameover-kicker {
+  color: #6ee7b7;
+}
+
+.gameover-overlay.victory .respawn-btn {
+  background: linear-gradient(90deg, #10b981, #34d399);
 }
 
 /* Tactical Crosshair & Hitmarker */
@@ -1198,9 +1243,13 @@ html.force-landscape #game-viewport {
     margin-bottom: 6px;
   }
 
-  .heroine-hud {
+  .mission-stack {
     top: calc(max(10px, env(safe-area-inset-top)) + 106px);
     left: max(12px, env(safe-area-inset-left));
+    gap: 5px;
+  }
+
+  .heroine-hud {
     width: 158px;
     padding: 5px 8px;
     font-size: 9px;

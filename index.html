@@ -53,14 +53,23 @@
       </div>
     </div>
 
-    <!-- Lost Heroine / Companion Tracker Pill -->
-    <div id="heroine-hud" class="heroine-hud hidden" data-state="LOST">
-      <span class="heroine-dot"></span>
-      <span id="heroine-label" class="heroine-label">FIND HEROINE</span>
-      <span id="heroine-meta" class="heroine-meta">
-        <span id="heroine-arrow" class="heroine-arrow">&#8593;</span>
-        <span id="heroine-dist" class="heroine-dist">--m</span>
-      </span>
+    <!-- Active Mission Trackers Stack -->
+    <div class="mission-stack">
+      <!-- Lost Heroine / Companion Tracker Pill -->
+      <div id="heroine-hud" class="heroine-hud hidden" data-state="LOST">
+        <span class="heroine-dot"></span>
+        <span id="heroine-label" class="heroine-label">FIND HEROINE</span>
+        <span id="heroine-meta" class="heroine-meta">
+          <span id="heroine-arrow" class="heroine-arrow">&#8593;</span>
+          <span id="heroine-dist" class="heroine-dist">--m</span>
+        </span>
+      </div>
+
+      <!-- 4 Emergency Medicine Boxes Mission Pill -->
+      <div id="medbox-hud" class="heroine-hud medbox-hud hidden" data-state="SEARCHING">
+        <span class="heroine-dot"></span>
+        <span id="medbox-label" class="heroine-label">MED BOXES 0/4</span>
+      </div>
     </div>
 
     <!-- Food Collect Toast -->
@@ -157,10 +166,10 @@
     <!-- Zombie Hit Blood Vignette -->
     <div id="damage-vignette" class="damage-vignette"></div>
 
-    <!-- Game Over Overlay -->
+    <!-- Game Over / Victory Overlay -->
     <div id="gameover-overlay" class="gameover-overlay hidden">
       <div class="gameover-card">
-        <div class="gameover-kicker">SIGNAL LOST // SURVIVOR DOWN</div>
+        <div id="gameover-kicker" class="gameover-kicker">SIGNAL LOST // SURVIVOR DOWN</div>
         <h2 id="gameover-title" class="gameover-title">YOU WERE OVERRUN</h2>
         <p id="gameover-stats" class="gameover-stats">Survived 1 Day in Z-Night</p>
         <button id="respawn-btn" class="respawn-btn" type="button">

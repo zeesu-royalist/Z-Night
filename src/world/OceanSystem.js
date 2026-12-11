@@ -365,12 +365,15 @@ function buildCoastalEnvironment(city, seaLevel) {
       if (isSea[i]) continue;
       let maxY = groundY[i];
       let seaCount = 0;
-      const maxCurbLift = (minX + ix * step) < 242 ? 0.28 : 0.0;
+      const wx = minX + ix * step;
+      const wz = minZ + iz * step;
+      const isCasaRim = wx < -285 && (wz < -48 || wx < -480);
+      const maxCurbLift = isCasaRim ? 1.15 : (wx < 242 ? 0.28 : 0.0);
       for (let oz = -1; oz <= 1; oz++) {
         for (let ox = -1; ox <= 1; ox++) {
           const nb = (iz + oz) * nx + (ix + ox);
           if (!isSea[nb]) {
-            if (maxCurbLift > 0 && groundY[nb] > maxY && groundY[nb] - groundY[i] < maxCurbLift) {
+            if (maxCurbLift > 0 && groundY[nb] > maxY && groundY[nb] - groundY[i] < maxCurbLift && (!isCasaRim || groundY[nb] <= 1.78)) {
               maxY = groundY[nb];
             }
           } else {
@@ -481,6 +484,7 @@ function buildCoastalEnvironment(city, seaLevel) {
   const isAirportEdge = new Uint8Array(total);
   const isCornerMountain = new Uint8Array(total);
   const isBridgeSandVert = new Uint8Array(total);
+  const isInlandCoverVert = new Uint8Array(total);
   const sandTrackMask = new Float32Array(total);
   const grassTrackMask = new Float32Array(total);
 
@@ -543,10 +547,26 @@ function buildCoastalEnvironment(city, seaLevel) {
       if (distToLand[i] > 46 && (!corridor || !corridor.active) && !mound) continue;
 
       let touchesSea = isSea[i] === 1;
+      const isCasaSlope = !isSea[i] && x < -285 && (z < -48 || x < -480) && (groundY[i] < 1.585 || rimAnchorY[i] > groundY[i] + 0.04);
+      if (isCasaSlope) isInlandCoverVert[i] = 1;
       if (!touchesSea) {
-        for (let oz = -1; oz <= 1 && !touchesSea; oz++) {
-          for (let ox = -1; ox <= 1; ox++) {
-            if (isSea[(iz + oz) * nx + (ix + ox)]) touchesSea = true;
+        const rng = isCasaSlope ? 3 : 1;
+        for (let oz = -rng; oz <= rng && !touchesSea; oz++) {
+          const zIdx = iz + oz;
+          if (zIdx < 0 || zIdx >= nz) continue;
+          for (let ox = -rng; ox <= rng; ox++) {
+            const xIdx = ix + ox;
+            if (xIdx < 0 || xIdx >= nx) continue;
+            if (isSea[zIdx * nx + xIdx]) touchesSea = true;
+          }
+        }
+        // Activate 1-ring flat rim inland around any Casa drop cell so skirt bridges cleanly onto flat turf
+        if (!touchesSea && x < -285 && (z < -48 || x < -480)) {
+          for (let oz = -1; oz <= 1 && !touchesSea; oz++) {
+            for (let ox = -1; ox <= 1; ox++) {
+              const nb = (iz + oz) * nx + (ix + ox);
+              if (!isSea[nb] && groundY[nb] < 1.585) { touchesSea = true; break; }
+            }
           }
         }
       }
@@ -711,9 +731,10 @@ function buildCoastalEnvironment(city, seaLevel) {
       if (!vertActive[a] || !vertActive[b] || !vertActive[c] || !vertActive[d]) continue;
       const hasSeaQuad = isSea[a] || isSea[b] || isSea[c] || isSea[d];
       const hasBridgeSandQuad = isBridgeSandVert[a] || isBridgeSandVert[b] || isBridgeSandVert[c] || isBridgeSandVert[d];
+      const hasInlandCoverQuad = isInlandCoverVert[a] || isInlandCoverVert[b] || isInlandCoverVert[c] || isInlandCoverVert[d];
       const hasHoleQuad = holeVert[a] && holeVert[b] && holeVert[c] && holeVert[d] &&
         (holeDist[a] <= 2 || holeDist[b] <= 2 || holeDist[c] <= 2 || holeDist[d] <= 2);
-      if (!hasSeaQuad && !hasHoleQuad && !hasBridgeSandQuad) continue;
+      if (!hasSeaQuad && !hasHoleQuad && !hasBridgeSandQuad && !hasInlandCoverQuad) continue;
 
       const ia = getOrCreateVert(a);
       const ib = getOrCreateVert(b);
@@ -786,6 +807,19 @@ function buildCoastalEnvironment(city, seaLevel) {
         if (y > seaLevel + 0.35) {
           const sunMix = Math.max(0, Math.min(1, (patchNoise - 0.35) * 0.28));
           tmpCol.copy(drySandCol).lerp(duneShadeCol, sunMix);
+          // Smoothly blend Casa's olive grass border (d=0..2m) organically into golden beach sand (d=2..8.5m)
+          if (x < -285 && (z < -48 || x < -480)) {
+            const sBridgeCov = Math.max(0, 1 - Math.hypot((x + 657) / 22, (z + 4) / 16));
+            const nBridgeCov = Math.max(0, 1 - Math.hypot((x + 304) / 16, (z + 632) / 16));
+            const bridgeClear = THREE.MathUtils.smoothstep(Math.max(sBridgeCov, nBridgeCov), 0.15, 0.55);
+            const dNoise = Math.sin(x * 0.048 + z * 0.039) * 1.4 + Math.cos(x * 0.031 - z * 0.044) * 1.1;
+            const sandT = THREE.MathUtils.smoothstep(distToLand[gIdx] + dNoise, 1.5, 8.5);
+            const grassEdge = 1 - Math.max(sandT, bridgeClear);
+            if (grassEdge > 0) {
+              const casaG = rockTint.setHex(0x4d5d39).lerp(desertCol.setHex(0x596842), Math.sin(x * 0.09 + z * 0.07) * 0.5 + 0.5);
+              tmpCol.lerp(casaG, grassEdge);
+            }
+          }
         } else if (y > seaLevel - 0.38) {
           const wetMix = 1.0 - Math.min(1, (y - (seaLevel - 0.38)) / 0.73);
           tmpCol.copy(drySandCol).lerp(wetSandCol, wetMix);
@@ -845,8 +879,8 @@ function buildCoastalEnvironment(city, seaLevel) {
       }
       if (grassTrackMask[gIdx] > 0 && !holeVert[gIdx]) {
         // Exact match to Casa_urban_base olive turf (0x435131..0x4d5b3a) so inland bridge corners blend naturally
-        const casaTurfA = rockTint.setHex(0x435131);
-        const casaTurfB = desertCol.setHex(0x4d5b3a);
+        const casaTurfA = rockTint.setHex(0x4d5d39);
+        const casaTurfB = desertCol.setHex(0x596842);
         trackCol.copy(casaTurfA).lerp(casaTurfB, Math.max(0, Math.min(1, patchNoise)));
         tmpCol.lerp(trackCol, grassTrackMask[gIdx]);
       }

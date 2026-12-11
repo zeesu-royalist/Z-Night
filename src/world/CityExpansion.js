@@ -214,6 +214,7 @@ export class CityExpansion {
     this.obstacleMeshes = [];
     this.bridgeGroundMeshes = [];
     this.bridgeObstacleMeshes = [];
+    this.casaStreetMeshes = [];
     this.bridgeBoundingBox = new THREE.Box3();
     this.boundingBox = new THREE.Box3();
     this._districtBoxes = {};
@@ -1126,7 +1127,7 @@ export class CityExpansion {
       const matName = (mat.name || child.name || '').toLowerCase();
       const cls = classifyFn(matName, mat, child);
       if (cls?.skip) return;
-      const role = cls.isGround ? 'G' : (cls.isVisualClutter ? 'V' : 'O');
+      const role = cls.roleTag || (cls.isGround ? 'G' : (cls.isVisualClutter ? 'V' : 'O'));
       const key = `${mat.uuid}_${role}`;
 
       let baked = normalizeGeometryForMerge(child.geometry, child.matrixWorld);
@@ -2120,13 +2121,14 @@ export class CityExpansion {
       return m;
     };
     const matStreet = makeMat(0x3b4048, 0.87, true, asphaltTex);
+    matStreet.name = 'casa_street';
     const matLot = makeMat(0x525760, 0.91, true, asphaltTex);
     const matYard = makeMat(0x52623c, 0.94, true, grassTex);
     const matRoof = makeMat(0x61554b, 0.88, false, null);
 
-    // Fine 112x112 urban base grid: lush grassy parks inside blocks, seamless golden sand beaches outside
+    // Fine 224x224 urban base grid: flat olive green lawns inside blocks, clean 1-step drop under OceanSystem's 2m beach skirt
     const uMinX = -12.0, uMaxX = 21.5, uMinZ = -23.5, uMaxZ = 25.5;
-    const gN = 112;
+    const gN = 224;
     const occ = new Float32Array(gN * gN);
     const invWrap = tmpWrap.matrixWorld.clone().invert();
     const tmpM = new THREE.Matrix4();
@@ -2168,14 +2170,14 @@ export class CityExpansion {
       else if (n.includes('roof')) child.material = matRoof;
     });
 
-    // 3 dilation passes + 7 smooth diffusion passes create smooth organic coastal perimeters
+    // 6 dilation passes + 12 smooth diffusion passes keep same world lawn perimeter at 2x smoother 4m contour
     let occA = occ, occB = new Float32Array(gN * gN);
-    for (let pass = 0; pass < 10; pass++) {
+    for (let pass = 0; pass < 18; pass++) {
       for (let iz = 1; iz < gN - 1; iz++) {
         for (let ix = 1; ix < gN - 1; ix++) {
           const idx = iz * gN + ix;
-          if (pass < 3) {
-            occB[idx] = Math.max(occA[idx], occA[idx - 1] * 0.90, occA[idx + 1] * 0.90, occA[idx - gN] * 0.90, occA[idx + gN] * 0.90);
+          if (pass < 6) {
+            occB[idx] = Math.max(occA[idx], occA[idx - 1] * 0.94, occA[idx + 1] * 0.94, occA[idx - gN] * 0.94, occA[idx + gN] * 0.94);
           } else {
             const avg = (occA[idx - 1] + occA[idx + 1] + occA[idx - gN] + occA[idx + gN]) * 0.25;
             occB[idx] = Math.max(occA[idx] * 0.45 + avg * 0.55, occ[idx]);
@@ -2190,12 +2192,10 @@ export class CityExpansion {
     const bPos = baseGeo.attributes.position;
     const bUv = baseGeo.attributes.uv;
     const bColors = new Float32Array(bPos.count * 3);
+    const vertMask = new Float32Array(bPos.count);
     const colGrassA = new THREE.Color(0x4d5d39);
     const colGrassB = new THREE.Color(0x596842);
-    // Exact 0xc39b69 match to OceanSystem CoastalTerrainSkirt golden sand (* ~0.855 grassTex == #a78459)
-    const colBeachSand = new THREE.Color(0xc39b69);
     const colGrassMix = new THREE.Color();
-    const colBlend = new THREE.Color();
     const midX = (uMinX + uMaxX) * 0.5;
     const midZ = (uMinZ + uMaxZ) * 0.5;
     for (let i = 0; i < bPos.count; i++) {
@@ -2209,29 +2209,30 @@ export class CityExpansion {
       const wz = tmpV.z;
       const coastWave = (Math.sin(wx * 0.032 + wz * 0.025) * 0.045 + Math.cos(wx * 0.051 - wz * 0.041) * 0.035) * (1 - rawMask);
       const mask = THREE.MathUtils.clamp(rawMask + coastWave, 0, 1);
+      vertMask[i] = mask;
 
-      // Turn cleanly to golden beach sand along the block rim AND gently curve pure golden sand coves
-      // right alongside both Casa bridge landings, blending cleanly into green grass lawns
-      const southBridgeCov = Math.max(0, 1 - Math.hypot((wx + 657) / 24, (wz + 4) / 18));
-      const northBridgeCov = Math.max(0, 1 - Math.hypot((wx + 302) / 16, (wz + 632) / 16));
-      const bridgeSand = Math.max(southBridgeCov, northBridgeCov);
-      const sBridgeSand = THREE.MathUtils.smoothstep(bridgeSand, 0.18, 0.58);
-      const sandBlend = THREE.MathUtils.clamp((0.86 - mask) / 0.14, 0, 1);
-      const sSand = Math.max(sandBlend * sandBlend * (3 - 2 * sandBlend), sBridgeSand);
-      const tDrop = THREE.MathUtils.clamp((0.62 - mask) / 0.24, 0, 1);
-      const sDrop = tDrop * tDrop * (3 - 2 * tDrop);
-
-      tmpV.set(lx, -0.002 - sDrop * 0.125, lz).applyMatrix4(tmpWrap.matrixWorld);
+      // Stay flat 1.595m green turf inside city blocks (mask >= 0.72), then tuck steeply (-2.2m) right underneath OceanSystem's 2m beach
+      const dropY = mask >= 0.72 ? -0.002 : (mask >= 0.64 ? -0.002 - ((0.72 - mask) / 0.08) * 0.145 : -0.147);
+      tmpV.set(lx, dropY, lz).applyMatrix4(tmpWrap.matrixWorld);
       bPos.setXYZ(i, tmpV.x, tmpV.y, tmpV.z);
       bUv.setXY(i, wx * 0.08, wz * 0.08);
 
       const turfVar = Math.sin(wx * 0.09 + wz * 0.07) * 0.5 + 0.5;
       colGrassMix.copy(colGrassA).lerp(colGrassB, turfVar);
-      colBlend.copy(colGrassMix).lerp(colBeachSand, sSand);
-      bColors[i * 3] = colBlend.r;
-      bColors[i * 3 + 1] = colBlend.g;
-      bColors[i * 3 + 2] = colBlend.b;
+      bColors[i * 3] = colGrassMix.r;
+      bColors[i * 3 + 1] = colGrassMix.g;
+      bColors[i * 3 + 2] = colGrassMix.b;
     }
+    // Trim far offshore submerged triangles (all 3 vertices well below CoastalTerrainSkirt)
+    const oldIdx = baseGeo.index;
+    const keptIdx = [];
+    for (let i = 0; i < oldIdx.count; i += 3) {
+      const a = oldIdx.getX(i), b = oldIdx.getX(i + 1), c = oldIdx.getX(i + 2);
+      if (vertMask[a] >= 0.56 || vertMask[b] >= 0.56 || vertMask[c] >= 0.56) {
+        keptIdx.push(a, b, c);
+      }
+    }
+    baseGeo.setIndex(keptIdx);
     bPos.needsUpdate = true;
     bUv.needsUpdate = true;
     baseGeo.setAttribute('color', new THREE.BufferAttribute(bColors, 3));
@@ -2247,19 +2248,28 @@ export class CityExpansion {
     this.groundMeshes.push(baseMesh);
     this._disposables.push(baseGeo);
 
-    this._ingestMergedDistrict(sceneObj, 'Casa', (_matName, _mat, child) => {
+    const created = this._ingestMergedDistrict(sceneObj, 'Casa', (_matName, _mat, child) => {
       const n = (child.name || '').toLowerCase();
       if (n.includes('plane001')) return { skip: true };
+      const isStreet = n.includes('street');
       const isGround =
-        n.includes('street') || n.includes('pavement') || n.includes('curb') ||
+        isStreet || n.includes('pavement') || n.includes('curb') ||
         n.includes('concrete') || n.includes('yard') || n.includes('parking');
-    return {
-      isGround,
-      isVisualClutter: false,
-      isShadowCaster: !isGround,
-      isDoubleSided: isGround
-    };
-  });
+      return {
+        isGround,
+        isCasaStreet: isStreet,
+        roleTag: isStreet ? 'S' : undefined,
+        isVisualClutter: false,
+        isShadowCaster: !isGround,
+        isDoubleSided: isGround
+      };
+    });
+    for (const entry of created) {
+      if (entry.cls.isCasaStreet) {
+        entry.mesh.userData.isCasaStreet = true;
+        this.casaStreetMeshes.push(entry.mesh);
+      }
+    }
 
     this._districtBoxes.casa = {
       cx: CASACITY_SPEC.centerX,

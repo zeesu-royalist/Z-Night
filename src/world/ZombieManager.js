@@ -785,7 +785,7 @@ export class ZombieManager {
       z.stumbleTimer = 0.26;
       this._delta.set(dirX * 0.12, 0, dirZ * 0.12);
       this.city.resolveHorizontalCollision(z.pos, this._delta, ZOMBIE_COLLISION_RADIUS);
-      if (!this._isBlockedSafeGround(z.pos.x + this._delta.x, z.pos.z + this._delta.z)) {
+      if (!this._isBlockedSafeGround(z.pos.x + this._delta.x, z.pos.z + this._delta.z, null, z.pos.y + 1.25)) {
         z.pos.add(this._delta);
       }
       if (z.state === 'wander') z.state = 'chase';
@@ -820,7 +820,7 @@ export class ZombieManager {
       const pushOut = Math.max(0.02, (carBodyRadius + 0.06) - dist);
       this._delta.set(awayX * pushOut, 0, awayZ * pushOut);
       this.city.resolveHorizontalCollision(z.pos, this._delta, ZOMBIE_COLLISION_RADIUS);
-      if (!this._isBlockedSafeGround(z.pos.x + this._delta.x, z.pos.z + this._delta.z)) {
+      if (!this._isBlockedSafeGround(z.pos.x + this._delta.x, z.pos.z + this._delta.z, null, z.pos.y + 1.25)) {
         z.pos.add(this._delta);
       }
       if (speedMag >= 1.3 && impactDot >= 0.25 && z.stumbleTimer <= 0) {
@@ -861,11 +861,15 @@ export class ZombieManager {
     return shadowIndex + 1;
   }
 
-  _isBlockedSafeGround(x, z, groundY = null) {
+  _isBlockedSafeGround(x, z, groundY = null, referenceY = 60) {
     if (this.city?.isIslandPoint?.(x, z)) return true;
-    if (this.city?._isExteriorSeaFn?.(x, z)) return true;
-    if (Number.isFinite(groundY) && groundY < 0.56) return true;
-    return false;
+    if (Number.isFinite(groundY)) return groundY < 0.56;
+    if (!this.city?._isExteriorSeaFn?.(x, z)) return false;
+    // Allow dry coastal sandy beaches (height >= 0.56m) while blocking surf/ocean water (< 0.56m)
+    const coastY = this.city._coastalHeightFn ? this.city._coastalHeightFn(x, z) : null;
+    if (Number.isFinite(coastY) && coastY >= 0.56) return false;
+    const deckY = this.city.getGroundHeight(x, z, referenceY, false);
+    return !Number.isFinite(deckY) || deckY < 0.56;
   }
 
   _moveTowardTarget(z, dx, dz, dist, speed, dt, indexSeed) {
@@ -890,7 +894,7 @@ export class ZombieManager {
 
     const nextX = z.pos.x + this._delta.x;
     const nextZ = z.pos.z + this._delta.z;
-    if (this._isBlockedSafeGround(nextX, nextZ)) {
+    if (this._isBlockedSafeGround(nextX, nextZ, null, z.pos.y + 1.25)) {
       z.wanderAngle += Math.PI * 0.75;
       z.avoidSign = -z.avoidSign;
       z.avoidTimer = 0.85;
@@ -979,9 +983,9 @@ export class ZombieManager {
       const sx = focusPos.x + Math.cos(angle) * radius;
       const sz = focusPos.z + Math.sin(angle) * radius;
 
-      if (this._isBlockedSafeGround(sx, sz)) continue;
+      if (this.city?.isIslandPoint?.(sx, sz)) continue;
 
-      // Ground-only raycast from sky (includeRooftops=false) catches all dunes/courtyards while never hitting rooftops or mid-air
+      // Ground-only raycast from sky (includeRooftops=false) catches all dunes/beaches/courtyards while never hitting rooftops
       const gy = this.city.getGroundHeight(sx, sz, 60, false);
       if (!Number.isFinite(gy) || gy < 0.56 || gy > 24.0) continue;
       if (hasValidRef && Math.abs(gy - refY) > 12.0) continue;
