@@ -1,0 +1,17 @@
+Lakeside - Exterior Scene
+Creator: Aurélien Martel
+Source: https://sketchfab.com/3d-models/lakeside-exterior-scene-07dfe01fb78c441db081646ff4c1d9e0
+License: CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/)
+
+Adapted for Z-Night: positioned and enlarged for the world; textures were optimized,
+legacy materials converted to standard PBR, and mesh density reduced. The standalone
+sky dome and large lake plane are omitted in favor of the game's sky and ocean systems.
+Static geometry is merged for runtime rendering.
+
+Dae Diorama - Forest Loner (Island D1 environment)
+Creator: Lennert Goossens
+Source: https://sketchfab.com/3d-models/dae-diorama-forest-loner-771ac1eb9aeb4d7894f544071da89160
+License: CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/)
+
+Used for the separate Island D1 environment only; Lakeside retains its mountain
+terrain without added trees.

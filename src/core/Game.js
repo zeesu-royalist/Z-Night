@@ -21,6 +21,7 @@ import { MedicineBoxMission } from '../world/MedicineBoxMission.js';
 import { UndergroundLab } from '../world/UndergroundLab.js';
 import { CorpseManager } from '../world/CorpseManager.js';
 import { ZombieManager } from '../world/ZombieManager.js';
+import { SpiderMonsterManager } from '../world/SpiderMonsterManager.js';
 import { AnimalManager } from '../world/AnimalManager.js';
 import { HeroineManager } from '../world/HeroineManager.js';
 import { WeaponSystem } from '../weapons/WeaponSystem.js';
@@ -124,6 +125,7 @@ export class Game {
     this.undergroundLab = null;
     this.corpseManager = null;
     this.zombieManager = null;
+    this.spiderMonsterManager = null;
     this.animalManager = null;
     this.heroineManager = null;
     this.weaponSystem = null;
@@ -139,6 +141,9 @@ export class Game {
     this._hitmarkerTimer = null;
     this._recoilUiTimer = null;
     this._calloutTimer = null;
+    this._spiderAttackHandler = (damage) => {
+      this._damageHero(damage, false, 'YOU WERE OVERRUN', 'spider');
+    };
 
     // Loop & timing
     this.lastTime = 0;
@@ -515,11 +520,11 @@ export class Game {
         label: 'Industrial Harbor District'
       },
       {
-        key: 'track6_map',
-        url: '/models/city/car_racing_simulator_2015_-_track_6.glb',
-        weight: 1,
-        bytes: 912000,
-        label: 'Coastal Speedway & Hills'
+        key: 'lakeside_map',
+        url: '/models/city/lakeside_-_exterior_scene.glb.glb',
+        weight: 4,
+        bytes: 7175512,
+        label: 'Lakeside Exterior'
       },
       {
         key: 'persian_map',
@@ -592,12 +597,11 @@ export class Game {
       scene,
       {
         industrial: assets.get('industrial_map'),
-        track6: assets.get('track6_map'),
+        lakeside: assets.get('lakeside_map'),
         persian: assets.get('persian_map'),
         casa: assets.get('casa_map'),
         bridge1: assets.get('bridge_1'),
         bridge2: assets.get('bridge_2'),
-        treeModel: assets.get('island_d1')
       },
       this.renderer.maxAnisotropy
     );
@@ -672,7 +676,19 @@ export class Game {
     if (this.oceanSystem.coastalSkirt?.geometry?.boundingBox) {
       this.city.boundingBox.union(this.oceanSystem.coastalSkirt.geometry.boundingBox);
     }
-    this.undergroundLab = new UndergroundLab(scene, assets, this.city, this.oceanSystem, this.renderer.maxAnisotropy);
+    this.undergroundLab = new UndergroundLab(
+      scene,
+      assets,
+      this.city,
+      this.oceanSystem,
+      this.renderer.maxAnisotropy,
+      this.assetLoader
+    );
+    this.spiderMonsterManager = new SpiderMonsterManager(
+      this.undergroundLab,
+      this.assetLoader,
+      this.renderer.maxAnisotropy
+    );
     if (this.undergroundLab.entranceCollider) {
       this.city._obstacleMeshes.push(this.undergroundLab.entranceCollider);
     }
@@ -827,9 +843,36 @@ export class Game {
 
     const fadeEl = this.ui.zoneFade;
     if (fadeEl) fadeEl.classList.add('active');
+    const loadingBasementAssets = targetZone === 'basement' &&
+      this.undergroundLab &&
+      (
+        !this.undergroundLab.prisonDancerMixer ||
+        !this.undergroundLab.zariaDancerMixer ||
+        !this.undergroundLab.layingDancerMixer ||
+        !this.spiderMonsterManager?.isLoaded
+      );
+    if (loadingBasementAssets) fadeEl?.classList.add('loading');
 
-    setTimeout(() => {
+    setTimeout(async () => {
+      if (targetZone === 'basement' && this.undergroundLab) {
+        try {
+          await Promise.all([
+            this.undergroundLab.ensureBasementDancersLoaded(),
+            this.spiderMonsterManager.ensureLoaded()
+          ]);
+        } catch (error) {
+          console.error('[Game] Failed to load basement assets:', error);
+          if (this.ui.bottomStatus) {
+            this.ui.bottomStatus.textContent = 'Basement characters or monsters failed to load. Try entering again.';
+          }
+          if (fadeEl) fadeEl.classList.remove('active', 'loading');
+          this.isTransitioning = false;
+          return;
+        }
+      }
+
       if (targetZone === 'city') {
+        this.spiderMonsterManager?.deactivateAll();
         this.safeHouse.setActive(false);
         this.undergroundLab?.setActiveStage(null);
         this.undergroundLab?.setEntranceVisible(true);
@@ -877,6 +920,7 @@ export class Game {
         const isBasement = targetZone === 'basement' && this.undergroundLab;
         const isLab = targetZone === 'lab' && this.undergroundLab;
         const isUnderground = isBasement || isLab;
+        if (!isBasement) this.spiderMonsterManager?.deactivateAll();
         this.city.setActive(false);
         if (this.airport) this.airport.setActive(false);
         this.cityExpansion?.setActive(false);
@@ -918,6 +962,9 @@ export class Game {
           indoorEntry = ep.clone().set(ep.x - 0.42, this.safeHouse.getGroundHeight(ep.x - 0.42, ep.z, 0.8), ep.z);
         }
         this.hero.setWorld(targetWorld, indoorEntry, entryYaw);
+        if (isBasement) {
+          this.spiderMonsterManager.activate(indoorEntry, entryYaw);
+        }
         this.heroineManager?.onZoneTransition('home', targetWorld, indoorEntry, entryYaw);
         this.camera.setInteriorMode(true);
         this.camera.snapTo(indoorEntry, entryYaw);
@@ -934,7 +981,7 @@ export class Game {
 
       this._updatePromptHUD(null, '', '');
       this._updateTimeHUD(this.dayNight.state);
-      if (fadeEl) fadeEl.classList.remove('active');
+      if (fadeEl) fadeEl.classList.remove('active', 'loading');
       this.isTransitioning = false;
     }, 240);
   }
@@ -980,6 +1027,7 @@ export class Game {
 
     // 0. Advance automatic 24h Day-Night cycle; sync sky & lighting only on quantized dirty ticks
     const atmo = this.dayNight.update(dt);
+    this.undergroundLab?.updateBasementDancers(dt);
     if (this.activeZone === 'city' && atmo.dirty) {
       this.sceneManager.applyAtmosphere(atmo);
       this.lighting.applyDayNight(atmo);
@@ -994,12 +1042,19 @@ export class Game {
     const inBoatBeforeTick = Boolean(this.activeZone === 'city' && this.boatManager && this.boatManager.activeBoat);
     const inVehicleBeforeTick = inCarBeforeTick || inBikeBeforeTick || inHeliBeforeTick || inPlaneBeforeTick || inBoatBeforeTick;
     const onFootCity = Boolean(this.activeZone === 'city' && !inVehicleBeforeTick && !this.isDead && !this.isTransitioning);
+    const onFootCombatZone = Boolean(
+      (this.activeZone === 'city' || this.activeZone === 'basement' || this.activeZone === 'lab') &&
+      !inVehicleBeforeTick &&
+      !this.isDead &&
+      !this.isWon &&
+      !this.isTransitioning
+    );
 
     let fireNow = false;
     let aimZoomNow = false;
     let reloadNow = false;
 
-    if (onFootCity && this.input) {
+    if (onFootCombatZone && this.input) {
       const spacePressed = this.input.consumeKeyPress('Space');
       if (spacePressed) {
         this.isAimMode = !this.isAimMode;
@@ -1014,7 +1069,7 @@ export class Game {
       this.isAimMode = false;
     }
 
-    const shootingActive = onFootCity && this.isAimMode;
+    const shootingActive = onFootCombatZone && this.isAimMode;
 
     if (this.input) {
       this.input.setFirstPersonControl(shootingActive);
@@ -1028,14 +1083,23 @@ export class Game {
     );
 
     if (this.hero) {
-      if (this.activeZone === 'city' && !inVehicleBeforeTick && !this.isDead && !this.isWon) {
+      if (onFootCombatZone) {
         this.hero.group.visible = !shootingActive;
       } else if (this.activeZone === 'home' || this.activeZone === 'basement' || this.activeZone === 'lab') {
         this.hero.group.visible = true;
       }
       if (!this.isTransitioning && !this.isDead && !this.isWon) {
         if (shootingActive) {
-          this.hero.updateFirstPerson(dt, this.input, this.camera.yaw, this.carManager, this.helicopterManager, this.planeManager, this.bikeManager);
+          const cityManagers = this.activeZone === 'city';
+          this.hero.updateFirstPerson(
+            dt,
+            this.input,
+            this.camera.yaw,
+            cityManagers ? this.carManager : null,
+            cityManagers ? this.helicopterManager : null,
+            cityManagers ? this.planeManager : null,
+            cityManagers ? this.bikeManager : null
+          );
         } else {
           this.hero.update(
             dt,
@@ -1082,6 +1146,14 @@ export class Game {
       this._updatePromptHUD(null, doorPrompt, '');
     } else if (this.activeZone === 'basement' && !this.isDead && !this.isWon) {
       const hp = this.hero?.getPosition();
+      if (hp && !this.isTransitioning) {
+        this.spiderMonsterManager?.update(
+          dt,
+          hp,
+          this._spiderAttackHandler,
+          this.hero?.facingYaw ?? 0
+        );
+      }
       if (hp && this.undergroundLab?.isNearBasementExit(hp)) {
         doorPrompt = '<kbd>E</kbd> Exit Basement to Casa Beach';
         if (this.input.consumeKeyPress('KeyE')) {
@@ -1093,7 +1165,7 @@ export class Game {
       } else if (hp && this.undergroundLab?.isNearBasementLabBreach(hp, 0.72) && (this._breachCooldown || 0) <= 0) {
         this.transitionZone('lab');
       } else if (hp && this.undergroundLab?.isNearBasementLabBreach(hp, 1.25)) {
-        labPrompt = 'Broken Wall Passage &bull; Walk Closer to Enter Secret Lab';
+        labPrompt = 'Lift &bull; Walk Closer to Enter Secret Lab';
       }
       this._updatePromptHUD(null, doorPrompt, labPrompt);
     } else if (this.activeZone === 'lab' && !this.isDead && !this.isWon) {
@@ -1101,7 +1173,7 @@ export class Game {
       if (hp && this.undergroundLab?.isNearLabExit(hp, 0.72) && (this._breachCooldown || 0) <= 0) {
         this.transitionZone('basement', { fromLab: true });
       } else if (hp && this.undergroundLab?.isNearLabExit(hp, 1.20)) {
-        labPrompt = 'Broken Wall Passage &bull; Walk Closer to Return to Basement';
+        labPrompt = 'Lift &bull; Walk Closer to Return to Basement';
       } else if (hp && this.undergroundLab?.isNearConsole(hp)) {
         const have = this.medicineBoxMission?.collectedCount ?? 0;
         const need = this.medicineBoxMission?.totalBoxes ?? 4;
@@ -1245,7 +1317,7 @@ export class Game {
     const activeVehicle = activeCar || activeBike || activeHeli || activePlane || activeBoat;
     const focusPos = activeVehicle ? activeVehicle.group.position : (this.hero ? this.hero.getPosition() : null);
     const inVehicleNow = Boolean(vehicleState && vehicleState.inVehicle);
-    const m4ActiveNow = Boolean(onFootCity && !inVehicleNow && this.isAimMode);
+    const m4ActiveNow = Boolean(onFootCombatZone && !inVehicleNow && this.isAimMode);
     if ((inVehicleNow || inVehicleBeforeTick) && this.isAimMode) this.isAimMode = false;
     const isAimingNow = Boolean(m4ActiveNow && aimZoomNow);
 
@@ -1326,8 +1398,8 @@ export class Game {
             ? 'Sanctuary Island &bull; Safe Zone (No Zombies)'
             : (subZone === 'industrial'
               ? 'Industrial Harbor District &bull; Warehouses, Containers &amp; Coastal Beaches'
-              : (subZone === 'speedway'
-                ? 'Coastal Speedway &amp; Hills &bull; Winding Circuit &amp; Sea Cliffs'
+              : (subZone === 'lakeside'
+                ? 'Lakeside Exterior &bull; Forested Shore, Ruins &amp; Cliff Trails'
                 : (subZone === 'persian'
                   ? 'Persian Desert City &bull; Courtyard Alleys, Sand &amp; Seafront'
                   : (subZone === 'casa'
@@ -1385,13 +1457,17 @@ export class Game {
       }
     }
 
+    const weaponZombieManager = this.activeZone === 'city'
+      ? this.zombieManager
+      : (this.activeZone === 'basement' ? this.spiderMonsterManager : null);
+    const weaponAnimalManager = this.activeZone === 'city' ? this.animalManager : null;
     if (this.weaponSystem) {
       this.weaponSystem.setEquipped(m4ActiveNow);
       this.weaponSystem.update(dt, {
         hero: this.hero,
-        city: this.city,
-        zombieManager: this.zombieManager,
-        animalManager: this.animalManager,
+        world: activeWorld,
+        zombieManager: weaponZombieManager,
+        animalManager: weaponAnimalManager,
         firePressed: m4ActiveNow && fireNow,
         aimPressed: isAimingNow,
         reloadPressed: m4ActiveNow && reloadNow,
@@ -1429,7 +1505,13 @@ export class Game {
     this._updateHealthHUD();
     this._updateHeroineHUD(activeVehicle);
     this._updateMedicineBoxHUD();
-    this._updateWeaponHUD(onFootCity, m4ActiveNow);
+    this._updateWeaponHUD(
+      onFootCombatZone,
+      m4ActiveNow,
+      activeWorld,
+      weaponZombieManager,
+      weaponAnimalManager
+    );
     this.updateStats(timestamp, vehicleState);
     if (this.input) this.input.endFrame();
   }
@@ -1599,8 +1681,14 @@ export class Game {
     }, 6000);
   }
 
-  _damageHero(amount, allowInVehicle = false, deathTitle = 'YOU WERE OVERRUN') {
-    if (this.isDead || this.isWon || this.activeZone === 'home' || this.activeZone === 'basement' || this.activeZone === 'lab') return;
+  _damageHero(amount, allowInVehicle = false, deathTitle = 'YOU WERE OVERRUN', source = null) {
+    if (
+      this.isDead ||
+      this.isWon ||
+      this.activeZone === 'home' ||
+      this.activeZone === 'lab' ||
+      (this.activeZone === 'basement' && source !== 'spider')
+    ) return;
     if (
       !allowInVehicle &&
       ((this.carManager && this.carManager.activeCar) ||
@@ -1630,6 +1718,7 @@ export class Game {
       this.ui.heroineDialogue?.classList.add('hidden');
       clearTimeout(this._dialogueTimer);
       if (this.zombieManager) this.zombieManager.deactivateAll();
+      this.spiderMonsterManager?.deactivateAll();
       if (this.ui.gameoverKicker) {
         this.ui.gameoverKicker.textContent = 'SIGNAL LOST // SURVIVOR DOWN';
       }
@@ -1756,7 +1845,7 @@ export class Game {
     }
   }
 
-  _updateWeaponHUD(onFootCity, shootingActive) {
+  _updateWeaponHUD(onFootCombatZone, shootingActive, world, zombieManager, animalManager) {
     if (this.ui.crosshair) {
       if (this._hudCache.crosshairVisible !== shootingActive) {
         this._hudCache.crosshairVisible = shootingActive;
@@ -1768,7 +1857,9 @@ export class Game {
         this.ui.crosshair.classList.toggle('aiming', nextAiming);
       }
       const nextOnTarget = Boolean(
-        shootingActive && this.weaponSystem && this.weaponSystem.getHoverTarget(this.city, this.zombieManager, false, this.animalManager)
+        shootingActive &&
+        this.weaponSystem &&
+        this.weaponSystem.getHoverTarget(world, zombieManager, false, animalManager)
       );
       if (this._hudCache.crosshairOnTarget !== nextOnTarget) {
         this._hudCache.crosshairOnTarget = nextOnTarget;
@@ -1776,11 +1867,11 @@ export class Game {
       }
     }
     if (!this.ui.weaponHud || !this.weaponSystem) return;
-    if (this._hudCache.weaponHudVisible !== onFootCity) {
-      this._hudCache.weaponHudVisible = onFootCity;
-      this.ui.weaponHud.classList.toggle('hidden', !onFootCity);
+    if (this._hudCache.weaponHudVisible !== onFootCombatZone) {
+      this._hudCache.weaponHudVisible = onFootCombatZone;
+      this.ui.weaponHud.classList.toggle('hidden', !onFootCombatZone);
     }
-    if (!onFootCity) return;
+    if (!onFootCombatZone) return;
 
     const { magAmmo, reserveAmmo, kills, isReloading, reloadTimer } = this.weaponSystem;
     if (this._hudCache.ammoMag !== magAmmo && this.ui.ammoMag) {

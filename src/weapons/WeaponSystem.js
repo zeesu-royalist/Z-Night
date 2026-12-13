@@ -345,7 +345,7 @@ export class WeaponSystem {
   /**
    * Shared BVH + zombie + animal ray query returning nearest obstacle distance and entity hit (zero allocations).
    */
-  _traceAimRay(city, zombieManager, includeGround = false, animalManager = null) {
+  _traceAimRay(world, zombieManager, includeGround = false, animalManager = null) {
     this._rayOrigin.copy(this.camera.instance.position);
     this.camera.instance.getWorldDirection(this._rayDir);
 
@@ -358,16 +358,18 @@ export class WeaponSystem {
     const dy = this._rayDir.y;
     const dz = this._rayDir.z;
 
-    if (city?.obstacleBVH) {
-      const hitWall = city.obstacleBVH.raycast(ox, oy, oz, dx, dy, dz, 0.25, bestDist, this._bvhHit);
+    const obstacleBVH = world?.weaponObstacleBVH || world?.obstacleBVH;
+    if (obstacleBVH) {
+      const hitWall = obstacleBVH.raycast(ox, oy, oz, dx, dy, dz, 0.25, bestDist, this._bvhHit);
       if (hitWall && this._bvhHit.distance < bestDist) {
         bestDist = this._bvhHit.distance;
         worldHitPoint = this._aimPoint.set(this._bvhHit.x, this._bvhHit.y, this._bvhHit.z);
       }
     }
 
-    if (includeGround && city?.groundBVH) {
-      const hitGround = city.groundBVH.raycast(ox, oy, oz, dx, dy, dz, 0.25, bestDist, this._bvhHit);
+    const groundBVH = world?.groundBVH || world?.floorBVH;
+    if (includeGround && groundBVH) {
+      const hitGround = groundBVH.raycast(ox, oy, oz, dx, dy, dz, 0.25, bestDist, this._bvhHit);
       if (hitGround && this._bvhHit.distance < bestDist) {
         bestDist = this._bvhHit.distance;
         worldHitPoint = this._aimPoint.set(this._bvhHit.x, this._bvhHit.y, this._bvhHit.z);
@@ -397,13 +399,13 @@ export class WeaponSystem {
   /**
    * Probe what the center crosshair aims at (rate-limited at ~30Hz for steady HUD performance).
    */
-  getHoverTarget(city, zombieManager, force = false, animalManager = null) {
+  getHoverTarget(world, zombieManager, force = false, animalManager = null) {
     if (!this.equipped || (!zombieManager && !animalManager)) return null;
     if (!force && this._hoverCooldown > 0) {
       return this._cachedHover;
     }
     this._hoverCooldown = 0.032;
-    const { zombieHit, animalHit } = this._traceAimRay(city, zombieManager, false, animalManager);
+    const { zombieHit, animalHit } = this._traceAimRay(world, zombieManager, false, animalManager);
     const activeHit = zombieHit || animalHit;
     if (!activeHit) {
       this._cachedHover = null;
@@ -457,7 +459,7 @@ export class WeaponSystem {
 
   update(dt, {
     hero,
-    city,
+    world,
     zombieManager,
     animalManager = null,
     firePressed = false,
@@ -554,12 +556,12 @@ export class WeaponSystem {
       if (this.magAmmo <= 0) {
         this.startReload();
       } else {
-        this._fireShot(city, zombieManager, onHitFeedback, animalManager);
+        this._fireShot(world, zombieManager, onHitFeedback, animalManager);
       }
     }
   }
 
-  _fireShot(city, zombieManager, onHitFeedback, animalManager = null) {
+  _fireShot(world, zombieManager, onHitFeedback, animalManager = null) {
     this.magAmmo--;
     this.fireCooldown = FIRE_INTERVAL;
     this.recoilKick = 1.0;
@@ -582,7 +584,7 @@ export class WeaponSystem {
       this.camera.addShake(this.aimWeight > 0.5 ? 0.006 : 0.01);
     }
 
-    const { zombieHit, animalHit, worldHitPoint } = this._traceAimRay(city, zombieManager, true, animalManager);
+    const { zombieHit, animalHit, worldHitPoint } = this._traceAimRay(world, zombieManager, true, animalManager);
     const entityHit = zombieHit || animalHit;
 
     if (entityHit) {

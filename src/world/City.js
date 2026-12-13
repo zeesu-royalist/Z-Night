@@ -157,7 +157,7 @@ export class City {
   }
 
   /**
-   * Returns expansion subzone key ('industrial' | 'speedway') or null.
+   * Returns expansion subzone key ('industrial' | 'lakeside') or null.
    */
   getExpansionZone(x, z) {
     return this._isExpansionFn ? this._isExpansionFn(x, z) : null;

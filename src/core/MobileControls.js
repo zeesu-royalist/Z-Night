@@ -260,7 +260,7 @@ export class MobileControls {
    * @param {{
    *   isDead: boolean,
    *   isTransitioning: boolean,
-   *   zone: 'home'|'city',
+   *   zone: 'home'|'city'|'basement'|'lab',
    *   inVehicle: boolean,
    *   isAircraft: boolean,
    *   isAimMode: boolean,

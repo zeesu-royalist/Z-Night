@@ -39,6 +39,12 @@ export class Hero {
     // State
     this.currentSpeed = 0;
     this.isMoving = false;
+    this.isJumping = false;
+    this.verticalVelocity = 0;
+    this.jumpSpeed = 4.7;
+    this.jumpGravity = 14;
+    this._isGrounded = true;
+    this._jumpGroundY = 0;
     this.inVehicle = false;
     this.facingYaw = -Math.PI / 2; // Face straight down the 86m main avenue (-X)
     this._wasBackward = false;
@@ -467,6 +473,10 @@ export class Hero {
     this.world = world;
     this.currentSpeed = 0;
     this.isMoving = false;
+    this.isJumping = false;
+    this.verticalVelocity = 0;
+    this._isGrounded = true;
+    if (this.contactShadow) this.contactShadow.position.y = 0.012;
     this.facingYaw = yaw;
     this._wasBackward = false;
     this.group.position.copy(spawnPos);
@@ -491,6 +501,10 @@ export class Hero {
     }
     this.isMoving = false;
     this.currentSpeed = 0;
+    this.isJumping = false;
+    this.verticalVelocity = 0;
+    this._isGrounded = true;
+    if (this.contactShadow) this.contactShadow.position.y = 0.012;
     this._settledOnLand = false;
     if (rideVisible) {
       this.isSwimming = false;
@@ -612,7 +626,48 @@ export class Hero {
     if (planeManager) planeManager.resolveCollisions(this.group.position, this.collisionRadius);
 
     this._settledOnLand = false;
-    this._syncGroundAndWater(dt, this._sampleWalkableGround());
+    if (!this.isJumping) {
+      this._syncGroundAndWater(dt, this._sampleWalkableGround());
+    }
+  }
+
+  _startJump(input) {
+    if (!input.consumeKeyPress('KeyQ') || !this._isGrounded || this.isInWater || this.isSwimming) {
+      return;
+    }
+
+    const groundY = this._sampleWalkableGround();
+    if (groundY === null || this.group.position.y - groundY > 0.16) return;
+
+    this.isJumping = true;
+    this._isGrounded = false;
+    this.verticalVelocity = this.jumpSpeed;
+    this._jumpGroundY = groundY;
+    this._settledOnLand = false;
+  }
+
+  _updateJumpPhysics(dt) {
+    if (!this.isJumping) return;
+
+    const pos = this.group.position;
+    this.verticalVelocity -= this.jumpGravity * dt;
+    pos.y += this.verticalVelocity * dt;
+
+    const groundY = this._sampleWalkableGround();
+    if (groundY !== null && this.verticalVelocity <= 0 && pos.y <= groundY) {
+      pos.y = groundY;
+      this.verticalVelocity = 0;
+      this.isJumping = false;
+      this._isGrounded = true;
+      this._settledOnLand = !this.isMoving;
+      if (this.contactShadow) this.contactShadow.position.y = 0.012;
+      return;
+    }
+
+    if (this.contactShadow) {
+      const shadowGroundY = groundY ?? this._jumpGroundY;
+      this.contactShadow.position.y = shadowGroundY - pos.y + 0.012;
+    }
   }
 
   /**
@@ -674,6 +729,11 @@ export class Hero {
       this.isSubmerged = false;
     }
     if (!Number.isFinite(pos.y)) pos.y = 1.0;
+    this._isGrounded =
+      !this.isInWater &&
+      !this.isSwimming &&
+      floorY !== null &&
+      pos.y <= floorY + 0.06;
   }
 
   /**
@@ -682,6 +742,7 @@ export class Hero {
   updateFirstPerson(dt, input, cameraYaw, carManager = null, helicopterManager = null, planeManager = null, bikeManager = null) {
     if (this.inVehicle) return;
 
+    this._startJump(input);
     this.facingYaw = cameraYaw;
     this.group.rotation.y = this.facingYaw;
 
@@ -711,15 +772,17 @@ export class Hero {
       this.isMoving = false;
       this.currentSpeed *= Math.exp(-16 * dt);
       if (this.currentSpeed < 0.05) this.currentSpeed = 0;
-      if (!this._settledOnLand || this.isInWater) {
+      if (!this.isJumping && (!this._settledOnLand || this.isInWater)) {
         this._syncGroundAndWater(dt, this._sampleWalkableGround());
       }
     }
+    this._updateJumpPhysics(dt);
   }
 
   update(dt, input, carManager = null, helicopterManager = null, planeManager = null, cameraYaw = 0, useCameraHeading = false, bikeManager = null) {
     if (this.inVehicle) return;
 
+    this._startJump(input);
     const moveInput = input.getMovementInput();
     const fwdAxis = (moveInput.forward ? 1 : 0) - (moveInput.backward ? 1 : 0);
     const steerAxis = (moveInput.left ? 1 : 0) - (moveInput.right ? 1 : 0);
@@ -780,7 +843,7 @@ export class Hero {
     } else {
       this._wasBackward = false;
       this.isMoving = false;
-      if (!this._settledOnLand || this.isInWater) {
+      if (!this.isJumping && (!this._settledOnLand || this.isInWater)) {
         this._syncGroundAndWater(dt, this._sampleWalkableGround());
       }
 
@@ -795,6 +858,8 @@ export class Hero {
         this.transitionTo('idle', 0.22);
       }
     }
+
+    this._updateJumpPhysics(dt);
 
     if (this.mixer) {
       this.mixer.update(dt);

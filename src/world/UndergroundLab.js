@@ -1,9 +1,117 @@
 import * as THREE from 'three';
 import { SpatialBVH } from '../systems/SpatialBVH.js';
+import { createContactShadowMesh } from '../systems/ContactShadow.js';
 
 const BASEMENT_SCALE = 0.46;
-const LAB_SCALE = 0.72;
+const LAB_SCALE = 0.52;
 const LAB_RAW_DECK_Y = 2.55;
+const PRISON_DANCER_URL = '/models/hero/anime_girl_mia_ter_excited_preview.glb';
+const PRISON_DANCER_HEIGHT = 0.68;
+const PRISON_DANCER_X = -0.17;
+const PRISON_DANCER_Z = 16.76;
+const PRISON_DANCER_YAW = Math.PI;
+const ZARIA_DANCER_URL = '/models/hero/zaria_hughes.glb';
+const ZARIA_DANCER_HEIGHT = 0.68;
+const ZARIA_DANCER_X = 3.09;
+const ZARIA_DANCER_Z = 25.86;
+const ZARIA_DANCER_YAW = 0;
+const LAYING_DANCER_URL = '/models/hero/0pupxgemrt0nhx6gd7h5svah2__laying_idle.glb';
+const LAYING_DANCER_SIZE = 0.68;
+const LAYING_DANCER_X = 6.7;
+const LAYING_DANCER_Z = 19.04;
+const LAYING_DANCER_YAW = Math.PI / 2;
+
+function removeChairLikeComponents(root) {
+  root.traverse((n) => {
+    if (!n.isMesh || !n.geometry?.attributes?.position) return;
+    if (!(n.name || '').includes('1_Material')) return;
+
+    const pos = n.geometry.attributes.position;
+    const index = n.geometry.index;
+    if (!index) return;
+    const triangleCount = index.count / 3;
+    if (!Number.isInteger(triangleCount) || triangleCount < 1) return;
+
+    const parent = new Int32Array(pos.count);
+    for (let i = 0; i < parent.length; i++) parent[i] = i;
+    const find = (a) => {
+      while (parent[a] !== a) {
+        parent[a] = parent[parent[a]];
+        a = parent[a];
+      }
+      return a;
+    };
+    const union = (a, b) => {
+      a = find(a);
+      b = find(b);
+      if (a !== b) parent[b] = a;
+    };
+
+    for (let i = 0; i < index.count; i += 3) {
+      const a = index.getX(i);
+      const b = index.getX(i + 1);
+      const c = index.getX(i + 2);
+      union(a, b);
+      union(b, c);
+    }
+
+    const bounds = new Map();
+    const v = new THREE.Vector3();
+    for (let i = 0; i < pos.count; i++) {
+      const rootIndex = find(i);
+      v.fromBufferAttribute(pos, i).applyMatrix4(n.matrixWorld);
+      let box = bounds.get(rootIndex);
+      if (!box) {
+        box = {
+          minX: v.x,
+          maxX: v.x,
+          minY: v.y,
+          maxY: v.y,
+          minZ: v.z,
+          maxZ: v.z
+        };
+        bounds.set(rootIndex, box);
+      } else {
+        box.minX = Math.min(box.minX, v.x);
+        box.maxX = Math.max(box.maxX, v.x);
+        box.minY = Math.min(box.minY, v.y);
+        box.maxY = Math.max(box.maxY, v.y);
+        box.minZ = Math.min(box.minZ, v.z);
+        box.maxZ = Math.max(box.maxZ, v.z);
+      }
+    }
+
+    const removedComponents = new Set();
+    for (const [rootIndex, box] of bounds) {
+      const sizeX = box.maxX - box.minX;
+      const sizeY = box.maxY - box.minY;
+      const sizeZ = box.maxZ - box.minZ;
+      if (
+        sizeX >= 0.25 &&
+        sizeX <= 1.65 &&
+        sizeY >= 0.25 &&
+        sizeY <= 1.55 &&
+        sizeZ >= 0.25 &&
+        sizeZ <= 1.65 &&
+        box.minY >= -1.2 &&
+        box.maxY <= 1.75
+      ) {
+        removedComponents.add(rootIndex);
+      }
+    }
+
+    if (removedComponents.size === 0) return;
+    const kept = [];
+    for (let i = 0; i < index.count; i += 3) {
+      const a = index.getX(i);
+      const b = index.getX(i + 1);
+      const c = index.getX(i + 2);
+      const remove = removedComponents.has(find(a));
+      if (!remove) kept.push(a, b, c);
+    }
+    n.geometry.setIndex(kept);
+  });
+}
 
 /**
  * Extract walkable floor triangles and mid-height wall/prop colliders
@@ -150,11 +258,24 @@ function createBrokenWallBreach({ width = 0.88, height = 0.84, glowColor = 0x38b
  * 3) Compact Hero-scaled Sci-Fi Lab (`sf_bridge_console.glb`) with a broken-wall breach back to Basement & Cure Console
  */
 export class UndergroundLab {
-  constructor(scene, assets, city, oceanSystem, maxAnisotropy = 4) {
+  constructor(scene, assets, city, oceanSystem, maxAnisotropy = 4, assetLoader = null) {
     this.scene = scene;
     this.city = city;
     this.oceanSystem = oceanSystem;
     this.maxAnisotropy = maxAnisotropy;
+    this.assetLoader = assetLoader;
+    this.prisonDancerRoot = null;
+    this.prisonDancerModel = null;
+    this.prisonDancerMixer = null;
+    this._prisonDancerLoadPromise = null;
+    this.zariaDancerRoot = null;
+    this.zariaDancerModel = null;
+    this.zariaDancerMixer = null;
+    this._zariaDancerLoadPromise = null;
+    this.layingDancerRoot = null;
+    this.layingDancerModel = null;
+    this.layingDancerMixer = null;
+    this._layingDancerLoadPromise = null;
 
     // 1. Exterior Beach Hatch
     this.entranceGroup = new THREE.Group();
@@ -177,18 +298,23 @@ export class UndergroundLab {
     this.basementReturnYaw = Math.PI * 0.5;
     this.basementFloorBVH = null;
     this.basementObstacleBVH = null;
+    this.basementWeaponObstacleBVH = null;
     this.basementBounds = { minX: -6.70, maxX: 10.10, minZ: -10.65, maxZ: 26.15 };
 
     // 3. Compact Hero-scaled Sci-Fi Lab (sf_bridge_console.glb)
     this.labGroup = new THREE.Group();
     this.labGroup.name = 'UndergroundLabInterior';
     this.labLights = [];
-    this.labSpawn = new THREE.Vector3(2.68, 0.02, 0.0);
-    this.labSpawnYaw = -Math.PI * 0.5;
-    this.labExitPos = new THREE.Vector3(3.72, 0.0, 0.0);
+    // sf_bridge_console.glb lift/elevator opening, visible in the center of the room.
+    this.labLiftPosition = new THREE.Vector3(0.15, 0.0, -3.04);
+    this.labSpawn = new THREE.Vector3(0.15, 0.02, -2.62);
+    this.labSpawnYaw = 0;
+    this.labExitPos = this.labLiftPosition.clone();
     this.consolePosition = new THREE.Vector3(0.15, 0.0, 0.0);
     this.labFloorBVH = null;
     this.labObstacleBVH = null;
+    this.labWeaponObstacleBVH = null;
+    this.weaponObstacleBVH = null;
     this.labBounds = { minX: -4.20, maxX: 3.90, minZ: -4.10, maxZ: 4.10 };
 
     this.floorBVH = null;
@@ -324,6 +450,7 @@ export class UndergroundLab {
       );
       this.basementFloorBVH = floorBVH;
       this.basementObstacleBVH = obstacleBVH;
+      this.basementWeaponObstacleBVH = obstacleBVH;
     }
 
     // Broken wall opening on West basement wall leading directly into Sci-Fi Lab (no gate)
@@ -352,8 +479,19 @@ export class UndergroundLab {
       lab.scale.setScalar(LAB_SCALE);
       lab.position.y = -LAB_RAW_DECK_Y * LAB_SCALE;
       lab.updateMatrixWorld(true);
+      removeChairLikeComponents(lab);
       lab.traverse((n) => {
         if (n.isMesh) {
+          const meshName = (n.name || '').toLowerCase();
+          if (
+            meshName.includes('chair') ||
+            meshName.includes('seat') ||
+            meshName.includes('stool') ||
+            meshName.includes('bench') ||
+            meshName.includes('armrest')
+          ) {
+            n.visible = false;
+          }
           n.castShadow = true;
           n.receiveShadow = true;
         }
@@ -363,14 +501,26 @@ export class UndergroundLab {
 
       const { floorBVH, obstacleBVH } = buildInteriorBVHs(lab, 0.12, 1.48, -0.22, 0.30);
       this.labFloorBVH = floorBVH;
-      this.labObstacleBVH = obstacleBVH;
+      // Use the room geometry for bullet impacts, but not for player movement collision.
+      this.labWeaponObstacleBVH = obstacleBVH;
+      // The lab model includes scenic props and chairs as large combined meshes.
+      // Keep only its floor for navigation; room bounds prevent walking through walls.
+      this.labObstacleBVH = null;
     }
 
-    // Matching broken-wall passage on East lab wall returning into basement (no gate)
-    const backBreach = createBrokenWallBreach({ width: 0.94, height: 0.90, glowColor: 0xf59e0b, rubbleColor: 0x475569 });
-    backBreach.position.copy(this.labExitPos);
-    backBreach.rotation.y = -Math.PI * 0.5;
-    this.labGroup.add(backBreach);
+    // Lift entrance/exit; replace the old east-wall broken passage.
+    const liftMarker = new THREE.Mesh(
+      new THREE.RingGeometry(0.38, 0.52, 28).rotateX(-Math.PI / 2),
+      new THREE.MeshBasicMaterial({
+        color: 0x38bdf8,
+        side: THREE.DoubleSide,
+        transparent: true,
+        opacity: 0.82,
+        depthWrite: false
+      })
+    );
+    liftMarker.position.set(this.labLiftPosition.x, 0.025, this.labLiftPosition.z);
+    this.labGroup.add(liftMarker);
 
     const hemi = new THREE.HemisphereLight(0xdbeafe, 0x1e293b, 1.25);
     const centerGlow = new THREE.PointLight(0x38bdf8, 2.8, 11.0, 1.2);
@@ -388,6 +538,152 @@ export class UndergroundLab {
 
   setEntranceVisible(visible) {
     this.entranceGroup.visible = Boolean(visible);
+  }
+
+  _loadPrisonDancer({ url, estimatedBytes, targetSize, sizingMode = 'height', x, z, yaw, name }) {
+    return this.assetLoader
+      .loadGLTF(url, null, estimatedBytes)
+      .then((gltf) => {
+        const model = gltf?.scene;
+        const danceClip = gltf?.animations?.find((clip) => clip.tracks.length > 0);
+        if (!model || !danceClip) {
+          throw new Error(`The basement character "${name}" is missing its model or animation.`);
+        }
+
+        model.updateMatrixWorld(true);
+        const bounds = new THREE.Box3().setFromObject(model);
+        const modelSize = bounds.getSize(new THREE.Vector3());
+        const sourceSize = sizingMode === 'longest'
+          ? Math.max(modelSize.x, modelSize.y, modelSize.z)
+          : modelSize.y;
+        if (!Number.isFinite(sourceSize) || sourceSize <= 0) {
+          throw new Error(`The basement character "${name}" has invalid model dimensions.`);
+        }
+
+        model.scale.multiplyScalar(targetSize / sourceSize);
+        model.updateMatrixWorld(true);
+        const scaledBounds = new THREE.Box3().setFromObject(model);
+        model.position.y -= scaledBounds.min.y;
+
+        const dancerRoot = new THREE.Group();
+        dancerRoot.name = name;
+        const hasCellFloor = this.basementFloorBVH?.raycast(
+          x, 3.2, z, 0, -1, 0, 0, 4, this._hit
+        );
+        dancerRoot.position.set(x, hasCellFloor ? this._hit.y : 0, z);
+        dancerRoot.rotation.y = yaw;
+
+        model.traverse((node) => {
+          if (!node.isMesh) return;
+          node.castShadow = false;
+          node.receiveShadow = true;
+          if (node.isSkinnedMesh) node.frustumCulled = false;
+        });
+        dancerRoot.add(createContactShadowMesh(0.42, 0.78, 0.42));
+        dancerRoot.add(model);
+        this.basementGroup.add(dancerRoot);
+
+        const mixer = new THREE.AnimationMixer(model);
+        const danceAction = mixer.clipAction(danceClip);
+        danceAction.setLoop(THREE.LoopRepeat, Infinity);
+        danceAction.play();
+        mixer.update(0);
+
+        this.assetLoader.cache.delete(url);
+        return { root: dancerRoot, model, mixer };
+      })
+      .catch((error) => {
+        this.assetLoader.cache.delete(url);
+        throw error;
+      });
+  }
+
+  ensureBasementDancersLoaded() {
+    if (!this.assetLoader) {
+      return Promise.reject(new Error('AssetLoader is unavailable for basement dancers.'));
+    }
+
+    const pending = [];
+    if (!this.prisonDancerMixer) {
+      if (!this._prisonDancerLoadPromise) {
+        this._prisonDancerLoadPromise = this._loadPrisonDancer({
+          url: PRISON_DANCER_URL,
+          estimatedBytes: 29_600_000,
+          targetSize: PRISON_DANCER_HEIGHT,
+          sizingMode: 'height',
+          x: PRISON_DANCER_X,
+          z: PRISON_DANCER_Z,
+          yaw: PRISON_DANCER_YAW,
+          name: 'BasementPrisonDancer'
+        })
+          .then((dancer) => {
+            this.prisonDancerRoot = dancer.root;
+            this.prisonDancerModel = dancer.model;
+            this.prisonDancerMixer = dancer.mixer;
+          })
+          .finally(() => {
+            this._prisonDancerLoadPromise = null;
+          });
+      }
+      pending.push(this._prisonDancerLoadPromise);
+    }
+
+    if (!this.zariaDancerMixer) {
+      if (!this._zariaDancerLoadPromise) {
+        this._zariaDancerLoadPromise = this._loadPrisonDancer({
+          url: ZARIA_DANCER_URL,
+          estimatedBytes: 45_300_000,
+          targetSize: ZARIA_DANCER_HEIGHT,
+          sizingMode: 'height',
+          x: ZARIA_DANCER_X,
+          z: ZARIA_DANCER_Z,
+          yaw: ZARIA_DANCER_YAW,
+          name: 'BasementZariaDancer'
+        })
+          .then((dancer) => {
+            this.zariaDancerRoot = dancer.root;
+            this.zariaDancerModel = dancer.model;
+            this.zariaDancerMixer = dancer.mixer;
+          })
+          .finally(() => {
+            this._zariaDancerLoadPromise = null;
+          });
+      }
+      pending.push(this._zariaDancerLoadPromise);
+    }
+
+    if (!this.layingDancerMixer) {
+      if (!this._layingDancerLoadPromise) {
+        this._layingDancerLoadPromise = this._loadPrisonDancer({
+          url: LAYING_DANCER_URL,
+          estimatedBytes: 4_146_784,
+          targetSize: LAYING_DANCER_SIZE,
+          sizingMode: 'longest',
+          x: LAYING_DANCER_X,
+          z: LAYING_DANCER_Z,
+          yaw: LAYING_DANCER_YAW,
+          name: 'BasementLayingDancer'
+        })
+          .then((dancer) => {
+            this.layingDancerRoot = dancer.root;
+            this.layingDancerModel = dancer.model;
+            this.layingDancerMixer = dancer.mixer;
+          })
+          .finally(() => {
+            this._layingDancerLoadPromise = null;
+          });
+      }
+      pending.push(this._layingDancerLoadPromise);
+    }
+
+    return Promise.all(pending).then(() => undefined);
+  }
+
+  updateBasementDancers(dt) {
+    if (this.activeStage !== 'basement') return;
+    this.prisonDancerMixer?.update(dt);
+    this.zariaDancerMixer?.update(dt);
+    this.layingDancerMixer?.update(dt);
   }
 
   /**
@@ -408,14 +704,17 @@ export class UndergroundLab {
     if (stage === 'lab') {
       this.floorBVH = this.labFloorBVH;
       this.obstacleBVH = this.labObstacleBVH;
+      this.weaponObstacleBVH = this.labWeaponObstacleBVH;
       this.activeBounds = this.labBounds;
     } else if (stage === 'basement') {
       this.floorBVH = this.basementFloorBVH;
       this.obstacleBVH = this.basementObstacleBVH;
+      this.weaponObstacleBVH = this.basementWeaponObstacleBVH;
       this.activeBounds = this.basementBounds;
     } else {
       this.floorBVH = null;
       this.obstacleBVH = null;
+      this.weaponObstacleBVH = null;
       this.activeBounds = null;
     }
   }
@@ -513,7 +812,24 @@ export class UndergroundLab {
 
   resolveHorizontalCollision(currentPos, moveDelta, radius = 0.18) {
     const moveLen = Math.hypot(moveDelta.x, moveDelta.z);
-    if (this.obstacleBVH && moveLen >= 1e-5) {
+    const isInOpening = (point) => {
+      if (this.activeStage === 'basement') {
+        return point.x >= -7.62 && point.x <= -5.62 &&
+          point.z >= 2.30 && point.z <= 4.02;
+      }
+      if (this.activeStage === 'lab') {
+        return point.x >= -1.05 && point.x <= 1.35 &&
+          point.z >= -3.72 && point.z <= -2.05;
+      }
+      return false;
+    };
+    const openingAtMoveDestination = isInOpening({
+      x: currentPos.x + moveDelta.x,
+      z: currentPos.z + moveDelta.z
+    });
+    const ignoreOpeningCollision = isInOpening(currentPos) || openingAtMoveDestination;
+
+    if (this.obstacleBVH && moveLen >= 1e-5 && !ignoreOpeningCollision) {
       const sideOffset = Math.max(0.12, radius * 0.65);
       const probeHeights = [0.28, 0.46];
       const origins = [0, 1, -1];
@@ -574,14 +890,26 @@ export class UndergroundLab {
 
     if (this.activeBounds) {
       const b = this.activeBounds;
-      const nextX = currentPos.x + moveDelta.x;
-      const nextZ = currentPos.z + moveDelta.z;
-      if (nextX < b.minX) moveDelta.x = Math.max(0, b.minX - currentPos.x);
-      else if (nextX > b.maxX) moveDelta.x = Math.min(0, b.maxX - currentPos.x);
-      if (nextZ < b.minZ) moveDelta.z = Math.max(0, b.minZ - currentPos.z);
-      else if (nextZ > b.maxZ) moveDelta.z = Math.min(0, b.maxZ - currentPos.z);
+      const playerRadius = Math.max(0.12, radius);
+      const minX = b.minX + playerRadius;
+      const maxX = b.maxX - playerRadius;
+      const minZ = b.minZ + playerRadius;
+      const maxZ = b.maxZ - playerRadius;
+      let nextX = currentPos.x + moveDelta.x;
+      let nextZ = currentPos.z + moveDelta.z;
+      nextX = THREE.MathUtils.clamp(nextX, minX, maxX);
+      nextZ = THREE.MathUtils.clamp(nextZ, minZ, maxZ);
+      moveDelta.x = nextX - currentPos.x;
+      moveDelta.z = nextZ - currentPos.z;
     }
-    if (this.floorBVH && (Math.abs(moveDelta.x) > 1e-5 || Math.abs(moveDelta.z) > 1e-5)) {
+    if (
+      this.floorBVH &&
+      !isInOpening({
+        x: currentPos.x + moveDelta.x,
+        z: currentPos.z + moveDelta.z
+      }) &&
+      (Math.abs(moveDelta.x) > 1e-5 || Math.abs(moveDelta.z) > 1e-5)
+    ) {
       const testX = currentPos.x + moveDelta.x;
       const testZ = currentPos.z + moveDelta.z;
       const rayY = currentPos.y + 0.42;

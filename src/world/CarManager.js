@@ -495,7 +495,7 @@ export class CarManager {
     const coreCandidates = collectTier(coreBox.minX, coreBox.maxX, coreBox.minZ, coreBox.maxZ, 5.8, false);
     const outerCandidates = collectTier(minX, maxX, minZ, maxZ, 9.0, true);
     const indSparse = collectSparseExpansion('industrial', 2);
-    const spSparse = collectSparseExpansion('speedway', 2);
+    const lakesideSparse = collectSparseExpansion('lakeside', 2);
     const persianSparse = collectSparseExpansion('persian', 2);
 
     // Off-road scatter inside Casa City: pack cars INSIDE built-up city blocks (w >= 2 walls), keep beach/outer grass sparse
@@ -678,7 +678,7 @@ export class CarManager {
     placeCandidates(coreCandidates, maxTotalCars, 3.85 * 3.85);
     // Sprinkle only 2 rare vehicles per new expansion district ("bohot bohot kam cars")
     placeCandidates(indSparse, maxTotalCars + 2, 34 * 34);
-    placeCandidates(spSparse, maxTotalCars + 4, 34 * 34);
+    placeCandidates(lakesideSparse, maxTotalCars + 4, 34 * 34);
     placeCandidates(persianSparse, maxTotalCars + 6, 34 * 34);
     // Pack abandoned vehicles densely INSIDE Casa City blocks, lightly along outer edges, and keep beachside sparse (~22)
     placeCandidates(casaInner, placements.length + 340, 4.4 * 4.4);
