@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { PERSIAN_BASEMENT_ENTRANCE } from './CityExpansion.js';
 
 const SEA_LEVEL = 0.50;
 const SEA_FLOOR_Y = SEA_LEVEL - 2.3;
@@ -283,7 +284,8 @@ function buildCoastalEnvironment(city, seaLevel) {
       const x = minX + ix * step;
       const idx = iz * nx + ix;
       if (city.isIslandPoint?.(x, z)) isIslandCell[idx] = 1;
-      const gy = city.getGroundHeight(x, z, 75);
+      const inBunker = Math.abs(x - PERSIAN_BASEMENT_ENTRANCE.x) <= 2.5 && Math.abs(z - PERSIAN_BASEMENT_ENTRANCE.z) <= 2.5;
+      const gy = inBunker ? PERSIAN_BASEMENT_ENTRANCE.y : city.getGroundHeight(x, z, 75);
       if (gy !== null && gy >= seaLevel + 0.12) {
         hasGround[idx] = 1;
         groundY[idx] = gy;
@@ -499,13 +501,13 @@ function buildCoastalEnvironment(city, seaLevel) {
   // while keeping triangle count light (~65k tris total across coastline + patches).
   const holeDist = new Uint8Array(total).fill(255);
   for (let i = 0; i < total; i++) {
-    if (isHole[i] && holeHasY[i]) holeDist[i] = 0;
+    if (isHole[i] && holeHasY[i] && !isIslandCell[i]) holeDist[i] = 0;
   }
   for (let ring = 1; ring <= 3; ring++) {
     for (let iz = 1; iz < nz - 1; iz++) {
       for (let ix = 1; ix < nx - 1; ix++) {
         const i = iz * nx + ix;
-        if (isSea[i] || holeDist[i] <= ring) continue;
+        if (isSea[i] || isIslandCell[i] || holeDist[i] <= ring) continue;
         const minNb = Math.min(
           holeDist[i - 1],
           holeDist[i + 1],
@@ -524,7 +526,13 @@ function buildCoastalEnvironment(city, seaLevel) {
   for (let iz = 1; iz < nz - 1; iz++) {
     for (let ix = 1; ix < nx - 1; ix++) {
       const i = iz * nx + ix;
-      if (!isSea[i] && holeDist[i] <= 3 && holeHasY[i]) {
+      const x = minX + ix * step;
+      const z = minZ + iz * step;
+      if (anchorIsland[i]) {
+        if (isSea[i]) rawY[i] = city.getGroundHeight(x, z, 75) ?? SEA_FLOOR_Y;
+        continue;
+      }
+      if (!isSea[i] && !isIslandCell[i] && holeDist[i] <= 3 && holeHasY[i]) {
         vertActive[i] = 1;
         holeVert[i] = 1;
         if (holeDist[i] === 0) {
@@ -534,12 +542,6 @@ function buildCoastalEnvironment(city, seaLevel) {
         } else {
           rawY[i] = groundY[i] - 0.24;
         }
-      }
-      const x = minX + ix * step;
-      const z = minZ + iz * step;
-      if (anchorIsland[i]) {
-        if (isSea[i]) rawY[i] = city.getGroundHeight(x, z, 75) ?? SEA_FLOOR_Y;
-        continue;
       }
 
       const corridor = sampleExpansionSandCorridor(x, z);
@@ -593,24 +595,30 @@ function buildCoastalEnvironment(city, seaLevel) {
         const d = distToLand[i];
         const sMix = Math.max(0, Math.min(1, (d - step * 1.5) / 8.0));
         const baseY = THREE.MathUtils.lerp(anchorY[i], smoothAnchorY[i], sMix);
-        const isDesert = x >= 242 && z >= 340;
+        const isDesert = x >= 426 && z >= 395 && z <= 535 && baseY <= 8.0;
         const isHighCoast = baseY > 5.2 && !nearAirport;
         const cornerWeight = Math.max(0, Math.min(1, (anchorCorner[i] - 0.56) * 4.5));
         const corridorClear = corridor ? corridor.bankW : 0;
+        const rawRockCoastW =
+          !nearAirport && !isDesert && corridorClear < 0.25 && x >= 216 && x <= 468 && z >= 496 && z <= 645
+            ? (x <= 423
+              ? THREE.MathUtils.smoothstep(z, 496, 504)
+              : THREE.MathUtils.smoothstep(z, 526, 542) * (1 - THREE.MathUtils.smoothstep(x, 452, 468)))
+            : 0;
         if (isHighCoast && !isDesert && corridorClear < 0.25 && (cornerWeight > 0.2 || baseY > 14.0)) {
           isCornerMountain[i] = 1;
         }
 
         // Flat sandy shoulder right outside road (0..4.5m) -> guarantees beach hugs road seamlessly!
         const shoulderWidth = nearAirport ? 2.5 : (isHighCoast ? (isDesert ? 4.2 : 3.5) : 5.2);
+        let seaElevation;
         if (d <= shoulderWidth) {
           const shT = d / shoulderWidth;
-          // At upper city mountain corners, subtly lift craggy mountain rock shoulder slightly above cliff rim
           const mtnAtten = corridor ? (1 - corridor.pathW) : 1;
           const mtnLift = isHighCoast
             ? mtnAtten * (isDesert ? 0.32 : 1.0) * cornerWeight * Math.sin(shT * Math.PI * 0.5) * (0.45 + Math.max(0, Math.sin(x * 0.09) * Math.cos(z * 0.09)) * 2.1)
             : 0;
-          rawY[i] = baseY - 0.015 - shT * 0.04 + mtnLift;
+          seaElevation = baseY - 0.015 - shT * 0.04 + mtnLift;
         } else {
           const dSlope = d - shoulderWidth;
           const reach = nearAirport
@@ -629,18 +637,27 @@ function buildCoastalEnvironment(city, seaLevel) {
             const duneWave = Math.sin(x * 0.065 + z * 0.055) * 0.5 + 0.5;
             relief = duneWave * (0.7 + cornerWeight * 1.1) * Math.sin(Math.pow(t, 0.78) * Math.PI);
           } else if (isHighCoast) {
-            const ridgeA = Math.abs(Math.sin(x * 0.075 + z * 0.055));
-            const ridgeB = Math.cos(z * 0.11 - x * 0.085) * 0.5 + 0.5;
-            const peakAmp = 1.4 + cornerWeight * 3.2 + Math.min(2.2, baseY * 0.06);
-            // Mountain spurs bulge outward near t=0.25..0.6 before cascading into the bay
-            relief = (ridgeA * 0.65 + ridgeB * 0.35) * peakAmp * Math.sin(Math.pow(t, 0.72) * Math.PI);
+            const r1 = 1.0 - Math.abs(Math.sin(x * 0.068 + z * 0.052));
+            const r2 = 1.0 - Math.abs(Math.cos(z * 0.135 - x * 0.095));
+            const r3 = Math.abs(Math.sin(x * 0.24 - z * 0.19));
+            const crag = Math.sin(x * 0.42 + z * 0.35) * 0.45 + Math.cos(z * 0.51 - x * 0.44) * 0.35;
+            const ridged = (r1 * r1 * 0.54 + r2 * r2 * 0.28 + r3 * 0.18);
+            const peakAmp = 1.9 + cornerWeight * 3.5 + Math.min(5.2, baseY * 0.12);
+            relief = ((ridged - 0.22) * peakAmp + crag * Math.min(1.6, 0.4 + baseY * 0.04)) * Math.sin(Math.pow(t, 0.72) * Math.PI);
           } else {
             // Strictly monotonic sandy beach slope into surf (zero sandbar dips that trap water inland)
             const dryRelief = Math.max(0, Math.min(1, (baseY - (seaLevel + 0.35)) * 0.6));
             relief = Math.sin(x * 0.12 + z * 0.10) * 0.06 * Math.sin(t * Math.PI) * dryRelief;
           }
 
-          rawY[i] = THREE.MathUtils.lerp(baseY - 0.015, SEA_FLOOR_Y, ease) + relief;
+          seaElevation = THREE.MathUtils.lerp(baseY - 0.015, SEA_FLOOR_Y, ease) + relief;
+        }
+        if (rawRockCoastW > 0) {
+          const diveT = Math.min(1, d / 7.5);
+          const diveY = THREE.MathUtils.lerp(Math.min(baseY - 0.35, seaLevel - 0.32), SEA_FLOOR_Y, diveT * diveT * (3 - 2 * diveT));
+          rawY[i] = THREE.MathUtils.lerp(seaElevation, diveY, rawRockCoastW);
+        } else {
+          rawY[i] = seaElevation;
         }
 
         if (corridor && corridor.bankW > 0) {
@@ -684,7 +701,7 @@ function buildCoastalEnvironment(city, seaLevel) {
     for (let iz = 1; iz < nz - 1; iz++) {
       for (let ix = 1; ix < nx - 1; ix++) {
         const i = iz * nx + ix;
-        if (!vertActive[i] || !isSea[i] || distToLand[i] <= 4.5) continue;
+        if (!vertActive[i] || !isSea[i] || distToLand[i] <= 4.5 || bufA[i] > 10.5) continue;
         let sum = bufA[i] * 2.4;
         let wSum = 2.4;
         if (vertActive[i - 1]) { sum += bufA[i - 1]; wSum += 1; }
@@ -786,9 +803,12 @@ function buildCoastalEnvironment(city, seaLevel) {
       const patchNoise = Math.sin(x * 0.13 + z * 0.10) * 0.35 + Math.cos(z * 0.17 - x * 0.12) * 0.35 + 0.5;
       const strataNoise = Math.sin(y * 2.1 + x * 0.08) * 0.5 + 0.5;
       const baseH = anchorY[gIdx];
-      const bx = Math.max(0, Math.min(1, (x - 224) / 36));
-      const bz = Math.max(0, Math.min(1, (z - 320) / 36));
-      const desertFactor = (bx * bx * (3 - 2 * bx)) * (bz * bz * (3 - 2 * bz));
+      const bx = Math.max(0, Math.min(1, (x - 422) / 18));
+      const bz = Math.max(0, Math.min(1, (z - 395) / 22));
+      const bzEnd = 1 - Math.max(0, Math.min(1, (z - 522) / 22));
+      const desertElevFade = 1 - Math.max(0, Math.min(1, (baseH - 4.5) / 4.5));
+      const desertFactor = (bx * bx * (3 - 2 * bx)) * (bz * bz * (3 - 2 * bz)) * bzEnd * desertElevFade;
+      const isLakesideZone = x >= 230 && x <= 445 && z >= 295 && z <= 635;
 
       if (holeVert[gIdx] && !isSea[gIdx] && desertFactor < 0.5) {
         // Muted asphalt-slate along narrow road medians & seams, blending to hill turf higher up
@@ -804,9 +824,20 @@ function buildCoastalEnvironment(city, seaLevel) {
         }
       } else if (baseH <= 5.2) {
         // Low coastal perimeter roads -> seamless warm golden sandy Beach promenade down to wet surf!
-        if (y > seaLevel + 0.35) {
+        if (y > seaLevel - 0.12) {
           const sunMix = Math.max(0, Math.min(1, (patchNoise - 0.35) * 0.28));
-          tmpCol.copy(drySandCol).lerp(duneShadeCol, sunMix);
+          tmpCol.copy(y > seaLevel + 0.35 ? drySandCol : wetSandCol).lerp(duneShadeCol, y > seaLevel + 0.35 ? sunMix : 0);
+          if (isLakesideZone) {
+            const eastFade = (z >= 395 && z <= 535) ? (1 - THREE.MathUtils.smoothstep(x, 412, 434)) : 1.0;
+            const lkBlend = THREE.MathUtils.smoothstep(y, seaLevel - 0.12, seaLevel + 0.26) * eastFade;
+            const lkMoss = rockTint.setHex(0x7c7a35).lerp(desertCol.setHex(0x555c2b), Math.max(0, Math.min(1, patchNoise)));
+            const lkRock = trackCol.copy(darkGraniteCol).setHex(0x3b3d42).lerp(cliffRockCol, strataNoise * 0.45);
+            const lkTone = lkMoss.lerp(lkRock, Math.min(1, Math.max(0, (slope - 0.015) * 9.0 + (patchNoise - 0.45) * 0.4)));
+            tmpCol.lerp(lkTone, lkBlend);
+          } else if (y <= seaLevel + 0.35) {
+            const wetMix = 1.0 - Math.min(1, (y - (seaLevel - 0.38)) / 0.73);
+            tmpCol.copy(drySandCol).lerp(wetSandCol, wetMix);
+          }
           // Smoothly blend Casa's olive grass border (d=0..2m) organically into golden beach sand (d=2..8.5m)
           if (x < -285 && (z < -48 || x < -480)) {
             const sBridgeCov = Math.max(0, 1 - Math.hypot((x + 657) / 22, (z + 4) / 16));
@@ -830,16 +861,40 @@ function buildCoastalEnvironment(city, seaLevel) {
       } else {
         // Elevated city ridges & upper corner angles -> coastal mountain (pahad) rock strata + grassy ledges + cove sand!
         if (y > seaLevel + 2.1) {
-          const rockMix = Math.min(
-            1,
-            Math.max(0, (slope - 0.022) * 8.5 + (isCornerMountain[gIdx] ? 0.28 : 0) + (patchNoise - 0.5) * 0.65)
-          );
-          tmpCol.copy(grassCol).lerp(alpineMossCol, Math.max(0, Math.min(1, patchNoise * 0.55)));
-          rockTint.copy(cliffRockCol).lerp(darkGraniteCol, strataNoise * 0.6);
-          tmpCol.lerp(rockTint, rockMix);
+          if (isLakesideZone) {
+            const mossT = Math.max(0, Math.min(1, patchNoise * 0.75 + Math.sin(x * 0.22 - z * 0.18) * 0.15));
+            const elevRock = THREE.MathUtils.smoothstep(y, 9.5, 19.5);
+            const rockMix = Math.min(1, Math.max(0, (slope - 0.024) * 7.8 + elevRock * 0.76 + (patchNoise - 0.5) * 0.35));
+            tmpCol.setHex(0x525928).lerp(desertCol.setHex(0x7d7b34), mossT);
+            rockTint.setHex(0x2e3036).lerp(cliffRockCol, strataNoise * 0.36);
+            tmpCol.lerp(rockTint, rockMix);
+            // High summit snow cap matching Lakeside's white snow peaks with jagged granite ridges poking through
+            const snowNoise = Math.sin(x * 0.15 + z * 0.12) * 4.0 + Math.cos(x * 0.29 - z * 0.23) * 2.4;
+            const snowLine = 17.5 + snowNoise + slope * 15.0;
+            if (y > snowLine) {
+              const snowW = THREE.MathUtils.smoothstep(y, snowLine, snowLine + 2.2) * (1 - THREE.MathUtils.smoothstep(slope, 0.26, 0.48));
+              trackCol.setHex(0xe2e8f0);
+              tmpCol.lerp(trackCol, snowW);
+            }
+          } else {
+            const rockMix = Math.min(
+              1,
+              Math.max(0, (slope - 0.022) * 8.5 + (isCornerMountain[gIdx] ? 0.28 : 0) + (patchNoise - 0.5) * 0.65)
+            );
+            tmpCol.copy(grassCol).lerp(alpineMossCol, Math.max(0, Math.min(1, patchNoise * 0.55)));
+            rockTint.copy(cliffRockCol).lerp(darkGraniteCol, strataNoise * 0.6);
+            tmpCol.lerp(rockTint, rockMix);
+          }
         } else if (y > seaLevel + 0.35) {
-          const sandMix = 1.0 - Math.min(1, (y - (seaLevel + 0.35)) / 1.75);
-          tmpCol.copy(cliffRockCol).lerp(drySandCol, sandMix);
+          if (isLakesideZone) {
+            const lkMoss = rockTint.setHex(0x7c7a35).lerp(desertCol.setHex(0x555c2b), Math.max(0, Math.min(1, patchNoise * 0.65)));
+            const rockT = Math.min(1, Math.max(0, (slope - 0.018) * 8.5));
+            const surfT = THREE.MathUtils.smoothstep(y, seaLevel - 0.10, seaLevel + 0.45);
+            tmpCol.copy(wetSandCol).lerp(lkMoss.lerp(trackCol.setHex(0x3b3d42), rockT), surfT);
+          } else {
+            const sandMix = 1.0 - Math.min(1, (y - (seaLevel + 0.35)) / 1.75);
+            tmpCol.copy(cliffRockCol).lerp(drySandCol, sandMix);
+          }
         } else if (y > seaLevel - 0.38) {
           const wetMix = 1.0 - Math.min(1, (y - (seaLevel - 0.38)) / 0.73);
           tmpCol.copy(drySandCol).lerp(wetSandCol, wetMix);

@@ -1,6 +1,47 @@
 import * as THREE from 'three';
 import { createContactShadowMesh } from '../systems/ContactShadow.js';
 
+const mkQ = (x, y, z) => new THREE.Quaternion().setFromEuler(new THREE.Euler(x, y, z));
+const mkBasisQ = (ax, ay) => {
+  const x = ax.clone().normalize(), y = ay.clone().normalize();
+  const z = new THREE.Vector3().crossVectors(x, y).normalize();
+  y.crossVectors(z, x).normalize();
+  return new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(x, y, z));
+};
+const syncNode = (n) => {
+  if (!n) return;
+  n.updateMatrix();
+  if (n.parent) n.matrixWorld.multiplyMatrices(n.parent.matrixWorld, n.matrix);
+  else n.matrixWorld.copy(n.matrix);
+};
+
+// Precomputed zero-allocation motorcycle rider poses & IK scratch workspace
+const RIDER_POSES = {
+  plantLUpLeg: mkQ(-0.95, 0.16, 0.34),
+  plantLLeg: mkQ(0.92, 0, -0.04),
+  plantLFoot: mkQ(-0.55, 0.08, 0),
+  kneeOutLUpLeg: mkQ(-1.24, 0.22, 0.44),
+  kneeOutLLeg: mkQ(1.36, 0, -0.08),
+  kneeOutRUpLeg: mkQ(-1.24, -0.22, -0.44),
+  kneeOutRLeg: mkQ(1.36, 0, 0.08),
+  gripLUpLeg: mkQ(-1.38, 0.04, 0.16),
+  gripRUpLeg: mkQ(-1.38, -0.04, -0.16),
+  handL: mkBasisQ(new THREE.Vector3(0.20, 0.10, 0.97), new THREE.Vector3(0.04, 0.99, -0.10)),
+  handR: mkBasisQ(new THREE.Vector3(0.20, -0.10, -0.97), new THREE.Vector3(-0.04, 0.99, -0.10))
+};
+const IK = {
+  gripL: new THREE.Vector3(0.156, 0.422, 0.078),
+  gripR: new THREE.Vector3(-0.156, 0.422, 0.078),
+  poleL: new THREE.Vector3(0.56, -0.82, -0.35).normalize(),
+  poleR: new THREE.Vector3(-0.56, -0.82, -0.35).normalize(),
+  inv: new THREE.Matrix4(), mat: new THREE.Matrix4(),
+  target: new THREE.Vector3(), toTarget: new THREE.Vector3(), dir: new THREE.Vector3(),
+  poleProj: new THREE.Vector3(), upperDir: new THREE.Vector3(), foreDir: new THREE.Vector3(),
+  fold: new THREE.Vector3(), bx: new THREE.Vector3(), by: new THREE.Vector3(), bz: new THREE.Vector3(),
+  qChassis: new THREE.Quaternion(), qParent: new THREE.Quaternion(), qHand: new THREE.Quaternion(),
+  euler: new THREE.Euler()
+};
+
 /**
  * Hero
  * Playable tactical SWAT character controller powered by swat_running.glb.
@@ -177,14 +218,25 @@ export class Hero {
     this.actions.idle.play();
     this.activeActionName = 'idle';
     this.mixer.update(0);
+
+    // Cache rider bones & smooth state once for zero-allocation procedural kinematics
+    const bone = (n) => this.model.getObjectByName(n);
+    this._riderBones = {
+      hips: bone('swatHips_01'), spine: bone('swatSpine_02'), spine1: bone('swatSpine1_03'),
+      spine2: bone('swatSpine2_04'), neck: bone('swatNeck_05'), head: bone('swatHead_07'),
+      lShoulder: bone('swatLeftShoulder_012'), lArm: bone('swatLeftArm_013'),
+      lForeArm: bone('swatLeftForeArm_014'), lHand: bone('swatLeftHand_015'),
+      rShoulder: bone('swatRightShoulder_036'), rArm: bone('swatRightArm_037'),
+      rForeArm: bone('swatRightForeArm_038'), rHand: bone('swatRightHand_039'),
+      lUpLeg: bone('swatLeftUpLeg_059'), lLeg: bone('swatLeftLeg_060'), lFoot: bone('swatLeftFoot_061'),
+      rUpLeg: bone('swatRightUpLeg_064'), rLeg: bone('swatRightLeg_065')
+    };
+    this._riderState = { tuck: 0, lean: 0, look: 0, accel: 0, plant: 0, idleTime: 0 };
   }
 
-  _copyHandAndFaceTracks(sourceClip, tracks, times2) {
+  _copyFaceTracks(sourceClip, tracks, times2) {
     for (const srcTrack of sourceClip.tracks) {
-      if (
-        (srcTrack.name.includes('Hand') || srcTrack.name.includes('Eye') || srcTrack.name.includes('Jaw')) &&
-        srcTrack.name.endsWith('.quaternion')
-      ) {
+      if ((srcTrack.name.includes('Eye') || srcTrack.name.includes('Jaw')) && srcTrack.name.endsWith('.quaternion')) {
         const q0 = srcTrack.values.slice(0, 4);
         tracks.push(new THREE.QuaternionKeyframeTrack(srcTrack.name, times2, [...q0, ...q0]));
       }
@@ -193,7 +245,6 @@ export class Hero {
 
   /**
    * Create a natural standing tactical breathing AnimationClip for the SWAT Mixamo rig.
-   * Preserves relaxed finger curls from the source animation and eliminates T-pose rest angles.
    * @param {THREE.AnimationClip} sourceClip
    * @returns {THREE.AnimationClip}
    */
@@ -202,7 +253,7 @@ export class Hero {
     const times2 = [0, duration];
     const times3 = [0, duration * 0.5, duration];
     const tracks = [];
-    this._copyHandAndFaceTracks(sourceClip, tracks, times2);
+    this._copyFaceTracks(sourceClip, tracks, times2);
 
     const addQuatTrack = (boneName, eulers) => {
       const values = [];
@@ -214,6 +265,25 @@ export class Hero {
       const times = eulers.length === 3 ? times3 : times2;
       tracks.push(new THREE.QuaternionKeyframeTrack(`${boneName}.quaternion`, times, values));
     };
+
+    // Tight closed-fist motorcycle grip around both handlebars (curls fingers around grips instead of open hands)
+    const addClosedHandGrip = (side, signZ) => {
+      const fingers = side === 'Left'
+        ? [['Index', 24], ['Middle', 20], ['Ring', 28], ['Pinky', 32]]
+        : [['Index', 44], ['Middle', 48], ['Ring', 52], ['Pinky', 55]];
+      for (const [fName, baseId] of fingers) {
+        addQuatTrack(`swat${side}Hand${fName}1_0${baseId}`, [new THREE.Euler(0, 0, signZ * 0.95), new THREE.Euler(0, 0, signZ * 0.95)]);
+        addQuatTrack(`swat${side}Hand${fName}2_0${baseId + 1}`, [new THREE.Euler(0, 0, signZ * 1.18), new THREE.Euler(0, 0, signZ * 1.18)]);
+        addQuatTrack(`swat${side}Hand${fName}3_0${baseId + 2}`, [new THREE.Euler(0, 0, signZ * 0.88), new THREE.Euler(0, 0, signZ * 0.88)]);
+      }
+      const thumbIds = side === 'Left' ? [16, 17, 18] : [40, 41, 42];
+      const ySgn = side === 'Left' ? 1 : -1;
+      addQuatTrack(`swat${side}HandThumb1_0${thumbIds[0]}`, [new THREE.Euler(0.32, ySgn * 0.20, signZ * 0.45), new THREE.Euler(0.32, ySgn * 0.20, signZ * 0.45)]);
+      addQuatTrack(`swat${side}HandThumb2_0${thumbIds[1]}`, [new THREE.Euler(0.15, ySgn * 0.10, signZ * 0.55), new THREE.Euler(0.15, ySgn * 0.10, signZ * 0.55)]);
+      addQuatTrack(`swat${side}HandThumb3_0${thumbIds[2]}`, [new THREE.Euler(0.10, 0, signZ * 0.45), new THREE.Euler(0.10, 0, signZ * 0.45)]);
+    };
+    addClosedHandGrip('Left', -1);
+    addClosedHandGrip('Right', 1);
 
     // Subtle grounded hips bob + slight alert turn
     tracks.push(
@@ -334,7 +404,7 @@ export class Hero {
     const times2 = [0, duration];
     const times3 = [0, duration * 0.5, duration];
     const tracks = [];
-    this._copyHandAndFaceTracks(sourceClip, tracks, times2);
+    this._copyFaceTracks(sourceClip, tracks, times2);
 
     const addQuatTrack = (boneName, eulers) => {
       const values = [];
@@ -343,9 +413,26 @@ export class Hero {
         q.setFromEuler(e);
         values.push(q.x, q.y, q.z, q.w);
       }
-      const times = eulers.length === 3 ? times3 : times2;
-      tracks.push(new THREE.QuaternionKeyframeTrack(`${boneName}.quaternion`, times, values));
+      tracks.push(new THREE.QuaternionKeyframeTrack(`${boneName}.quaternion`, eulers.length === 3 ? times3 : times2, values));
     };
+
+    // Closed motorcycle grip fists for both hands (uniformly parameterized over Left & Right fingers)
+    const fingerSpecs = [
+      ['Left', -1, [['Index', 24], ['Middle', 20], ['Ring', 28], ['Pinky', 32]], [16, 17, 18]],
+      ['Right', 1, [['Index', 44], ['Middle', 48], ['Ring', 52], ['Pinky', 55]], [40, 41, 42]]
+    ];
+    for (const [side, sz, fingers, thumbs] of fingerSpecs) {
+      for (const [fn, id] of fingers) {
+        [0.95, 1.18, 0.88].forEach((c, idx) => {
+          const e = new THREE.Euler(0, 0, sz * c);
+          addQuatTrack(`swat${side}Hand${fn}${idx + 1}_0${id + idx}`, [e, e]);
+        });
+      }
+      [[0.32, 0.20, 0.45], [0.15, 0.10, 0.55], [0.10, 0, 0.45]].forEach(([rx, ry, rz], idx) => {
+        const e = new THREE.Euler(rx, -sz * ry, sz * rz);
+        addQuatTrack(`swat${side}HandThumb${idx + 1}_0${thumbs[idx]}`, [e, e]);
+      });
+    }
 
     tracks.push(
       new THREE.VectorKeyframeTrack('swatHips_01.position', times3, [
@@ -519,13 +606,147 @@ export class Hero {
   }
 
   /**
-   * Advance seated rider breathing animation while mounted on the motorcycle.
+   * Advance seated rider breathing + realistic corner hang-off, inside-knee apex flare,
+   * grounded stopped boot, speed aero tuck, horizon gaze & exact 2-bone handlebar Arm IK.
    * @param {number} dt
+   * @param {object|null} [bikeState=null]
    */
-  updateMountedMixer(dt) {
-    if (this.mixer) {
-      this.mixer.update(dt);
+  updateMountedMixer(dt, bikeState = null) {
+    if (!this.mixer) return;
+    this.mixer.update(dt);
+
+    const b = this._riderBones;
+    const rs = this._riderState;
+    if (!b || !rs || !bikeState) return;
+
+    const speed = bikeState.speed || 0;
+    const absSpeed = Math.abs(speed);
+    const moveWeight = THREE.MathUtils.clamp((absSpeed - 1.1) / 3.2, 0, 1);
+    const leanNorm = THREE.MathUtils.clamp((bikeState.leanAngle || 0) / 0.64, -1, 1);
+    const steerNorm = THREE.MathUtils.clamp((bikeState.steerAngle || 0) / 0.56, -1, 1);
+    const kFast = 1 - Math.exp(-11 * dt);
+    const kSmooth = 1 - Math.exp(-8.5 * dt);
+
+    rs.tuck = THREE.MathUtils.lerp(rs.tuck, speed > 1.5 ? Math.min(1, absSpeed / 14.0) : 0, kSmooth);
+    rs.lean = THREE.MathUtils.lerp(rs.lean, leanNorm, kFast);
+    rs.look = THREE.MathUtils.lerp(rs.look, Math.abs(leanNorm) > 0.05 ? leanNorm : -steerNorm * 0.45, kFast);
+    rs.accel = THREE.MathUtils.lerp(rs.accel, THREE.MathUtils.clamp(bikeState.accelNorm || 0, -1, 1), kFast);
+    rs.plant = THREE.MathUtils.lerp(rs.plant, absSpeed < 0.78 ? 1 : 0, kSmooth);
+    rs.idleTime += dt;
+
+    if (b.hips) {
+      b.hips.position.x += -rs.lean * 2.4 * moveWeight + rs.plant * 2.2;
+      b.hips.position.y += -(rs.tuck * 2.0) - Math.max(0, rs.accel) * 0.8;
+      b.hips.rotation.z += rs.lean * 0.08 * moveWeight - rs.plant * 0.04;
     }
+
+    const torsoRoll = rs.lean * (0.20 + 0.05 * rs.tuck);
+    const torsoPitch = rs.tuck * 0.25 - rs.accel * 0.11 - rs.plant * 0.05;
+    if (b.spine)  { b.spine.rotation.z  += torsoRoll * 0.40; b.spine.rotation.x  += torsoPitch * 0.40; }
+    if (b.spine1) { b.spine1.rotation.z += torsoRoll * 0.35; b.spine1.rotation.x += torsoPitch * 0.35; }
+    if (b.spine2) { b.spine2.rotation.z += torsoRoll * 0.25; b.spine2.rotation.x += torsoPitch * 0.25; }
+
+    // Legs: left boot on road when stopped; inside knee flare into fast corners
+    if (rs.plant > 0.01) {
+      if (b.lUpLeg) b.lUpLeg.quaternion.slerp(RIDER_POSES.plantLUpLeg, rs.plant);
+      if (b.lLeg)   b.lLeg.quaternion.slerp(RIDER_POSES.plantLLeg, rs.plant);
+      if (b.lFoot)  b.lFoot.quaternion.slerp(RIDER_POSES.plantLFoot, rs.plant);
+    }
+    const kneeW = Math.min(1, Math.abs(rs.lean) * 1.15) * moveWeight;
+    if (kneeW > 0.01) {
+      const leftCorner = rs.lean < 0;
+      const inUp = leftCorner ? b.lUpLeg : b.rUpLeg;
+      const inLeg = leftCorner ? b.lLeg : b.rLeg;
+      const outUp = leftCorner ? b.rUpLeg : b.lUpLeg;
+      const wIn = kneeW * (leftCorner ? 1 - rs.plant : 1);
+      const wOut = kneeW * 0.65 * (leftCorner ? 1 : 1 - rs.plant);
+      if (inUp)  inUp.quaternion.slerp(leftCorner ? RIDER_POSES.kneeOutLUpLeg : RIDER_POSES.kneeOutRUpLeg, wIn);
+      if (inLeg) inLeg.quaternion.slerp(leftCorner ? RIDER_POSES.kneeOutLLeg : RIDER_POSES.kneeOutRLeg, wIn);
+      if (outUp) outUp.quaternion.slerp(leftCorner ? RIDER_POSES.gripRUpLeg : RIDER_POSES.gripLUpLeg, wOut);
+    }
+
+    const idleScan = rs.plant > 0.25 ? Math.sin(rs.idleTime * 1.15) * 0.13 * rs.plant : 0;
+    if (b.neck) {
+      b.neck.rotation.y += -rs.look * 0.24 + idleScan * 0.45;
+      b.neck.rotation.z += -rs.lean * 0.22;
+      b.neck.rotation.x += -rs.tuck * 0.12 + rs.accel * 0.04;
+    }
+    if (b.head) {
+      b.head.rotation.y += -rs.look * 0.34 + idleScan * 0.55;
+      b.head.rotation.z += -rs.lean * 0.24;
+      b.head.rotation.x += -rs.tuck * 0.14 + rs.accel * 0.04;
+    }
+
+    // Fast chain matrix sync (avoids full scene/skeleton traversal) before 2-bone handlebar Arm IK
+    const cp = bikeState.chassisPivot;
+    if (!cp || !b.hips) return;
+    syncNode(bikeState.group);
+    syncNode(bikeState.leanPivot);
+    syncNode(cp);
+    syncNode(bikeState.riderMount);
+    syncNode(this.group);
+    syncNode(this.model);
+    syncNode(b.hips);
+    syncNode(b.spine);
+    syncNode(b.spine1);
+    syncNode(b.spine2);
+
+    cp.getWorldQuaternion(IK.qChassis);
+    if (b.lShoulder && b.lArm && b.lForeArm && b.lHand) {
+      IK.target.copy(IK.gripL).applyMatrix4(cp.matrixWorld);
+      IK.qHand.multiplyQuaternions(IK.qChassis, RIDER_POSES.handL);
+      this._solveArmIK(true, b.lShoulder, b.lArm, b.lForeArm, b.lHand);
+    }
+    if (b.rShoulder && b.rArm && b.rForeArm && b.rHand) {
+      IK.target.copy(IK.gripR).applyMatrix4(cp.matrixWorld);
+      IK.qHand.multiplyQuaternions(IK.qChassis, RIDER_POSES.handR);
+      this._solveArmIK(false, b.rShoulder, b.rArm, b.rForeArm, b.rHand);
+    }
+  }
+
+  /**
+   * Analytic 2-bone Arm IK locking hands & wrists squarely onto Ducati grips (zero allocations).
+   * @private
+   */
+  _solveArmIK(isLeft, shoulderBone, armBone, foreArmBone, handBone) {
+    const L1 = 27.69;
+    const L2 = 27.87;
+    syncNode(shoulderBone);
+    IK.inv.copy(shoulderBone.matrixWorld).invert();
+    IK.toTarget.copy(IK.target).applyMatrix4(IK.inv).sub(armBone.position);
+
+    const rawDist = IK.toTarget.length();
+    if (rawDist < 1e-4) return;
+    const dist = THREE.MathUtils.clamp(rawDist, 10.0, L1 + L2 - 1.2);
+    IK.dir.copy(IK.toTarget).divideScalar(rawDist);
+
+    const cosA = THREE.MathUtils.clamp((L1 * L1 + dist * dist - L2 * L2) / (2 * L1 * dist), -0.99, 0.99);
+    const sinA = Math.sqrt(Math.max(0, 1 - cosA * cosA));
+    const pole = isLeft ? IK.poleL : IK.poleR;
+
+    IK.poleProj.copy(pole).addScaledVector(IK.dir, -IK.dir.dot(pole));
+    if (IK.poleProj.lengthSq() < 1e-5) IK.poleProj.set(0, -1, 0);
+    IK.poleProj.normalize();
+
+    IK.upperDir.copy(IK.dir).multiplyScalar(cosA).addScaledVector(IK.poleProj, sinA).normalize();
+    IK.foreDir.copy(IK.dir).multiplyScalar(dist).addScaledVector(IK.upperDir, -L1).normalize();
+    IK.fold.copy(IK.foreDir).addScaledVector(IK.upperDir, -IK.foreDir.dot(IK.upperDir));
+    if (IK.fold.lengthSq() < 1e-5) IK.fold.copy(IK.poleProj).negate();
+    IK.fold.normalize();
+
+    IK.bx.copy(IK.upperDir).multiplyScalar(isLeft ? 1 : -1);
+    IK.bz.copy(IK.fold);
+    IK.by.crossVectors(IK.bz, IK.bx).normalize();
+    IK.mat.makeBasis(IK.bx, IK.by, IK.bz);
+    armBone.quaternion.setFromRotationMatrix(IK.mat);
+
+    const elbowBend = Math.acos(THREE.MathUtils.clamp(IK.upperDir.dot(IK.foreDir), -1, 1));
+    foreArmBone.quaternion.setFromEuler(IK.euler.set(0, isLeft ? -elbowBend : elbowBend, 0));
+
+    syncNode(armBone);
+    syncNode(foreArmBone);
+    foreArmBone.getWorldQuaternion(IK.qParent);
+    handBone.quaternion.multiplyQuaternions(IK.qParent.invert(), IK.qHand);
   }
 
   /**

@@ -28,6 +28,7 @@ import { WeaponSystem } from '../weapons/WeaponSystem.js';
 import { Hero } from '../player/Hero.js';
 import { AssetLoader } from '../systems/AssetLoader.js';
 import { DayNightCycle } from '../systems/DayNightCycle.js';
+import { MapSystem } from '../systems/MapSystem.js';
 
 /**
  * Game
@@ -95,7 +96,18 @@ export class Game {
       heroineDialogueSpeaker: document.getElementById('heroine-dialogue-speaker'),
       heroineDialogueText: document.getElementById('heroine-dialogue-text'),
       medboxHud: document.getElementById('medbox-hud'),
-      medboxLabel: document.getElementById('medbox-label')
+      medboxLabel: document.getElementById('medbox-label'),
+      minimapWrap: document.getElementById('minimap-wrap'),
+      minimapImg: document.getElementById('minimap-img'),
+      minimapInterior: document.getElementById('minimap-interior'),
+      minimapPin: document.getElementById('minimap-pin'),
+      minimapArrow: document.getElementById('minimap-arrow'),
+      minimapWpPill: document.getElementById('minimap-waypoint-pill'),
+      minimapWpDist: document.getElementById('minimap-wp-dist'),
+      worldmapModal: document.getElementById('worldmap-modal'),
+      worldmapCanvas: document.getElementById('worldmap-canvas'),
+      mapClearBtn: document.getElementById('map-clear-btn'),
+      mapCloseBtn: document.getElementById('map-close-btn')
     };
 
     // Subsystems
@@ -130,6 +142,7 @@ export class Game {
     this.heroineManager = null;
     this.weaponSystem = null;
     this.hero = null;
+    this.mapSystem = null;
     this.activeZone = 'home'; // Start game inside SafeHouse home
     this.isTransitioning = false;
     this.isAimMode = false; // Toggled ON by Right-Click / V; stays active until Space is pressed
@@ -137,6 +150,8 @@ export class Game {
     this.maxHealth = 100;
     this.isDead = false;
     this.isWon = false;
+    this._cureDelivered = false;
+    this.prisonMissionDone = false;
     this._damageFlashTimer = null;
     this._hitmarkerTimer = null;
     this._recoilUiTimer = null;
@@ -214,7 +229,8 @@ export class Game {
       activeZone: 'home',
       isNight: false,
       activeVehicle: null,
-      activeBike: null
+      activeBike: null,
+      onAttackHero: null
     };
 
     // Bind methods
@@ -401,10 +417,11 @@ export class Game {
         label: 'Abandoned Sedans & Pickups'
       },
       {
-        key: 'cars_lowpoly',
-        url: '/models/cars/low-poly_cars.glb',
+        key: 'cars_passenger',
+        url: '/models/cars/generic_passenger_car_pack.glb',
         weight: 1,
-        label: 'Abandoned Street Cruisers'
+        bytes: 1848912,
+        label: 'Passenger & City Fleet'
       },
       {
         key: 'bike_ducati',
@@ -434,11 +451,17 @@ export class Game {
         key: 'basement_entrance',
         url: '/models/city/basement_entrance.glb',
         weight: 1,
-        label: 'Beach Bunker Hatch'
+        label: 'Persian City Bunker Hatch'
       },
       {
         key: 'basement_room',
         url: '/models/city/basement.glb',
+        weight: 1,
+        label: 'Underground Basement'
+      },
+      {
+        key: 'basement_portal',
+        url: '/models/city/uxr_circle_rotating_ring.glb',
         weight: 1,
         label: 'Underground Basement'
       },
@@ -485,11 +508,39 @@ export class Game {
         label: 'M4 FPS Carbine & Arms'
       },
       {
-        key: 'animals',
-        url: '/models/animals/stylized_animals_big_pack.glb',
+        key: 'animal_deer_lowpoly',
+        url: '/models/animals/animated_low_poly_deer_game_ready.glb',
         weight: 1,
-        bytes: 452000,
-        label: 'City Daytime Wildlife'
+        bytes: 118000,
+        label: 'Wild Deer (Animated)'
+      },
+      {
+        key: 'animal_deer_walk',
+        url: '/models/animals/deer_walk.glb',
+        weight: 1,
+        bytes: 200000,
+        label: 'Stag Deer (Animated)'
+      },
+      {
+        key: 'animal_fox_run',
+        url: '/models/animals/fox_run.glb',
+        weight: 1,
+        bytes: 240000,
+        label: 'Red Fox (Animated)'
+      },
+      {
+        key: 'animal_tiger',
+        url: '/models/animals/tiger_13982.glb',
+        weight: 1,
+        bytes: 150000,
+        label: 'Bengal Tiger (Predator)'
+      },
+      {
+        key: 'animal_bear',
+        url: '/models/animals/bear_anim.glb',
+        weight: 1,
+        bytes: 302000,
+        label: 'Grizzly Bear (Predator)'
       },
       {
         key: 'island_d1',
@@ -502,8 +553,15 @@ export class Game {
         key: 'island_d2',
         url: '/models/city/forest_loner_-_dae.glb',
         weight: 1,
-        bytes: 1218000,
+        bytes: 1246888,
         label: 'Coastal Sanctuary Island (East)'
+      },
+      {
+        key: 'island_d3',
+        url: '/models/city/dae2_diorama_-_forest_loner.glb',
+        weight: 1,
+        bytes: 1074480,
+        label: 'Coastal Sanctuary Island (South)'
       },
       {
         key: 'island_girl',
@@ -522,8 +580,8 @@ export class Game {
       {
         key: 'lakeside_map',
         url: '/models/city/lakeside_-_exterior_scene.glb.glb',
-        weight: 4,
-        bytes: 7175512,
+        weight: 1,
+        bytes: 860262,
         label: 'Lakeside Exterior'
       },
       {
@@ -615,7 +673,8 @@ export class Game {
       scene,
       {
         d1: assets.get('island_d1'),
-        d2: assets.get('island_d2')
+        d2: assets.get('island_d2'),
+        d3: assets.get('island_d3')
       },
       this.renderer.maxAnisotropy
     );
@@ -689,10 +748,36 @@ export class Game {
       this.assetLoader,
       this.renderer.maxAnisotropy
     );
-    if (this.undergroundLab.entranceCollider) {
-      this.city._obstacleMeshes.push(this.undergroundLab.entranceCollider);
+    this.undergroundLab.onJailZombieProgress = (done, total, hpLeft = 0) => {
+      this._jailKills = done;
+      this._jailTotal = total;
+      this._jailHpLeft = hpLeft;
+      this._updateMedicineBoxHUD();
+    };
+    this.undergroundLab.onJailZombieKilled = () => this._completePrisonMission();
+    this._jailKills = 0;
+    this._jailTotal = 2;
+    this._jailHpLeft = 2100;
+    this._jailAttackHandler = (damage) => {
+      this._damageHero(damage, false, 'YOU WERE OVERRUN', 'jail_zombie');
+    };
+    this._basementWeaponTargets = {
+      raycastBulletHit: (o, d, minD, maxD) => {
+        const a = this.spiderMonsterManager?.raycastBulletHit(o, d, minD, maxD);
+        const b = this.undergroundLab?.raycastJailZombieHit(o, d, minD, maxD);
+        return (!a || (b && b.distance < a.distance)) ? b : a;
+      },
+      damageZombie: (z, dmg, dx, dz, hs) => z?.isJailZombie
+        ? this.undergroundLab.damageJailZombie(z, dmg, hs)
+        : this.spiderMonsterManager.damageZombie(z, dmg, dx, dz, hs)
+    };
+    if (this.undergroundLab.entranceGroundMeshes?.length) {
+      this.city._groundMeshes.push(...this.undergroundLab.entranceGroundMeshes);
     }
-    // Register strait bridges + beach bunker collider into City BVH ONCE
+    if (this.undergroundLab.entranceColliders?.length) {
+      this.city._obstacleMeshes.push(...this.undergroundLab.entranceColliders);
+    }
+    // Register strait bridges + bunker stairs/colliders into City BVH ONCE
     this.cityExpansion?.attachBridgesToCity?.(this.city);
     this.city.setCoastalHeightSampler((x, z) => (
       this.oceanSystem?.mesh?.visible ? this.oceanSystem.getCoastalGroundY(x, z) : null
@@ -720,9 +805,13 @@ export class Game {
       this.heroineManager.onRescueDialogue((line) => this._showHeroineDialogue(line));
     }
 
-    // 3f-c. Daytime Wildlife Animals (7 split species; roam by day, bolt from Hero, huntable for 100% Food)
-    const animalsGLTF = assets.get('animals');
-    if (animalsGLTF) {
+    // 3f-c. Daytime Wildlife & Predators (Wild Deer, Stag Deer, Red Fox, plus aggressive Bengal Tiger & Grizzly Bear)
+    const deerLowpoly = assets.get('animal_deer_lowpoly');
+    const deerWalk = assets.get('animal_deer_walk');
+    const foxRun = assets.get('animal_fox_run');
+    const tiger = assets.get('animal_tiger');
+    const bear = assets.get('animal_bear');
+    if (deerLowpoly || deerWalk || foxRun || tiger || bear) {
       this.animalManager = new AnimalManager(
         scene,
         this.city,
@@ -731,7 +820,7 @@ export class Game {
         MobileControls.isMobileScreen()
       );
       this.animalManager.setOceanSystem(this.oceanSystem);
-      this.animalManager.init(animalsGLTF);
+      this.animalManager.init({ deerLowpoly, deerWalk, foxRun, tiger, bear });
       this.animalManager.onHarvest((animal) => this._onAnimalHarvested(animal));
     }
 
@@ -782,6 +871,22 @@ export class Game {
     if (this.helicopterManager) this.helicopterManager.setShaderWarmup(false);
     if (this.planeManager) this.planeManager.setShaderWarmup(false);
     if (this.boatManager) this.boatManager.setShaderWarmup(false);
+
+    // 3h. Initialize lightweight road-only Minimap & Click-to-Mark World Map
+    this.mapSystem = new MapSystem({
+      city: this.city,
+      airport: this.airport,
+      cityExpansion: this.cityExpansion,
+      oceanSystem: this.oceanSystem,
+      undergroundLab: this.undergroundLab,
+      heroineManager: this.heroineManager,
+      medicineBoxMission: this.medicineBoxMission,
+      ui: this.ui
+    });
+    this.mapSystem.setOpenChangeCallback((open) => {
+      this.input?.onBlur?.();
+      if (open && this.isAimMode) this.isAimMode = false;
+    });
 
     // 4. Start inside Safe House first (suspend city, airport, island, ocean, cars, aircraft, boats, foods, medicines, corpses & zombies)
     this.city.setActive(false);
@@ -848,7 +953,8 @@ export class Game {
       (
         !this.undergroundLab.prisonDancerMixer ||
         !this.undergroundLab.zariaDancerMixer ||
-        !this.undergroundLab.layingDancerMixer ||
+        !this.undergroundLab.cellDancerMixer ||
+        !this.undergroundLab.prisonNecromorphMixer ||
         !this.spiderMonsterManager?.isLoaded
       );
     if (loadingBasementAssets) fadeEl?.classList.add('loading');
@@ -857,7 +963,7 @@ export class Game {
       if (targetZone === 'basement' && this.undergroundLab) {
         try {
           await Promise.all([
-            this.undergroundLab.ensureBasementDancersLoaded(),
+            this.undergroundLab.ensureBasementCharactersLoaded(),
             this.spiderMonsterManager.ensureLoaded()
           ]);
         } catch (error) {
@@ -963,7 +1069,11 @@ export class Game {
         }
         this.hero.setWorld(targetWorld, indoorEntry, entryYaw);
         if (isBasement) {
-          this.spiderMonsterManager.activate(indoorEntry, entryYaw);
+          if (this._cureDelivered || this.prisonMissionDone) {
+            this.spiderMonsterManager?.deactivateAll();
+          } else {
+            this.spiderMonsterManager.activate(indoorEntry, entryYaw);
+          }
         }
         this.heroineManager?.onZoneTransition('home', targetWorld, indoorEntry, entryYaw);
         this.camera.setInteriorMode(true);
@@ -1025,9 +1135,28 @@ export class Game {
     this.lastTime = timestamp;
     if (this._breachCooldown > 0) this._breachCooldown = Math.max(0, this._breachCooldown - dt);
 
+    // Pause 3D simulation & WebGL rendering cleanly when Interactive Full Map modal is open
+    if (this.mapSystem?.isOpen) {
+      const av = this.carManager?.activeCar || this.bikeManager?.activeBike || this.helicopterManager?.activeHeli || this.planeManager?.activePlane || this.boatManager?.activeBoat;
+      this.mapSystem.update({
+        focusPos: av ? av.group.position : this.hero?.getPosition(),
+        cameraYaw: this.camera?.yaw ?? 0,
+        entityYaw: av ? (av.yaw ?? av.group.rotation.y) : (this.hero?.facingYaw ?? 0),
+        speed: av?.speed ?? 0,
+        activeZone: this.activeZone,
+        isDead: this.isDead
+      });
+      this.input?.endFrame();
+      return;
+    }
+
     // 0. Advance automatic 24h Day-Night cycle; sync sky & lighting only on quantized dirty ticks
     const atmo = this.dayNight.update(dt);
-    this.undergroundLab?.updateBasementDancers(dt);
+    this.undergroundLab?.updateBasementCharacters(
+      dt,
+      this.activeZone === 'basement' && !this.isTransitioning && !this.isDead ? this.hero?.getPosition() : null,
+      this._jailAttackHandler
+    );
     if (this.activeZone === 'city' && atmo.dirty) {
       this.sceneManager.applyAtmosphere(atmo);
       this.lighting.applyDayNight(atmo);
@@ -1155,7 +1284,7 @@ export class Game {
         );
       }
       if (hp && this.undergroundLab?.isNearBasementExit(hp)) {
-        doorPrompt = '<kbd>E</kbd> Exit Basement to Casa Beach';
+        doorPrompt = '<kbd>E</kbd> Exit Basement to Persian City';
         if (this.input.consumeKeyPress('KeyE')) {
           this.transitionZone('city', {
             spawnAt: this.undergroundLab.beachReturnPoint,
@@ -1166,6 +1295,8 @@ export class Game {
         this.transitionZone('lab');
       } else if (hp && this.undergroundLab?.isNearBasementLabBreach(hp, 1.25)) {
         labPrompt = 'Lift &bull; Walk Closer to Enter Secret Lab';
+      } else if (this._cureDelivered && !this.prisonMissionDone) {
+        labPrompt = 'Tough Boss Zombies Attacking You &bull; Defeat Both to Win!';
       }
       this._updatePromptHUD(null, doorPrompt, labPrompt);
     } else if (this.activeZone === 'lab' && !this.isDead && !this.isWon) {
@@ -1177,10 +1308,14 @@ export class Game {
       } else if (hp && this.undergroundLab?.isNearConsole(hp)) {
         const have = this.medicineBoxMission?.collectedCount ?? 0;
         const need = this.medicineBoxMission?.totalBoxes ?? 4;
-        if (have >= need) {
-          labPrompt = '<kbd>E</kbd> Deliver 4 Medicine Boxes & Cure Heroine';
+        if (this.prisonMissionDone) {
+          labPrompt = 'Cure Lab Console &bull; Mission Complete!';
+        } else if (this._cureDelivered) {
+          labPrompt = 'Jails Open! Return to Basement & Kill the Escaped Zombie!';
+        } else if (have >= need) {
+          labPrompt = '<kbd>E</kbd> Drop 4 Medicine Boxes at Console';
           if (this.input.consumeKeyPress('KeyE')) {
-            this._triggerVictory();
+            this._deliverCureAndUnlockJails();
           }
         } else {
           labPrompt = `Cure Lab Console &bull; Find All 4 Medicine Boxes First (${have}/${need})`;
@@ -1207,9 +1342,13 @@ export class Game {
             this.transitionZone('home');
           }
         } else if (!activeMgr && !vehicleState.inVehicle && !vehicleState.promptLabel && this.undergroundLab?.isNearBeachEntrance(this.hero.getPosition())) {
-          doorPrompt = '<kbd>E</kbd> Enter Underground Basement';
-          if (this.input.consumeKeyPress('KeyE')) {
+          if (this.undergroundLab.isAtBasementPortal(this.hero.getPosition())) {
             this.transitionZone('basement');
+          } else {
+            doorPrompt = '<kbd>E</kbd> Enter Underground Basement';
+            if (this.input.consumeKeyPress('KeyE')) {
+              this.transitionZone('basement');
+            }
           }
         }
 
@@ -1437,6 +1576,7 @@ export class Game {
           heroMoving: this.hero.isMoving,
           heroSprinting: this.hero.currentSpeed > 3.2,
           inVehicle: inVehicleNow,
+          inBike: Boolean(activeBike),
           carPos: lowVehicle ? lowVehicle.group.position : null,
           carSpeed: lowVehicle ? (lowVehicle.speed || 0) : 0,
           carYaw: lowVehicle ? (lowVehicle.yaw || 0) : 0,
@@ -1451,15 +1591,16 @@ export class Game {
         aCtx.hero = this.hero;
         aCtx.activeZone = this.activeZone;
         aCtx.isNight = Boolean(atmo.isNight);
-        aCtx.activeVehicle = activeVehicle;
+        aCtx.activeVehicle = activeCar || (activeHeli?.agl < 2.2 ? activeHeli : null) || (activePlane?.agl < 2.2 ? activePlane : null) || activeBoat;
         aCtx.activeBike = activeBike;
+        aCtx.onAttackHero = (dmg, predator) => this._damageHero(dmg, false, predator?.cfg?.deathTitle || 'MAULED IN THE WILD', 'predator');
         this.animalManager.update(dt, aCtx);
       }
     }
 
     const weaponZombieManager = this.activeZone === 'city'
       ? this.zombieManager
-      : (this.activeZone === 'basement' ? this.spiderMonsterManager : null);
+      : (this.activeZone === 'basement' ? this._basementWeaponTargets : null);
     const weaponAnimalManager = this.activeZone === 'city' ? this.animalManager : null;
     if (this.weaponSystem) {
       this.weaponSystem.setEquipped(m4ActiveNow);
@@ -1499,7 +1640,21 @@ export class Game {
     // 5. Render 3D Scene
     this.renderer.render(this.sceneManager.getScene(), this.camera.instance);
 
-    // 6. Update Debug UI stats, Health/Food/Weapon HUDs & World Clock
+    // 6. Update Debug UI stats, Health/Food/Weapon HUDs, Radar Minimap & World Clock
+    if (this.mapSystem) {
+      const entityYaw = activeVehicle
+        ? (activeVehicle.yaw ?? activeVehicle.group.rotation.y)
+        : (this.hero ? this.hero.facingYaw : 0);
+      const activeSpeed = activeVehicle ? (activeVehicle.speed ?? 0) : (this.hero?.currentSpeed ?? 0);
+      this.mapSystem.update({
+        focusPos,
+        cameraYaw: this.camera ? this.camera.yaw : 0,
+        entityYaw,
+        speed: activeSpeed,
+        activeZone: this.activeZone,
+        isDead: this.isDead
+      });
+    }
     if (atmo.dirty) this._updateTimeHUD(atmo);
     this._updateFoodHUD();
     this._updateHealthHUD();
@@ -1687,13 +1842,14 @@ export class Game {
       this.isWon ||
       this.activeZone === 'home' ||
       this.activeZone === 'lab' ||
-      (this.activeZone === 'basement' && source !== 'spider')
+      (this.activeZone === 'basement' && source !== 'spider' && source !== 'jail_zombie')
     ) return;
     if (
       !allowInVehicle &&
       ((this.carManager && this.carManager.activeCar) ||
         (this.helicopterManager && this.helicopterManager.activeHeli) ||
-        (this.planeManager && this.planeManager.activePlane))
+        (this.planeManager && this.planeManager.activePlane) ||
+        (this.boatManager && this.boatManager.activeBoat))
     ) {
       return;
     }
@@ -1738,6 +1894,36 @@ export class Game {
     }
   }
 
+  _deliverCureAndUnlockJails() {
+    if (this._cureDelivered || this.isDead) return;
+    this._cureDelivered = true;
+    this.undergroundLab?.ensureBasementCharactersLoaded().catch(() => {});
+    this.undergroundLab?.openBasementJails();
+    this.weaponSystem?._playTone?.('sine', 440, 660, 0.2, 0.06);
+    this._updateMedicineBoxHUD();
+    this._showHeroineDialogue(
+      '4/4 Medicine Boxes dropped! Both girls are waiting in the Basement — 2 tough zombies are hunting you! Defeat them!',
+      'JAILS UNLOCKED'
+    );
+  }
+
+  _completePrisonMission() {
+    if (this.prisonMissionDone || this.isDead) return;
+    this.prisonMissionDone = true;
+    if (this.heroineManager) this.heroineManager.state = 'FOLLOWING';
+    this._updateHeroineHUD();
+    this._updateMedicineBoxHUD();
+    this.weaponSystem?._playTone?.('sine', 523, 1046, 0.25, 0.075);
+    // Keep free-roam gameplay running seamlessly without Game Over / Restart lock
+    this._showHeroineDialogue(
+      'Both zombies defeated & both girls saved! Mission Complete — free roam continues!',
+      'MISSION COMPLETE'
+    );
+    if (this.ui.bottomStatus && this.activeZone === 'basement') {
+      this.ui.bottomStatus.innerHTML = 'Mission Complete &bull; Girls Rescued! Exit Basement to Continue Exploring';
+    }
+  }
+
   _triggerVictory() {
     if (this.isWon || this.isDead) return;
     this.isWon = true;
@@ -1775,6 +1961,11 @@ export class Game {
     if (!this.isDead && !this.isWon) return;
     this.isDead = false;
     this.isWon = false;
+    this._cureDelivered = false;
+    this.prisonMissionDone = false;
+    this._jailKills = 0;
+    this._jailHpLeft = 2100;
+    this.undergroundLab?.resetBasementJails();
     this.health = this.maxHealth;
     if (this.foodManager) {
       this.foodManager.food = Math.max(this.foodManager.food, 65);
@@ -2017,12 +2208,14 @@ export class Game {
 
     const count = this.medicineBoxMission.collectedCount;
     const total = this.medicineBoxMission.totalBoxes;
-    const state = count >= total ? 'COMPLETE' : 'SEARCHING';
+    const state = (count >= total || this.prisonMissionDone) ? 'COMPLETE' : 'SEARCHING';
     if (this._hudCache.medboxState !== state) {
       this._hudCache.medboxState = state;
       this.ui.medboxHud.dataset.state = state;
     }
-    const label = `MED BOXES ${count}/${total}`;
+    const label = this.prisonMissionDone
+      ? 'MISSION COMPLETE ✓'
+      : (this._cureDelivered ? `BOSSES ${this._jailKills}/${this._jailTotal} • ${this._jailHpLeft} HP` : `MED BOXES ${count}/${total}`);
     if (this._hudCache.medboxLabel !== label && this.ui.medboxLabel) {
       this._hudCache.medboxLabel = label;
       this.ui.medboxLabel.textContent = label;
@@ -2159,6 +2352,17 @@ export class Game {
         this.ui.debugPanel.classList.toggle('hidden');
       }
     }
+    // [M] Toggle Interactive World Map & Waypoint Marker UI
+    if (event.code === 'KeyM' && !this.isDead && !this.isWon) {
+      this.mapSystem?.toggle();
+    }
+    if (event.code === 'Escape' && this.mapSystem?.isOpen) {
+      event.preventDefault();
+      this.mapSystem.close();
+    }
+    if (event.code === 'KeyC' && this.mapSystem?.isOpen) {
+      this.mapSystem.clearWaypoint();
+    }
     // [R] Respawn or Play Again on Game Over / Victory
     if (event.code === 'KeyR' && (this.isDead || this.isWon)) {
       this.respawnPlayer();
@@ -2188,6 +2392,7 @@ export class Game {
     window.removeEventListener('pointerdown', this.onPointerPrewarm);
 
     if (this.mobileControls) this.mobileControls.dispose();
+    if (this.mapSystem) this.mapSystem.dispose();
 
     if (this.hero) this.hero.dispose();
     if (this.heroineManager) this.heroineManager.dispose();

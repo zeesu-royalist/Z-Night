@@ -61,14 +61,21 @@ function normalizeGeometryForMerge(srcGeo, worldMatrix) {
   return g;
 }
 
+function packSpatialKey(x, y, z, scale = 10) {
+  const ix = Math.round(x * scale) + 16384;
+  const iy = Math.round(y * scale) + 4096;
+  const iz = Math.round(z * scale) + 16384;
+  return (ix * 16384 + iy) * 32768 + iz;
+}
+
 function smoothSharedVertexNormals(geo) {
   const pos = geo.attributes.position;
   const norm = geo.attributes.normal;
   if (!pos || !norm) return;
   const accum = new Map();
-  const keys = new Array(pos.count);
+  const keys = new Float64Array(pos.count);
   for (let i = 0; i < pos.count; i++) {
-    const k = `${Math.round(pos.getX(i) * 10)}_${Math.round(pos.getY(i) * 10)}_${Math.round(pos.getZ(i) * 10)}`;
+    const k = packSpatialKey(pos.getX(i), pos.getY(i), pos.getZ(i), 10);
     keys[i] = k;
     let acc = accum.get(k);
     if (!acc) {
@@ -91,6 +98,320 @@ function smoothSharedVertexNormals(geo) {
     }
   }
   norm.needsUpdate = true;
+}
+
+function clamp(v, lo, hi) {
+  return v < lo ? lo : v > hi ? hi : v;
+}
+
+function smoothstep(edge0, edge1, x) {
+  const t = clamp((x - edge0) / Math.max(1e-5, edge1 - edge0), 0, 1);
+  return t * t * (3 - 2 * t);
+}
+
+/**
+ * Builds a 2m bilinear ground height sampler over Lakeside's core mountain rectangle.
+ */
+function buildLakesideHeightSampler(landBuckets, bounds) {
+  const step = 2.0;
+  const minX = bounds.minX;
+  const maxX = bounds.maxX;
+  const minZ = bounds.minZ;
+  const maxZ = bounds.maxZ;
+  const nx = Math.max(2, Math.ceil((maxX - minX) / step) + 1);
+  const nz = Math.max(2, Math.ceil((maxZ - minZ) / step) + 1);
+  const total = nx * nz;
+  const grid = new Float32Array(total).fill(-999);
+  const has = new Uint8Array(total);
+
+  for (let b = 0; b < landBuckets.length; b++) {
+    const geos = landBuckets[b].geos;
+    for (let g = 0; g < geos.length; g++) {
+      const pos = geos[g].attributes.position;
+      for (let i = 0; i < pos.count; i += 3) {
+        const ax = pos.getX(i), ay = pos.getY(i), az = pos.getZ(i);
+        const bx = pos.getX(i + 1), by = pos.getY(i + 1), bz = pos.getZ(i + 1);
+        const cx = pos.getX(i + 2), cy = pos.getY(i + 2), cz = pos.getZ(i + 2);
+        const den = (bz - cz) * (ax - cx) + (cx - bx) * (az - cz);
+        if (Math.abs(den) < 1e-6) continue;
+        const ix0 = Math.max(0, Math.floor((Math.min(ax, bx, cx) - minX) / step));
+        const ix1 = Math.min(nx - 1, Math.ceil((Math.max(ax, bx, cx) - minX) / step));
+        const iz0 = Math.max(0, Math.floor((Math.min(az, bz, cz) - minZ) / step));
+        const iz1 = Math.min(nz - 1, Math.ceil((Math.max(az, bz, cz) - minZ) / step));
+        for (let iz = iz0; iz <= iz1; iz++) {
+          const pz = minZ + iz * step;
+          for (let ix = ix0; ix <= ix1; ix++) {
+            const px = minX + ix * step;
+            const w0 = ((bz - cz) * (px - cx) + (cx - bx) * (pz - cz)) / den;
+            const w1 = ((cz - az) * (px - cx) + (ax - cx) * (pz - cz)) / den;
+            const w2 = 1 - w0 - w1;
+            if (w0 >= -0.02 && w1 >= -0.02 && w2 >= -0.02) {
+              const y = w0 * ay + w1 * by + w2 * cy;
+              const idx = iz * nx + ix;
+              if (!has[idx] || y > grid[idx]) {
+                grid[idx] = y;
+                has[idx] = 1;
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  for (let pass = 0; pass < 4; pass++) {
+    for (let iz = 0; iz < nz; iz++) {
+      for (let ix = 0; ix < nx; ix++) {
+        const idx = iz * nx + ix;
+        if (has[idx]) continue;
+        let sum = 0;
+        let cnt = 0;
+        if (ix > 0 && has[idx - 1]) { sum += grid[idx - 1]; cnt++; }
+        if (ix + 1 < nx && has[idx + 1]) { sum += grid[idx + 1]; cnt++; }
+        if (iz > 0 && has[idx - nx]) { sum += grid[idx - nx]; cnt++; }
+        if (iz + 1 < nz && has[idx + nx]) { sum += grid[idx + nx]; cnt++; }
+        if (cnt > 0) {
+          grid[idx] = sum / cnt;
+          has[idx] = 1;
+        }
+      }
+    }
+  }
+
+  return (x, z) => {
+    const gx = clamp((x - minX) / step, 0, nx - 1.0001);
+    const gz = clamp((z - minZ) / step, 0, nz - 1.0001);
+    const ix = Math.floor(gx);
+    const iz = Math.floor(gz);
+    const fx = gx - ix;
+    const fz = gz - iz;
+    const i00 = iz * nx + ix;
+    const y00 = has[i00] ? grid[i00] : 0;
+    const y10 = has[i00 + 1] ? grid[i00 + 1] : y00;
+    const y01 = has[i00 + nx] ? grid[i00 + nx] : y00;
+    const y11 = has[i00 + nx + 1] ? grid[i00 + nx + 1] : y00;
+    return (y00 * (1 - fx) + y10 * fx) * (1 - fz) + (y01 * (1 - fx) + y11 * fx) * fz;
+  };
+}
+
+/**
+ * Extends Lakeside's vertically sliced West, East, and South mountain borders into natural
+ * sea-level slopes using Lakeside's own materials/textures so mountains match 100% seamlessly.
+ */
+function extendLakesideMountainBuckets(buckets, coreBoxOut) {
+  const mtnBuckets = [];
+  const landBuckets = [];
+  for (const bucket of buckets.values()) {
+    if (!bucket.cls.isGround) continue;
+    if (bucket.matName.startsWith('landscape')) {
+      landBuckets.push(bucket);
+      mtnBuckets.push(bucket);
+    } else if (bucket.matName.includes('neige')) {
+      mtnBuckets.push(bucket);
+    }
+  }
+  if (!landBuckets.length) return;
+
+  const core = new THREE.Box3();
+  for (const bucket of landBuckets) {
+    for (const geo of bucket.geos) {
+      geo.computeBoundingBox();
+      if (geo.boundingBox) core.union(geo.boundingBox);
+    }
+  }
+  if (core.isEmpty()) return;
+  if (coreBoxOut) coreBoxOut.copy(core);
+
+  const BX0 = core.min.x;
+  const BX1 = core.max.x;
+  const BZ0 = core.min.z;
+  const BZ1 = core.max.z;
+  const MAX_STRIP = 48.0;
+  const sampleBaseY = buildLakesideHeightSampler(landBuckets, { minX: BX0, maxX: BX1, minZ: BZ0, maxZ: BZ1 });
+
+  const getWestReach = (cz) => {
+    const edgeH = Math.max(0, sampleBaseY(BX0, cz));
+    const shoreT = smoothstep(492, 522, cz);
+    return THREE.MathUtils.lerp(2.2, clamp(12 + edgeH * 1.15, 16, 42), shoreT);
+  };
+  const getEastReach = (cz) => {
+    const edgeH = Math.max(0, sampleBaseY(BX1, cz));
+    // Stay clear of Persian City's western sand bay (Z<=515), then fan naturally into South-East ocean
+    const persianClear = smoothstep(512, 540, cz);
+    const nearReach = Math.min(4.8, 2.0 + edgeH * 0.25);
+    const openReach = clamp(12 + edgeH * 1.10, 18, 42);
+    return THREE.MathUtils.lerp(nearReach, openReach, persianClear);
+  };
+  const getSouthReach = (cx) => {
+    const edgeH = Math.max(0, sampleBaseY(cx, BZ1));
+    return clamp(15 + edgeH * 1.15, 24, 46);
+  };
+
+  // Zero-allocation scratch slots for warped coordinates (x, y, z, t)
+  const wBuf = new Float64Array(4);
+  const warpInto = (xRef, zRef, srcX, srcZ, hDiff, isSnow) => {
+    const cx = clamp(xRef, BX0, BX1);
+    const cz = clamp(zRef, BZ0, BZ1);
+    const rawDx = xRef < BX0 ? BX0 - xRef : xRef > BX1 ? xRef - BX1 : 0;
+    const rawDz = zRef > BZ1 ? zRef - BZ1 : 0;
+    if (rawDx <= 0 && rawDz <= 0) {
+      wBuf[0] = xRef;
+      wBuf[1] = sampleBaseY(srcX, srcZ) + hDiff;
+      wBuf[2] = zRef;
+      wBuf[3] = 0;
+      return;
+    }
+
+    const rx = rawDx > 0 ? (xRef < BX0 ? getWestReach(cz) : getEastReach(cz)) : 1;
+    const rz = rawDz > 0 ? getSouthReach(cx) : 1;
+    const dx = Math.min(rawDx, rx + 2.5);
+    const dz = Math.min(rawDz, rz + 2.5);
+    const clampedX = xRef < BX0 ? BX0 - dx : xRef > BX1 ? BX1 + dx : xRef;
+    const clampedZ = zRef > BZ1 ? BZ1 + dz : zRef;
+
+    const rawT = Math.min(1, Math.hypot(dx / rx, dz / rz));
+    const wobble = 1 + 0.13 * Math.sin(cx * 0.085 + cz * 0.07) + 0.08 * Math.cos(cx * 0.19 - cz * 0.16);
+    const t = Math.min(1, rawT / wobble);
+
+    const edgeY = sampleBaseY(cx, cz);
+    const mirrorY = sampleBaseY(clamp(srcX, BX0, BX1), clamp(srcZ, BZ0, BZ1));
+    const highMask = smoothstep(1.5, 6.5, edgeY);
+    const ridgeDelta = clamp(mirrorY - edgeY, -4.5, 2.2);
+    const crag = (Math.sin(clampedX * 0.13 + clampedZ * 0.10) * 0.9 + Math.cos(clampedX * 0.26 - clampedZ * 0.22) * 0.48) * highMask;
+    const arch = Math.sin(Math.pow(t, 0.78) * Math.PI);
+    const env = Math.pow(1 - t, 1.18);
+    const seaDrop = t * t * (3 - 2 * t) * 2.5;
+    const landY = edgeY * env + (ridgeDelta * 0.55 * highMask + crag) * arch * (1 - 0.35 * t) - seaDrop;
+    const snowFootSink = isSnow ? smoothstep(0.36, 0.64, t) * 2.4 : 0;
+    const fanScale = Math.sin(t * Math.PI) * Math.min(1, rawT * 4.0) * highMask;
+
+    wBuf[0] = clampedX + Math.sin(clampedZ * 0.055 + clampedX * 0.04) * 2.4 * fanScale;
+    wBuf[1] = Math.max(-2.6, landY + hDiff - snowFootSink);
+    wBuf[2] = clampedZ + Math.cos(clampedX * 0.055 - clampedZ * 0.04) * 2.4 * fanScale;
+    wBuf[3] = t;
+  };
+
+  for (const bucket of mtnBuckets) {
+    const isSnow = bucket.matName.includes('neige');
+    const edgeNormMap = new Map();
+    const outPos = [];
+    const outUv = [];
+    const seamNorms = [];
+    const wxA = new Float64Array(3), wyA = new Float64Array(3), wzA = new Float64Array(3), tA = new Float64Array(3);
+
+    const emitReflectedTri = (
+      rx0, rz0, sx0, sz0, h0, u0, v0,
+      rx1, rz1, sx1, sz1, h1, u1, v1,
+      rx2, rz2, sx2, sz2, h2, u2, v2,
+      flip
+    ) => {
+      if (flip) {
+        warpInto(rx0, rz0, sx0, sz0, h0, isSnow); wxA[0] = wBuf[0]; wyA[0] = wBuf[1]; wzA[0] = wBuf[2]; tA[0] = wBuf[3];
+        warpInto(rx2, rz2, sx2, sz2, h2, isSnow); wxA[1] = wBuf[0]; wyA[1] = wBuf[1]; wzA[1] = wBuf[2]; tA[1] = wBuf[3];
+        warpInto(rx1, rz1, sx1, sz1, h1, isSnow); wxA[2] = wBuf[0]; wyA[2] = wBuf[1]; wzA[2] = wBuf[2]; tA[2] = wBuf[3];
+        if (tA[0] >= 1 && tA[1] >= 1 && tA[2] >= 1) return;
+        outUv.push(u0, v0, u2, v2, u1, v1);
+      } else {
+        warpInto(rx0, rz0, sx0, sz0, h0, isSnow); wxA[0] = wBuf[0]; wyA[0] = wBuf[1]; wzA[0] = wBuf[2]; tA[0] = wBuf[3];
+        warpInto(rx1, rz1, sx1, sz1, h1, isSnow); wxA[1] = wBuf[0]; wyA[1] = wBuf[1]; wzA[1] = wBuf[2]; tA[1] = wBuf[3];
+        warpInto(rx2, rz2, sx2, sz2, h2, isSnow); wxA[2] = wBuf[0]; wyA[2] = wBuf[1]; wzA[2] = wBuf[2]; tA[2] = wBuf[3];
+        if (tA[0] >= 1 && tA[1] >= 1 && tA[2] >= 1) return;
+        outUv.push(u0, v0, u1, v1, u2, v2);
+      }
+      outPos.push(wxA[0], wyA[0], wzA[0], wxA[1], wyA[1], wzA[1], wxA[2], wyA[2], wzA[2]);
+      seamNorms.push(
+        edgeNormMap.get(packSpatialKey(wxA[0], wyA[0], wzA[0], 8)) || null,
+        edgeNormMap.get(packSpatialKey(wxA[1], wyA[1], wzA[1], 8)) || null,
+        edgeNormMap.get(packSpatialKey(wxA[2], wyA[2], wzA[2], 8)) || null
+      );
+    };
+
+    for (const geo of bucket.geos) {
+      const pos = geo.attributes.position;
+      const norm = geo.attributes.normal;
+      const uv = geo.attributes.uv;
+
+      for (let i = 0; i < pos.count; i += 3) {
+        const i0 = i, i1 = i + 1, i2 = i + 2;
+        const sx0 = pos.getX(i0), sz0 = pos.getZ(i0);
+        const sx1 = pos.getX(i1), sz1 = pos.getZ(i1);
+        const sx2 = pos.getX(i2), sz2 = pos.getZ(i2);
+
+        const doW = Math.min(sx0, sx1, sx2) < BX0 + MAX_STRIP;
+        const doE = Math.max(sx0, sx1, sx2) > BX1 - MAX_STRIP;
+        const doS = Math.max(sz0, sz1, sz2) > BZ1 - MAX_STRIP;
+        if (!doW && !doE && !doS) continue;
+
+        const sy0 = pos.getY(i0), sy1 = pos.getY(i1), sy2 = pos.getY(i2);
+        if (sx0 <= BX0 + 0.35 || sx0 >= BX1 - 0.35 || sz0 >= BZ1 - 0.35) {
+          const k0 = packSpatialKey(sx0, sy0, sz0, 8);
+          if (!edgeNormMap.has(k0)) edgeNormMap.set(k0, [norm.getX(i0), norm.getY(i0), norm.getZ(i0)]);
+        }
+        if (sx1 <= BX0 + 0.35 || sx1 >= BX1 - 0.35 || sz1 >= BZ1 - 0.35) {
+          const k1 = packSpatialKey(sx1, sy1, sz1, 8);
+          if (!edgeNormMap.has(k1)) edgeNormMap.set(k1, [norm.getX(i1), norm.getY(i1), norm.getZ(i1)]);
+        }
+        if (sx2 <= BX0 + 0.35 || sx2 >= BX1 - 0.35 || sz2 >= BZ1 - 0.35) {
+          const k2 = packSpatialKey(sx2, sy2, sz2, 8);
+          if (!edgeNormMap.has(k2)) edgeNormMap.set(k2, [norm.getX(i2), norm.getY(i2), norm.getZ(i2)]);
+        }
+
+        const h0 = sy0 - sampleBaseY(sx0, sz0);
+        const h1 = sy1 - sampleBaseY(sx1, sz1);
+        const h2 = sy2 - sampleBaseY(sx2, sz2);
+        const u0 = uv.getX(i0), v0 = uv.getY(i0);
+        const u1 = uv.getX(i1), v1 = uv.getY(i1);
+        const u2 = uv.getX(i2), v2 = uv.getY(i2);
+
+        const srz0 = sz0 >= BZ1 ? sz0 : BZ1 + (BZ1 - sz0);
+        const srz1 = sz1 >= BZ1 ? sz1 : BZ1 + (BZ1 - sz1);
+        const srz2 = sz2 >= BZ1 ? sz2 : BZ1 + (BZ1 - sz2);
+
+        if (doW) {
+          const wrx0 = sx0 <= BX0 ? sx0 : BX0 + (BX0 - sx0);
+          const wrx1 = sx1 <= BX0 ? sx1 : BX0 + (BX0 - sx1);
+          const wrx2 = sx2 <= BX0 ? sx2 : BX0 + (BX0 - sx2);
+          emitReflectedTri(wrx0, sz0, sx0, sz0, h0, u0, v0, wrx1, sz1, sx1, sz1, h1, u1, v1, wrx2, sz2, sx2, sz2, h2, u2, v2, true);
+          if (doS) {
+            emitReflectedTri(wrx0, srz0, sx0, sz0, h0, u0, v0, wrx1, srz1, sx1, sz1, h1, u1, v1, wrx2, srz2, sx2, sz2, h2, u2, v2, false);
+          }
+        }
+        if (doE) {
+          const erx0 = sx0 >= BX1 ? sx0 : BX1 + (BX1 - sx0);
+          const erx1 = sx1 >= BX1 ? sx1 : BX1 + (BX1 - sx1);
+          const erx2 = sx2 >= BX1 ? sx2 : BX1 + (BX1 - sx2);
+          emitReflectedTri(erx0, sz0, sx0, sz0, h0, u0, v0, erx1, sz1, sx1, sz1, h1, u1, v1, erx2, sz2, sx2, sz2, h2, u2, v2, true);
+          if (doS) {
+            emitReflectedTri(erx0, srz0, sx0, sz0, h0, u0, v0, erx1, srz1, sx1, sz1, h1, u1, v1, erx2, srz2, sx2, sz2, h2, u2, v2, false);
+          }
+        }
+        if (doS) {
+          emitReflectedTri(sx0, srz0, sx0, sz0, h0, u0, v0, sx1, srz1, sx1, sz1, h1, u1, v1, sx2, srz2, sx2, sz2, h2, u2, v2, true);
+        }
+      }
+    }
+
+    if (!outPos.length) continue;
+
+    const extGeo = new THREE.BufferGeometry();
+    extGeo.setAttribute('position', new THREE.Float32BufferAttribute(outPos, 3));
+    extGeo.setAttribute('uv', new THREE.Float32BufferAttribute(outUv, 2));
+    extGeo.computeVertexNormals();
+    smoothSharedVertexNormals(extGeo);
+
+    const extNorm = extGeo.attributes.normal;
+    for (let i = 0; i < seamNorms.length; i++) {
+      const origN = seamNorms[i];
+      if (!origN) continue;
+      const sx = extNorm.getX(i) + origN[0];
+      const sy = extNorm.getY(i) + origN[1];
+      const sz = extNorm.getZ(i) + origN[2];
+      const len = Math.hypot(sx, sy, sz);
+      if (len > 1e-5) extNorm.setXYZ(i, sx / len, sy / len, sz / len);
+    }
+    extNorm.needsUpdate = true;
+    bucket.geos.push(extGeo);
+  }
 }
 
 /**
@@ -140,15 +461,20 @@ function carvePerimeterGates(geo, gateBoxes) {
   const outUv = [];
   const count = pos.count;
   for (let i = 0; i < count; i += 3) {
-    const cx = (pos.getX(i) + pos.getX(i + 1) + pos.getX(i + 2)) / 3;
-    const cz = (pos.getZ(i) + pos.getZ(i + 1) + pos.getZ(i + 2)) / 3;
+    const x0 = pos.getX(i), x1 = pos.getX(i + 1), x2 = pos.getX(i + 2);
+    const z0 = pos.getZ(i), z1 = pos.getZ(i + 1), z2 = pos.getZ(i + 2);
     let drop = false;
     for (let g = 0; g < gateBoxes.length; g++) {
       const b = gateBoxes[g];
-      if (cx >= b.minX && cx <= b.maxX && cz >= b.minZ && cz <= b.maxZ) {
-        drop = true;
-        break;
+      if (b.maxY !== undefined) {
+        drop = Math.max(pos.getY(i), pos.getY(i + 1), pos.getY(i + 2)) <= b.maxY &&
+          Math.max(x0, x1, x2) >= b.minX && Math.min(x0, x1, x2) <= b.maxX &&
+          Math.max(z0, z1, z2) >= b.minZ && Math.min(z0, z1, z2) <= b.maxZ;
+      } else {
+        const cx = (x0 + x1 + x2) / 3, cz = (z0 + z1 + z2) / 3;
+        drop = cx >= b.minX && cx <= b.maxX && cz >= b.minZ && cz <= b.maxZ;
       }
+      if (drop) break;
     }
     if (drop) continue;
     for (let k = 0; k < 3; k++) {
@@ -176,15 +502,36 @@ function carvePerimeterGates(geo, gateBoxes) {
  */
 const PERSIAN_SPEC = {
   key: 'persian',
-  centerX: 464,
+  centerX: 476,
   centerZ: 460,
   baseY: 1.65,
   rawCenterX: 743,
   rawGroundTopY: -6,
   rawCenterZ: -271,
-  scale: 0.0133,
+  scale: 0.0180,
   yaw: -Math.PI * 0.5
 };
+
+export const PERSIAN_BASEMENT_ENTRANCE = {
+  x: 450.2,
+  y: PERSIAN_SPEC.baseY,
+  z: 485.8,
+  yaw: 0,
+  scale: 1.45,
+  scaleX: 1.90
+};
+
+function getEntrancePitBounds(spec = PERSIAN_BASEMENT_ENTRANCE, maxY) {
+  const rot90 = Math.abs(Math.sin(spec.yaw || 0)) > 0.7;
+  const hw = 0.36 * (spec.scaleX ?? spec.scale);
+  return {
+    minX: spec.x - (rot90 ? 0.78 * spec.scale : hw),
+    maxX: spec.x + (rot90 ? 0.94 * spec.scale : hw),
+    minZ: spec.z - (rot90 ? hw : 0.78 * spec.scale),
+    maxZ: spec.z + (rot90 ? hw : 0.94 * spec.scale),
+    maxY
+  };
+}
 
 // Casa Coastal Metropolis placed strictly West of Main City's NW waterfront & scaled for Hero/vehicle proportions
 const CASACITY_SPEC = {
@@ -276,11 +623,18 @@ export class CityExpansion {
     ]);
     const shackScale = { px: 116.8, py: 0.87, pz: 386.1, s: 0.40 };
 
+    const shackStairClearBoxes = [
+      { minX: 118.2, maxX: 119.4, minZ: 382.6, maxZ: 384.2 },
+      { minX: 113.6, maxX: 116.7, minZ: 383.8, maxZ: 385.15 }
+    ];
+
     this._ingestMergedDistrict(sceneObj, 'Ind', (name) => {
+      const isShackWood = name.includes('wood_planks') || name.includes('soft_wood');
       const isGround =
         name.includes('seamless_asphalt') ||
         name.includes('road_with_pavements') ||
-        name.includes('wooden_floor');
+        name.includes('wooden_floor') ||
+        isShackWood;
 
       const isVisualClutter =
         name.includes('wire') ||
@@ -294,22 +648,47 @@ export class CityExpansion {
         name.includes('electric_box');
 
       const isShadowCaster =
-        !isGround &&
-        (name.includes('hangar') ||
-          name.includes('cargo_container') ||
-          name.includes('oil_tank') ||
-          name.includes('soft_wood') ||
-          name.includes('wood_planks'));
+        name.includes('hangar') ||
+        name.includes('cargo_container') ||
+        name.includes('oil_tank') ||
+        isShackWood;
 
       return {
         isGround,
         isVisualClutter,
         isShadowCaster,
         isThinSheet: isVisualClutter,
+        extractCliffCollider: isShackWood,
+        cliffSkipBoxes: isShackWood ? shackStairClearBoxes : null,
         scalePivot: shackMats.has(name) ? shackScale : null,
         carveGates: name.includes('concrete_fence_v1') ? industrialGateOpenings : null
       };
     });
+
+    // Invisible walkable ramps and solid deck/roof plates for the raised wooden shack (+Y upward normals)
+    const addQuad = (arr, x0, y0, z0, x1, y1, z1, x2, y2, z2, x3, y3, z3) => {
+      arr.push(x0, y0, z0, x3, y3, z3, x2, y2, z2, x0, y0, z0, x2, y2, z2, x1, y1, z1);
+    };
+    const shackWalkPos = [];
+    // Lower front stairs: ground (0.88m) -> raised deck (1.84m)
+    addQuad(shackWalkPos, 118.38, 0.88, 382.78, 119.22, 0.88, 382.78, 119.22, 1.84, 383.95, 118.38, 1.84, 383.95);
+    // Raised deck platform
+    addQuad(shackWalkPos, 113.65, 1.84, 383.85, 119.90, 1.84, 383.85, 119.90, 1.84, 389.30, 113.65, 1.84, 389.30);
+    // Upper front stairs: raised deck (1.84m) -> upper balcony/rooftop (3.58m)
+    addQuad(shackWalkPos, 116.55, 1.84, 384.42, 116.55, 1.84, 385.15, 113.75, 3.58, 385.15, 113.75, 3.58, 384.42);
+    // Rooftop & upper landing solid plates
+    addQuad(shackWalkPos, 113.70, 3.58, 384.42, 115.22, 3.58, 384.42, 115.22, 3.58, 385.20, 113.70, 3.58, 385.20);
+    addQuad(shackWalkPos, 115.16, 3.58, 385.17, 119.15, 3.58, 385.17, 119.15, 3.58, 388.35, 115.16, 3.58, 388.35);
+
+    const shackWalkGeo = new THREE.BufferGeometry();
+    shackWalkGeo.setAttribute('position', new THREE.Float32BufferAttribute(shackWalkPos, 3));
+    const shackWalkMesh = new THREE.Mesh(shackWalkGeo);
+    shackWalkMesh.name = 'Ind_shack_walk_colliders';
+    shackWalkMesh.matrixAutoUpdate = false;
+    shackWalkMesh.updateMatrix();
+    shackWalkMesh.updateMatrixWorld(true);
+    this.groundMeshes.push(shackWalkMesh);
+    this._disposables.push(shackWalkGeo);
 
     this._districtBoxes.industrial = {
       minX: INDUSTRIAL_SPEC.centerX - 88,
@@ -385,6 +764,7 @@ export class CityExpansion {
       child.receiveShadow = true;
     });
 
+    const coreLakesideBounds = new THREE.Box3();
     const mergedMeshes = this._ingestMergedDistrict(
       sceneObj,
       'Lakeside',
@@ -402,11 +782,12 @@ export class CityExpansion {
           isGround,
           isVisualClutter: !isGround,
           isShadowCaster: false,
-          isDoubleSided: true,
-          extractCliffCollider: name.includes('pierre'),
+          isDoubleSided: !name.includes('pierre'),
+          extractCliffCollider: name.includes('pierre') || name.startsWith('landscape') || name.includes('neige'),
           maxAnisotropy: Math.min(8, this.maxAnisotropy)
         };
-      }
+      },
+      (buckets) => extendLakesideMountainBuckets(buckets, coreLakesideBounds)
     );
     transform.remove(sceneObj);
 
@@ -417,11 +798,12 @@ export class CityExpansion {
     if (districtBounds.isEmpty()) {
       throw new Error('The lakeside model does not contain usable terrain.');
     }
+    const zoneBounds = coreLakesideBounds.isEmpty() ? districtBounds : coreLakesideBounds;
     this._districtBoxes[spec.key] = {
-      minX: districtBounds.min.x,
-      maxX: districtBounds.max.x,
-      minZ: districtBounds.min.z,
-      maxZ: districtBounds.max.z
+      minX: zoneBounds.min.x,
+      maxX: zoneBounds.max.x,
+      minZ: zoneBounds.min.z,
+      maxZ: zoneBounds.max.z
     };
   }
 
@@ -458,16 +840,33 @@ export class CityExpansion {
       const isShadowCaster =
         name.includes('loamwalls') || name.includes('brickoldsharp');
 
-      return { isGround: false, isVisualClutter, isShadowCaster, isThinSheet };
+      return { isGround: false, isVisualClutter, isShadowCaster, isThinSheet, carveGates: [getEntrancePitBounds(PERSIAN_BASEMENT_ENTRANCE, 1.72)] };
     });
 
-    this._buildMergedDesertTerrain(desertMat);
-
     const districtBounds = new THREE.Box3();
-    for (const entry of cityMeshes) districtBounds.expandByObject(entry.mesh);
+    let uMin = Infinity, uMax = -Infinity, vMin = Infinity, vMax = -Infinity;
+    const invSqrt2 = Math.SQRT1_2;
+    const vTmp = new THREE.Vector3();
+    for (const entry of cityMeshes) {
+      districtBounds.expandByObject(entry.mesh);
+      const posAttr = entry.mesh.geometry?.attributes?.position;
+      if (!posAttr) continue;
+      for (let i = 0; i < posAttr.count; i += 3) {
+        vTmp.fromBufferAttribute(posAttr, i).applyMatrix4(entry.mesh.matrixWorld);
+        const u = (vTmp.x + vTmp.z) * invSqrt2;
+        const v = (vTmp.x - vTmp.z) * invSqrt2;
+        if (u < uMin) uMin = u;
+        if (u > uMax) uMax = u;
+        if (v < vMin) vMin = v;
+        if (v > vMax) vMax = v;
+      }
+    }
     if (districtBounds.isEmpty()) {
       throw new Error('The Persian City model does not contain usable buildings.');
     }
+
+    this._buildMergedDesertTerrain(desertMat, districtBounds, { uMin, uMax, vMin, vMax });
+
     this._districtBoxes.persian = {
       minX: districtBounds.min.x,
       maxX: districtBounds.max.x,
@@ -477,25 +876,25 @@ export class CityExpansion {
   }
 
   /**
-   * Builds a compact flat city pad with a shoreline skirt blended against Lakeside's terrain.
+   * Builds a compact flat city pad with a diamond-fitted shoreline skirt hugging the fortress walls.
    */
-  _buildMergedDesertTerrain(desertMat) {
-    const minX = 415;
-    const maxX = 507;
-    const minZ = 417;
-    const maxZ = 505;
+  _buildMergedDesertTerrain(desertMat, cityBounds, rotBounds) {
+    const baseY = PERSIAN_SPEC.baseY;
+    const coastY = -1.95;
+    const seamX = (this._districtBoxes.lakeside?.maxX ?? 428) - 0.05;
+    const uMin = rotBounds.uMin - 1.2;
+    const uMax = rotBounds.uMax + 1.2;
+    const vMin = rotBounds.vMin - 1.2;
+    const vMax = rotBounds.vMax + 1.2;
+    const coastStartX = seamX - 1.0;
+    const minX = Math.min(seamX - 3.5, cityBounds.min.x - 3.0);
+    const maxX = cityBounds.max.x + 3.5;
+    const minZ = cityBounds.min.z - 3.5;
+    const maxZ = cityBounds.max.z + 3.5;
     const width = maxX - minX;
     const depth = maxZ - minZ;
     const midX = (minX + maxX) * 0.5;
     const midZ = (minZ + maxZ) * 0.5;
-    const baseY = PERSIAN_SPEC.baseY;
-    const coastY = -1.95;
-    const coastStartX = 418;
-    const cityMinX = 428;
-    const cityMaxX = 504;
-    const cityMinZ = 422;
-    const cityMaxZ = 500;
-    const seamX = (this._districtBoxes.lakeside?.maxX ?? 428) - 0.05;
     const lakesideMeshes = this.groundMeshes.filter((mesh) => mesh.name.startsWith('Lakeside_'));
     const raycaster = new THREE.Raycaster();
     raycaster.ray.direction.set(0, -1, 0);
@@ -523,34 +922,39 @@ export class CityExpansion {
 
     const pos = geo.attributes.position;
     const uv = geo.attributes.uv;
+    const invSqrt2 = Math.SQRT1_2;
     for (let i = 0; i < pos.count; i++) {
       const wx = pos.getX(i) + midX;
       const wz = pos.getZ(i) + midZ;
 
+      const u = (wx + wz) * invSqrt2;
+      const v = (wx - wz) * invSqrt2;
+      const outsideU = Math.max(0, uMin - u, u - uMax);
+      const outsideV = Math.max(0, vMin - v, v - vMax);
+      const skirtDistance = Math.hypot(outsideU, outsideV);
+
       let y = baseY;
-      if (wx < cityMinX) {
+      if (wx < cityBounds.min.x) {
         const shoreHeight = sampleShoreHeight(wz);
         const coastBlend = THREE.MathUtils.clamp((wx - minX) / (coastStartX - minX), 0, 1);
         const coastSmooth = coastBlend * coastBlend * (3 - 2 * coastBlend);
         const edgeY = coastY + (shoreHeight - coastY) * coastSmooth;
-        const inlandBlend = THREE.MathUtils.clamp((wx - coastStartX) / (cityMinX - coastStartX), 0, 1);
+        const inlandBlend = THREE.MathUtils.clamp((wx - coastStartX) / Math.max(1.5, cityBounds.min.x - coastStartX), 0, 1);
         const inlandSmooth = inlandBlend * inlandBlend * (3 - 2 * inlandBlend);
         y = edgeY + (baseY - edgeY) * inlandSmooth;
       }
 
-      const outsideZ = Math.max(0, cityMinZ - wz, wz - cityMaxZ);
-      const outsideX = Math.max(0, wx - cityMaxX);
-      const skirtDistance = Math.hypot(outsideX, outsideZ);
       if (skirtDistance > 0) {
-        const skirtBlend = THREE.MathUtils.clamp(skirtDistance / 9, 0, 1);
+        const skirtBlend = THREE.MathUtils.clamp(skirtDistance / 3.8, 0, 1);
         const skirtSmooth = skirtBlend * skirtBlend * (3 - 2 * skirtBlend);
-        const ripple = 0.08 * Math.sin(wx * 0.21) * Math.cos(wz * 0.23) * (1 - skirtSmooth);
-        y = baseY * (1 - skirtSmooth) + coastY * skirtSmooth + ripple;
+        const ripple = 0.06 * Math.sin(wx * 0.21) * Math.cos(wz * 0.23) * (1 - skirtSmooth);
+        y = y * (1 - skirtSmooth) + coastY * skirtSmooth + ripple;
       }
 
       pos.setY(i, y);
       uv.setXY(i, wx / 14, wz / 14);
     }
+    this._openDesertPitQuad(geo, width, depth, midX, midZ, 44, PERSIAN_BASEMENT_ENTRANCE);
     pos.needsUpdate = true;
     uv.needsUpdate = true;
     geo.computeVertexNormals();
@@ -579,7 +983,38 @@ export class CityExpansion {
     this._disposables.push(geo);
   }
 
-  _ingestMergedDistrict(sceneObj, tag, classifyFn) {
+  /**
+   * Snap one 44x44 desert quad onto the stairwell pit and drop its 2 triangles cleanly.
+   */
+  _openDesertPitQuad(geo, width, depth, midX, midZ, segs, spec) {
+    const x0 = midX - width * 0.5;
+    const z0 = midZ - depth * 0.5;
+    const ixA = THREE.MathUtils.clamp(Math.floor((spec.x - x0) / (width / segs)), 1, segs - 2);
+    const izA = THREE.MathUtils.clamp(Math.floor((spec.z - z0) / (depth / segs)), 1, segs - 2);
+    const cols = segs + 1;
+    const { minX: px0, maxX: px1, minZ: pz0, maxZ: pz1 } = getEntrancePitBounds(spec);
+    const pos = geo.attributes.position;
+    const uv = geo.attributes.uv;
+
+    for (let dz = 0; dz < 2; dz++) {
+      for (let dx = 0; dx < 2; dx++) {
+        const vi = (izA + dz) * cols + (ixA + dx);
+        const wx = dx ? px1 : px0;
+        const wz = dz ? pz1 : pz0;
+        pos.setXYZ(vi, wx - midX, spec.y, wz - midZ);
+        uv.setXY(vi, wx / 14, wz / 14);
+      }
+    }
+
+    const src = geo.index.array;
+    const dropStart = (izA * segs + ixA) * 6;
+    const next = new (src.constructor)(src.length - 6);
+    next.set(src.subarray(0, dropStart), 0);
+    next.set(src.subarray(dropStart + 6), dropStart);
+    geo.setIndex(new THREE.BufferAttribute(next, 1));
+  }
+
+  _ingestMergedDistrict(sceneObj, tag, classifyFn, onBucketsReady = null) {
     const buckets = new Map();
     const created = [];
 
@@ -628,6 +1063,8 @@ export class CityExpansion {
       bucket.geos.push(baked);
     });
 
+    if (onBucketsReady) onBucketsReady(buckets);
+
     for (const bucket of buckets.values()) {
       this._emitMergedBucket(tag, bucket, created);
     }
@@ -675,7 +1112,14 @@ export class CityExpansion {
     if (cls.isGround) {
       this.groundMeshes.push(mesh);
       if (cls.extractCliffCollider) {
-        const cliffGeo = buildSteepCliffColliderGeometry(mergedGeo, 0.72);
+        let cliffGeo = buildSteepCliffColliderGeometry(mergedGeo, 0.72);
+        if (cliffGeo && cls.cliffSkipBoxes) {
+          cliffGeo = carvePerimeterGates(cliffGeo, cls.cliffSkipBoxes);
+          if (!cliffGeo.attributes.position.count) {
+            cliffGeo.dispose();
+            cliffGeo = null;
+          }
+        }
         if (cliffGeo) {
           const cliffCollider = new THREE.Mesh(cliffGeo);
           cliffCollider.name = `${mesh.name}_cliffCollider`;

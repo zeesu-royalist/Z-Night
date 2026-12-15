@@ -20,11 +20,15 @@ const DUCATI_SPEC = {
   targetLength: 0.90,
   topSpeed: 15.0,
   accel: 12.2,
-  turnRate: 3.6,
-  leanMax: 0.36,
+  turnRate: 3.5,
+  leanMax: 0.64, // ~36.7 deg deep sport-cruiser corner lean
+  parkedLean: -0.11, // natural side-stand lean when parked
   seatY: -0.048,
   seatZ: -0.146
 };
+
+// Tilted front-fork steering stem axis (~18° rake so turning front wheel banks naturally)
+const FORK_RAKE_AXIS = new THREE.Vector3(0, Math.cos(0.32), -Math.sin(0.32)).normalize();
 
 /**
  * BikeManager
@@ -130,6 +134,11 @@ export class BikeManager {
     leanPivot.name = '__leanPivot';
     templateGroup.add(leanPivot);
 
+    // Sprung chassis + exhaust + rider ride on chassisPivot so tires stay planted during brake dive & launch squat
+    const chassisPivot = new THREE.Group();
+    chassisPivot.name = '__chassisPivot';
+    leanPivot.add(chassisPivot);
+
     const modelWrap = new THREE.Group();
     modelWrap.scale.setScalar(scale);
     modelWrap.position.set(-rawCenter.x * scale, -rawBox.min.y * scale, -rawCenter.z * scale);
@@ -192,7 +201,7 @@ export class BikeManager {
       if (bucket.meshes.length === 1) {
         const m = bucket.meshes[0];
         m.castShadow = m.receiveShadow = true;
-        leanPivot.attach(m);
+        chassisPivot.attach(m);
         continue;
       }
       const geos = bucket.meshes.map((m) => prepareCleanGeometry(m.geometry, m.matrixWorld));
@@ -201,7 +210,7 @@ export class BikeManager {
         for (const m of bucket.meshes) m.parent?.remove(m);
         const batch = new THREE.Mesh(merged, bucket.material);
         batch.castShadow = batch.receiveShadow = true;
-        leanPivot.add(batch);
+        chassisPivot.add(batch);
       } else {
         for (const m of bucket.meshes) m.castShadow = m.receiveShadow = true;
       }
@@ -213,7 +222,7 @@ export class BikeManager {
     const riderMount = new THREE.Group();
     riderMount.name = '__riderMount';
     riderMount.position.set(0, DUCATI_SPEC.seatY, DUCATI_SPEC.seatZ);
-    leanPivot.add(riderMount);
+    chassisPivot.add(riderMount);
 
     const contactShadow = createContactShadowMesh(Math.max(0.32, size.x * 1.25), size.z * 1.04, 0.68);
     contactShadow.name = '__contactShadow';
@@ -232,6 +241,7 @@ export class BikeManager {
     const tpl = this.template;
     const group = tpl.templateGroup.clone(true);
     let leanPivot = null;
+    let chassisPivot = null;
     let riderMount = null;
     let paintMat = null;
     const spinPivots = [];
@@ -239,6 +249,7 @@ export class BikeManager {
 
     group.traverse((n) => {
       if (n.name === '__leanPivot') leanPivot = n;
+      else if (n.name === '__chassisPivot') chassisPivot = n;
       else if (n.name === '__riderMount') riderMount = n;
       else if (n.name === '__spinWheel') spinPivots.push(n);
       else if (n.name === '__steerPivot') steerPivots.push(n);
@@ -254,6 +265,7 @@ export class BikeManager {
       label: DUCATI_SPEC.label,
       group,
       leanPivot,
+      chassisPivot,
       riderMount,
       paintMat,
       paintIdx: -1,
@@ -264,7 +276,14 @@ export class BikeManager {
       speed: 0,
       steerAngle: 0,
       leanAngle: 0,
+      leanVel: 0,
       pitchAngle: 0,
+      pitchVel: 0,
+      bounceY: 0,
+      bounceVel: 0,
+      accelNorm: 0,
+      idleTime: 0,
+      lastGroundY: null,
       wheelRadius: tpl.wheelRadius,
       halfLength: tpl.halfLength,
       halfWidth: tpl.halfWidth,
@@ -318,10 +337,20 @@ export class BikeManager {
     bike.paintMat.clearcoatRoughness = p.clearcoatRoughness;
   }
 
+  _resetParkedPose(bike) {
+    bike.speed = bike.steerAngle = bike.pitchAngle = bike.pitchVel = bike.leanVel = bike.bounceY = bike.bounceVel = bike.accelNorm = 0;
+    bike.leanAngle = DUCATI_SPEC.parkedLean;
+    if (bike.leanPivot) bike.leanPivot.rotation.set(0, 0, bike.leanAngle);
+    if (bike.chassisPivot) {
+      bike.chassisPivot.position.set(0, 0, 0);
+      bike.chassisPivot.rotation.set(0, 0, 0);
+    }
+  }
+
   _placeAt(bike, x, y, z, yaw) {
     this._applyRandomPaint(bike);
-    bike.speed = bike.steerAngle = bike.leanAngle = bike.pitchAngle = 0;
-    if (bike.leanPivot) bike.leanPivot.rotation.set(0, 0, 0);
+    this._resetParkedPose(bike);
+    bike.lastGroundY = y;
     bike.yaw = yaw;
     bike.group.position.set(x, y, z);
     bike.group.visible = !this.isSuspended;
@@ -492,8 +521,7 @@ export class BikeManager {
   exitActiveBike(hero, camera) {
     if (!this.activeBike) return false;
     const bike = this.activeBike;
-    bike.speed = bike.leanAngle = bike.pitchAngle = 0;
-    if (bike.leanPivot) bike.leanPivot.rotation.set(0, 0, 0);
+    this._resetParkedPose(bike);
     this.activeBike = null;
 
     const bp = bike.group.position;
@@ -586,23 +614,43 @@ export class BikeManager {
     }
     if (Math.abs(bike.speed) < 0.03 && throttle === 0) bike.speed = 0;
 
-    bike.steerAngle = THREE.MathUtils.lerp(bike.steerAngle, steerInput * 0.56, 1 - Math.exp(-13 * dt));
     const speedRatio = Math.min(1, Math.abs(bike.speed) / (DUCATI_SPEC.topSpeed * 0.65));
-    const lowTurn = Math.max(Math.abs(bike.speed) > 0.04 ? 0.24 : 0, Math.min(1, Math.abs(bike.speed) / 1.2));
+    const steerLimit = 0.58 * (1 - speedRatio * 0.28);
+    bike.steerAngle = THREE.MathUtils.lerp(bike.steerAngle, steerInput * steerLimit, 1 - Math.exp(-12 * dt));
+    const absSpeed = Math.abs(bike.speed);
+    const lowTurn = Math.max(absSpeed > 0.04 ? 0.28 : 0, Math.min(1, absSpeed / 1.1));
     const dirSign = bike.speed >= 0 ? 1 : -1;
 
-    if (Math.abs(bike.speed) > 0.04) {
+    if (absSpeed > 0.04) {
       bike.yaw += bike.steerAngle * DUCATI_SPEC.turnRate * lowTurn * dirSign * dt;
       bike.yaw = Math.atan2(Math.sin(bike.yaw), Math.cos(bike.yaw));
     }
 
-    // Smooth corner lean + subtle acceleration squat / brake nose-dive
-    const accelDelta = dt > 1e-4 ? THREE.MathUtils.clamp((bike.speed - prevSpeed) / (DUCATI_SPEC.accel * dt), -1, 1) : 0;
-    bike.leanAngle = THREE.MathUtils.lerp(bike.leanAngle, -steerInput * DUCATI_SPEC.leanMax * speedRatio * dirSign, 1 - Math.exp(-9.5 * dt));
-    bike.pitchAngle = THREE.MathUtils.lerp(bike.pitchAngle, -accelDelta * 0.045, 1 - Math.exp(-8.0 * dt));
+    // 2nd-order spring-damper corner lean, launch squat, brake fork dive, & V-twin idle rumble
+    const accelDelta = dt > 1e-4 ? THREE.MathUtils.clamp((bike.speed - prevSpeed) / (DUCATI_SPEC.accel * dt), -1.35, 1.35) : 0;
+    bike.accelNorm = THREE.MathUtils.lerp(bike.accelNorm, accelDelta, 1 - Math.exp(-10 * dt));
+    bike.idleTime += dt;
+
+    const leanCurve = absSpeed > 0.28 ? THREE.MathUtils.clamp(0.45 + speedRatio * 0.55, 0, 1) : 0;
+    const targetLean = absSpeed > 0.28
+      ? -steerInput * DUCATI_SPEC.leanMax * leanCurve * dirSign
+      : -0.085; // Stopped balance tilt while rider plants left boot on asphalt
+    const simDt = Math.min(dt, 0.04);
+    const leanStiff = absSpeed > 0.28 ? 58.0 : 34.0;
+    const leanDamp = absSpeed > 0.28 ? 11.8 : 9.2;
+    bike.leanVel += ((targetLean - bike.leanAngle) * leanStiff - bike.leanVel * leanDamp) * simDt;
+    bike.leanAngle += bike.leanVel * simDt;
+
+    // Launch torque wheelie/squat vs front-fork dive under braking
+    const launchBoost = throttle > 0 && bike.speed > 0 && speedRatio < 0.55 ? 0.045 * (1 - speedRatio) : 0;
+    const targetPitch = (ctrl.brake && absSpeed > 0.4)
+      ? 0.105
+      : (-accelDelta * (throttle > 0 ? 0.095 : 0.070) - launchBoost);
+    bike.pitchVel += ((targetPitch - bike.pitchAngle) * 76.0 - bike.pitchVel * 11.2) * simDt;
+    bike.pitchAngle += bike.pitchVel * simDt;
+
     if (bike.leanPivot) {
-      bike.leanPivot.rotation.z = bike.leanAngle;
-      bike.leanPivot.rotation.x = bike.pitchAngle;
+      bike.leanPivot.rotation.set(0, 0, bike.leanAngle);
     }
 
     const moveDist = bike.speed * dt;
@@ -662,11 +710,31 @@ export class BikeManager {
 
     this._alignToSlope(bike, dt, yF, yR);
 
+    // Suspension bounce from curbs/slopes + braking/launch weight transfer + idle V-twin pulse
+    const groundDeltaY = (bike.lastGroundY !== null && yC !== null)
+      ? THREE.MathUtils.clamp(yC - bike.lastGroundY, -0.18, 0.18)
+      : 0;
+    if (yC !== null) bike.lastGroundY = yC;
+    const brakeCompression = (ctrl.brake && absSpeed > 0.5) ? -0.016 : 0;
+    bike.bounceVel += (-groundDeltaY * 3.8 + (brakeCompression - bike.bounceY) * 125.0 - bike.bounceVel * 13.5) * simDt;
+    bike.bounceY = THREE.MathUtils.clamp(bike.bounceY + bike.bounceVel * simDt, -0.042, 0.042);
+    const enginePulse = absSpeed < 2.2
+      ? Math.sin(bike.idleTime * 38.0) * 0.0010 * (1 - absSpeed / 2.2)
+      : 0;
+    if (bike.chassisPivot) {
+      bike.chassisPivot.position.y = bike.bounceY + enginePulse;
+      bike.chassisPivot.rotation.x = bike.pitchAngle;
+    }
+
     const spin = moveDist / bike.wheelRadius;
     for (let i = 0; i < bike.spinPivots.length; i++) bike.spinPivots[i].rotation.x += spin;
-    for (let i = 0; i < bike.steerPivots.length; i++) bike.steerPivots[i].rotation.y = bike.steerAngle * 0.78;
+    // Speed-progressive steering angle around raked fork stem axis
+    const steerVisualScale = THREE.MathUtils.lerp(0.84, 0.34, speedRatio);
+    for (let i = 0; i < bike.steerPivots.length; i++) {
+      bike.steerPivots[i].quaternion.setFromAxisAngle(FORK_RAKE_AXIS, bike.steerAngle * steerVisualScale);
+    }
 
-    hero.updateMountedMixer(dt);
+    hero.updateMountedMixer(dt, bike);
     bike.group.updateMatrixWorld(true);
   }
 

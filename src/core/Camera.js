@@ -43,6 +43,7 @@ export class Camera {
     this._smoothDy = 0;
     this._recoilRecovery = 0;
     this._shakeTime = 0;
+    this._bankAngle = 0;
     this._shakeIntensity = 0;
 
     // Center focus offset on hero upper torso/shoulders
@@ -112,6 +113,7 @@ export class Camera {
     this._smoothDy = 0;
     this._recoilRecovery = 0;
     this._shakeTime = 0;
+    this._bankAngle = 0;
     this._shakeIntensity = 0;
     if (next) {
       this.fpsPitch = THREE.MathUtils.clamp(-this.pitch * 0.4, -0.75, 0.75);
@@ -217,10 +219,17 @@ export class Camera {
       return;
     }
 
-    if (Math.abs(this.instance.fov - 58) > 0.2) {
-      this.instance.fov = THREE.MathUtils.lerp(this.instance.fov, 58, 1 - Math.exp(-14 * Math.min(dt, 0.05)));
+    const isBike = Boolean(activeCar?.leanPivot);
+    const fovBoost = isBike ? 8.5 : (activeCar?.chassisPivot ? 6.0 : 0);
+    const targetFov = fovBoost > 0
+      ? 58 + Math.min(fovBoost, Math.abs(activeCar.speed || 0) * (fovBoost / 14.0))
+      : 58;
+    if (Math.abs(this.instance.fov - targetFov) > 0.15) {
+      this.instance.fov = THREE.MathUtils.lerp(this.instance.fov, targetFov, 1 - Math.exp(-8 * Math.min(dt, 0.05)));
       this.instance.updateProjectionMatrix();
     }
+    const targetBank = isBike ? (activeCar.leanAngle || 0) * 0.085 : 0;
+    this._bankAngle = THREE.MathUtils.lerp(this._bankAngle, targetBank, 1 - Math.exp(-9 * Math.min(dt, 0.05)));
 
     // 1. Free mouse-drag orbit around centered target + wheel zoom
     if (input) {
@@ -347,10 +356,18 @@ export class Camera {
     }
 
     this.instance.position.copy(this._desiredCamPos);
+    if (Math.abs(this._bankAngle) > 0.0008) {
+      const sinB = Math.sin(this._bankAngle);
+      this.instance.up.set(-sinB * Math.cos(this.yaw), Math.cos(this._bankAngle), sinB * Math.sin(this.yaw));
+    } else {
+      this.instance.up.set(0, 1, 0);
+    }
     this.instance.lookAt(this.currentPivot);
   }
 
   _updateFirstPerson(dt, hero, input, city, isAiming) {
+    this.instance.up.set(0, 1, 0);
+    this._bankAngle = 0;
     const clampedDt = Math.min(dt, 0.05);
     if (input) {
       input.consumeMouseDelta(this._mouseDelta);

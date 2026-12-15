@@ -1,25 +1,59 @@
 import * as THREE from 'three';
 import { SpatialBVH } from '../systems/SpatialBVH.js';
 import { createContactShadowMesh } from '../systems/ContactShadow.js';
+import { PERSIAN_BASEMENT_ENTRANCE } from './CityExpansion.js';
 
 const BASEMENT_SCALE = 0.46;
 const LAB_SCALE = 0.52;
 const LAB_RAW_DECK_Y = 2.55;
-const PRISON_DANCER_URL = '/models/hero/anime_girl_mia_ter_excited_preview.glb';
+const PRISON_DANCER_URL = '/models/hero/lisa02.glb';
+const PRISON_DANCER_BYTES = 15_408_148;
 const PRISON_DANCER_HEIGHT = 0.68;
-const PRISON_DANCER_X = -0.17;
-const PRISON_DANCER_Z = 16.76;
-const PRISON_DANCER_YAW = Math.PI;
+const PRISON_DANCER_X = 0.00;
+const PRISON_DANCER_Z = 16.35;
+const PRISON_DANCER_YAW = Math.PI * 0.85;
 const ZARIA_DANCER_URL = '/models/hero/zaria_hughes.glb';
 const ZARIA_DANCER_HEIGHT = 0.68;
 const ZARIA_DANCER_X = 3.09;
 const ZARIA_DANCER_Z = 25.86;
 const ZARIA_DANCER_YAW = 0;
-const LAYING_DANCER_URL = '/models/hero/0pupxgemrt0nhx6gd7h5svah2__laying_idle.glb';
-const LAYING_DANCER_SIZE = 0.68;
-const LAYING_DANCER_X = 6.7;
-const LAYING_DANCER_Z = 19.04;
-const LAYING_DANCER_YAW = Math.PI / 2;
+const CELL_DANCER_URL = '/models/hero/10player_model.glb';
+const CELL_DANCER_BYTES = 6_800_184;
+const CELL_DANCER_HEIGHT = 0.68;
+const CELL_DANCER_X = 6.7;
+const CELL_DANCER_Z = 19.04;
+const CELL_DANCER_YAW = 0;
+const PRISON_NECROMORPH_URL = '/models/zombies/zombie_monster_slasher_necromorph.glb';
+const PRISON_NECROMORPH_BYTES = 4_974_796;
+const PRISON_NECROMORPH_HEIGHT = 1.12;
+const PRISON_NECROMORPH_X = 1.79;
+const PRISON_NECROMORPH_Z = 20.4;
+const PRISON_NECROMORPH_YAW = Math.PI / 2;
+
+const HIT_TIERS = [
+  [0.92, 0.24 * 0.24, true],
+  [0.56, 0.34 * 0.34, false],
+  [0.24, 0.28 * 0.28, false]
+];
+const SMALL_HIT_TIERS = [
+  [0.58, 0.20 * 0.20, true],
+  [0.36, 0.28 * 0.28, false],
+  [0.16, 0.24 * 0.24, false]
+];
+
+function moveTowardActor(root, tx, tz, speed, dt, lab) {
+  const dx = tx - root.position.x, dz = tz - root.position.z;
+  const dist = Math.hypot(dx, dz);
+  if (dist < 1e-4) return 0;
+  root.rotation.y = Math.atan2(dx, dz);
+  if (dist <= 0.95) return dist;
+  const step = Math.min(dist - 0.90, speed * dt);
+  const md = lab._zMoveDelta.set((dx / dist) * step, 0, (dz / dist) * step);
+  lab.resolveHorizontalCollision(root.position, md, 0.28);
+  root.position.x += md.x;
+  root.position.z += md.z;
+  return dist;
+}
 
 function removeChairLikeComponents(root) {
   root.traverse((n) => {
@@ -113,6 +147,49 @@ function removeChairLikeComponents(root) {
   });
 }
 
+function normalizeCharacterTextureChannels(root) {
+  root.traverse((node) => {
+    if (!node.isMesh || !node.geometry) return;
+    const fallbackChannel = [3, 2, 1].find((channel) => node.geometry.attributes[`uv${channel}`]) ?? 0;
+    const materials = Array.isArray(node.material) ? node.material : [node.material];
+    for (const material of materials) {
+      if (!material) continue;
+      let changed = false;
+      for (const value of Object.values(material)) {
+        if (value?.isTexture && value.channel > 3) {
+          value.channel = fallbackChannel;
+          changed = true;
+        }
+      }
+      if (changed) material.needsUpdate = true;
+    }
+  });
+}
+
+function removeStaticCharacterAnimationTracks(root, clip) {
+  clip.tracks = clip.tracks.filter((track) => {
+    const valueSize = track.getValueSize();
+    const values = track.values;
+    if (!Number.isInteger(valueSize) || valueSize < 1 || values.length < valueSize || values.length % valueSize) {
+      return true;
+    }
+    for (let i = 0; i < values.length; i++) {
+      if (!Number.isFinite(values[i])) return true;
+      if (Math.abs(values[i] - values[i % valueSize]) > 1e-7) return true;
+    }
+
+    const match = /^(.*)\.(position|quaternion|scale)$/.exec(track.name);
+    if (!match) return true;
+    const target = root.getObjectByName(match[1])?.[match[2]];
+    if (!target?.toArray) return true;
+    const baseValues = target.toArray();
+    return baseValues.length !== valueSize ||
+      baseValues.some((value, index) =>
+        !Number.isFinite(value) || Math.abs(value - values[index]) > 1e-5
+      );
+  });
+}
+
 /**
  * Extract walkable floor triangles and mid-height wall/prop colliders
  * so navigation and interior camera collision stay smooth and solid.
@@ -142,6 +219,7 @@ function buildInteriorBVHs(
       .map((m) => (m?.name || '').toLowerCase())
       .join(' ');
     const isSkipMesh =
+      n.userData?.isJailGate ||
       lowerName.includes('ceiling') ||
       matNames.includes('ceiling') ||
       lowerName.includes('lamp') ||
@@ -200,57 +278,6 @@ function buildInteriorBVHs(
 }
 
 /**
- * Build a jagged broken-wall passage (no door or gate) with glowing void & scattered rubble.
- */
-function createBrokenWallBreach({ width = 0.88, height = 0.84, glowColor = 0x38bdf8, rubbleColor = 0x4b5563 }) {
-  const g = new THREE.Group();
-  const voidMat = new THREE.MeshBasicMaterial({ color: 0x030712, side: THREE.FrontSide });
-  const portalVoid = new THREE.Mesh(new THREE.PlaneGeometry(width, height), voidMat);
-  portalVoid.position.set(0, height * 0.5, 0.0);
-  g.add(portalVoid);
-
-  const glowMat = new THREE.MeshBasicMaterial({
-    color: glowColor,
-    transparent: true,
-    opacity: 0.26,
-    side: THREE.FrontSide,
-    depthWrite: false
-  });
-  const glowPlane = new THREE.Mesh(new THREE.PlaneGeometry(width * 0.86, height * 0.86), glowMat);
-  glowPlane.position.set(0, height * 0.48, 0.02);
-  g.add(glowPlane);
-
-  const rockMat = new THREE.MeshStandardMaterial({ color: rubbleColor, roughness: 0.92, metalness: 0.08 });
-  const chunkGeo = new THREE.BoxGeometry(1, 1, 1);
-  const frameChunks = [
-    [-width * 0.52, 0.16, 0.04, 0.18, 0.34, 0.14, 0.05, 0.2, 0.18],
-    [-width * 0.48, 0.52, 0.05, 0.22, 0.42, 0.16, -0.08, 0.1, -0.22],
-    [-width * 0.42, 0.86, 0.04, 0.24, 0.32, 0.15, 0.08, -0.15, 0.35],
-    [width * 0.52, 0.18, 0.04, 0.20, 0.36, 0.14, -0.04, -0.2, -0.16],
-    [width * 0.48, 0.56, 0.05, 0.20, 0.44, 0.15, 0.07, -0.1, 0.24],
-    [width * 0.40, 0.88, 0.04, 0.26, 0.30, 0.14, -0.1, 0.15, -0.32],
-    [-0.18, height + 0.02, 0.04, 0.40, 0.20, 0.15, 0.06, 0.08, 0.14],
-    [0.18, height - 0.01, 0.05, 0.42, 0.22, 0.15, -0.05, -0.08, -0.16],
-    // Fallen floor rubble spilled right under the breached wall
-    [-0.34, 0.045, 0.20, 0.14, 0.09, 0.14, 0.12, 0.5, 0.08],
-    [0.28, 0.04, 0.24, 0.16, 0.08, 0.12, -0.1, -0.4, 0.14],
-    [-0.08, 0.035, 0.32, 0.12, 0.07, 0.11, 0.06, 1.1, -0.08],
-    [0.12, 0.03, 0.28, 0.10, 0.06, 0.10, -0.14, 0.7, 0.1]
-  ];
-  for (const [x, y, z, sx, sy, sz, rx, ry, rz] of frameChunks) {
-    const m = new THREE.Mesh(chunkGeo, rockMat);
-    m.position.set(x, y, z);
-    m.scale.set(sx, sy, sz);
-    m.rotation.set(rx, ry, rz);
-    m.castShadow = true;
-    m.receiveShadow = true;
-    g.add(m);
-  }
-
-  return g;
-}
-
-/**
  * UndergroundLab
  * 3-stage underground progression without interior gates:
  * 1) Beach Bunker Entrance (`basement_entrance.glb`) on Casa Beach shore
@@ -258,10 +285,9 @@ function createBrokenWallBreach({ width = 0.88, height = 0.84, glowColor = 0x38b
  * 3) Compact Hero-scaled Sci-Fi Lab (`sf_bridge_console.glb`) with a broken-wall breach back to Basement & Cure Console
  */
 export class UndergroundLab {
-  constructor(scene, assets, city, oceanSystem, maxAnisotropy = 4, assetLoader = null) {
+  constructor(scene, assets, city, _oceanSystem, maxAnisotropy = 4, assetLoader = null) {
     this.scene = scene;
     this.city = city;
-    this.oceanSystem = oceanSystem;
     this.maxAnisotropy = maxAnisotropy;
     this.assetLoader = assetLoader;
     this.prisonDancerRoot = null;
@@ -272,18 +298,37 @@ export class UndergroundLab {
     this.zariaDancerModel = null;
     this.zariaDancerMixer = null;
     this._zariaDancerLoadPromise = null;
-    this.layingDancerRoot = null;
-    this.layingDancerModel = null;
-    this.layingDancerMixer = null;
-    this._layingDancerLoadPromise = null;
+    this.cellDancerRoot = null;
+    this.cellDancerModel = null;
+    this.cellDancerMixer = null;
+    this._cellDancerLoadPromise = null;
+    this.prisonNecromorphRoot = null;
+    this.prisonNecromorphModel = null;
+    this.prisonNecromorphMixer = null;
+    this._prisonNecromorphLoadPromise = null;
+    this.portalMixer = null;
+    this.jailGates = [];
+    this.closedJailGateBVH = null;
+    this.jailsOpen = false;
+    this._centerGirls = [];
+    this.jailZombies = [];
+    this.onJailZombieKilled = null;
+    this.onJailZombieProgress = null;
+    this._zMoveDelta = new THREE.Vector3();
+    this._zombieRayHit = { zombie: null, distance: 0, isHeadshot: false, hitPoint: new THREE.Vector3() };
 
-    // 1. Exterior Beach Hatch
+    // 1. Exterior Persian City Bunker Entrance
     this.entranceGroup = new THREE.Group();
-    this.entranceGroup.name = 'CasaBeachBasementEntrance';
-    this.entrancePos = new THREE.Vector3(-744, 1.19, -248);
-    this.beachReturnPoint = new THREE.Vector3(-742, 1.25, -249);
-    this.beachReturnYaw = Math.PI * 0.25;
-    this.entranceCollider = null;
+    this.entranceGroup.name = 'PersianCityBasementEntrance';
+    this.entrancePos = new THREE.Vector3(
+      PERSIAN_BASEMENT_ENTRANCE.x,
+      PERSIAN_BASEMENT_ENTRANCE.y,
+      PERSIAN_BASEMENT_ENTRANCE.z
+    );
+    this.beachReturnPoint = new THREE.Vector3();
+    this.beachReturnYaw = PERSIAN_BASEMENT_ENTRANCE.yaw + Math.PI;
+    this.entranceColliders = [];
+    this.entranceGroundMeshes = [];
     this._beaconRing = null;
 
     // 2. Intermediate Basement (basement.glb)
@@ -325,7 +370,7 @@ export class UndergroundLab {
     this._pulse = 0;
 
     this._initBeachEntrance(assets.get('basement_entrance'));
-    this._initBasementRoom(assets.get('basement_room'));
+    this._initBasementRoom(assets.get('basement_room'), assets.get('basement_portal'));
     this._initLabRoom(assets.get('lab_console'));
   }
 
@@ -341,100 +386,102 @@ export class UndergroundLab {
     });
   }
 
-  _pickCasaBeachSpot() {
-    const os = this.oceanSystem;
-    if (!os) return null;
-    let best = null;
-    let bestDist = Infinity;
-    for (let x = -780; x <= -520; x += 6) {
-      for (let z = -380; z <= -120; z += 6) {
-        if (!os.isExteriorSeaPoint(x, z)) continue;
-        const cy = os.getCoastalGroundY(x, z);
-        if (cy === null || cy < 1.16 || cy > 1.44) continue;
-        const h1 = os.getCoastalGroundY(x + 1.2, z);
-        const h2 = os.getCoastalGroundY(x - 1.2, z);
-        const h3 = os.getCoastalGroundY(x, z + 1.2);
-        const h4 = os.getCoastalGroundY(x, z - 1.2);
-        if ([h1, h2, h3, h4].some((h) => h === null || Math.abs(h - cy) > 0.14)) continue;
-        const d2 = (x + 695) ** 2 + (z + 245) ** 2;
-        if (d2 < bestDist) {
-          bestDist = d2;
-          best = { x, y: cy, z };
-        }
-      }
-    }
-    return best;
-  }
-
   _initBeachEntrance(gltf) {
-    const spot = this._pickCasaBeachSpot();
-    if (spot) this.entrancePos.set(spot.x, spot.y, spot.z);
+    const { x, y, z, yaw, scale, scaleX = scale } = PERSIAN_BASEMENT_ENTRANCE;
+    this.entrancePos.set(x, y, z);
 
     if (gltf?.scene) {
       const ent = gltf.scene.clone(true);
-      ent.scale.setScalar(1.30);
-      ent.updateMatrixWorld(true);
-      const b = new THREE.Box3().setFromObject(ent);
-      ent.position.y = -b.max.y + 0.56;
+      ent.scale.set(scaleX, scale, scale);
+      ent.position.y = -0.355 * scale;
       ent.traverse((n) => {
-        if (n.isMesh) { n.castShadow = true; n.receiveShadow = true; }
+        if (!n.isMesh) return;
+        n.castShadow = true;
+        n.receiveShadow = true;
+        const mats = Array.isArray(n.material) ? n.material : [n.material];
+        for (const m of mats) {
+          m.color?.setHex(0x8e6b46); // O(1) GPU weathered rust/sandstone tint matching Persian desert
+          m.roughness = 0.94;
+          m.metalness = 0.16;
+        }
       });
       this._tuneMaterials(ent, true);
       this.entranceGroup.add(ent);
 
-      const pit = new THREE.Mesh(
-        new THREE.PlaneGeometry(0.86, 1.95).rotateX(-Math.PI / 2),
-        new THREE.MeshBasicMaterial({ color: 0x05070b, polygonOffset: true, polygonOffsetFactor: -1 })
-      );
-      pit.position.set(0, 0.025, 0.05);
-      this.entranceGroup.add(pit);
+      // 4-triangle smooth walkable stair ramp for GroundBVH (avoids door-lintel roof false cliff hits)
+      const hw = 0.34 * scaleX;
+      const rampGeo = new THREE.BufferGeometry();
+      rampGeo.setAttribute('position', new THREE.Float32BufferAttribute([
+        -hw, 0.00, -1.35,  hw, 0.00, -1.35, -hw, 0.00, -1.04, hw, 0.00, -1.04,
+        -hw, -1.21, 0.74,  hw, -1.21, 0.74, -hw, -1.25, 1.28, hw, -1.25, 1.28
+      ], 3));
+      rampGeo.setIndex([0, 2, 1, 1, 2, 3, 2, 4, 3, 3, 4, 5, 4, 6, 5, 5, 6, 7]);
+      rampGeo.computeVertexNormals();
+      const ramp = new THREE.Mesh(rampGeo, new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }));
+      ramp.position.set(x, y, z);
+      ramp.rotation.y = yaw;
+      ramp.visible = false;
+      ramp.matrixAutoUpdate = false;
+      ramp.updateMatrix();
+      ramp.updateMatrixWorld(true);
+      this.entranceGroundMeshes.push(ramp);
     }
 
     const ring = new THREE.Mesh(
-      new THREE.RingGeometry(0.56, 0.70, 24).rotateX(-Math.PI / 2),
-      new THREE.MeshBasicMaterial({ color: 0x38bdf8, side: THREE.DoubleSide, transparent: true, opacity: 0.78, depthWrite: false })
+      new THREE.RingGeometry(0.36, 0.48, 24).rotateX(-Math.PI / 2),
+      new THREE.MeshBasicMaterial({ color: 0xc9964c, side: THREE.DoubleSide, transparent: true, opacity: 0.45, depthWrite: false })
     );
-    ring.position.set(0, 0.12, 1.75);
+    ring.position.set(0, 0.025, -1.55);
     this._beaconRing = ring;
     this.entranceGroup.add(ring);
 
-    const light = new THREE.PointLight(0x38bdf8, 1.6, 8.0, 1.6);
-    light.position.set(0, 0.95, 1.1);
-    this.entranceGroup.add(light);
-
     this.entranceGroup.position.copy(this.entrancePos);
-    this.entranceGroup.rotation.y = -0.35;
+    this.entranceGroup.rotation.y = yaw;
     this.entranceGroup.updateMatrixWorld(true);
 
-    const frontLocal = new THREE.Vector3(0, 0, 1.95).applyAxisAngle(new THREE.Vector3(0, 1, 0), -0.35);
+    const frontLocal = new THREE.Vector3(0, 0, -2.05).applyAxisAngle(new THREE.Vector3(0, 1, 0), yaw);
     this.beachReturnPoint.set(
-      this.entrancePos.x + frontLocal.x,
-      this.city?.getGroundHeight(this.entrancePos.x + frontLocal.x, this.entrancePos.z + frontLocal.z, 20, false) ?? this.entrancePos.y,
-      this.entrancePos.z + frontLocal.z
+      x + frontLocal.x,
+      this.city?.getGroundHeight(x + frontLocal.x, z + frontLocal.z, 20, false) ?? y,
+      z + frontLocal.z
     );
     this.beachReturnYaw = Math.atan2(frontLocal.x, frontLocal.z);
 
-    const col = new THREE.Mesh(new THREE.BoxGeometry(1.05, 1.25, 2.35));
-    col.position.set(this.entrancePos.x, this.entrancePos.y + 0.55, this.entrancePos.z);
-    col.rotation.y = -0.35;
-    col.visible = false;
-    col.matrixAutoUpdate = false;
-    col.updateMatrix();
-    col.updateMatrixWorld(true);
-    this.entranceCollider = col;
+    const sideX = 0.37 * scaleX;
+    this.entranceColliders.push(
+      ...[[-sideX, -0.1, 0, 0.2, 1.5, 2.95], [sideX, -0.1, 0, 0.2, 1.5, 2.95], [0, -0.05, 1.38, 0.72 * scaleX, 1.6, 0.26]]
+        .map(([lx, ly, lz, w, h, d]) => {
+        const off = new THREE.Vector3(lx, ly, lz).applyAxisAngle(new THREE.Vector3(0, 1, 0), yaw);
+        const col = new THREE.Mesh(new THREE.BoxGeometry(w, h, d));
+        col.position.set(x + off.x, y + off.y, z + off.z);
+        col.rotation.y = yaw;
+        col.visible = false;
+        col.matrixAutoUpdate = false;
+        col.updateMatrix();
+        col.updateMatrixWorld(true);
+        return col;
+      })
+    );
 
     this.scene.add(this.entranceGroup);
   }
 
-  _initBasementRoom(roomGltf) {
+  _initBasementRoom(roomGltf, portalGltf = null) {
     if (roomGltf?.scene) {
       const room = roomGltf.scene.clone(true);
       room.scale.setScalar(BASEMENT_SCALE);
       room.updateMatrixWorld(true);
+      const box = new THREE.Box3();
       room.traverse((n) => {
-        if (n.isMesh) {
-          n.castShadow = true;
-          n.receiveShadow = true;
+        if (!n.isMesh) return;
+        n.castShadow = true;
+        n.receiveShadow = true;
+        if (/^prison/i.test(n.parent?.name || '')) {
+          box.setFromObject(n);
+          if (box.max.y < 1.15) {
+            n.userData.isJailGate = true;
+            this.jailGates.push({ mesh: n, baseY: n.position.y });
+          }
         }
       });
       this._tuneMaterials(room, true);
@@ -451,13 +498,41 @@ export class UndergroundLab {
       this.basementFloorBVH = floorBVH;
       this.basementObstacleBVH = obstacleBVH;
       this.basementWeaponObstacleBVH = obstacleBVH;
+      if (this.jailGates.length) {
+        this.closedJailGateBVH = new SpatialBVH(this.jailGates.map((g) => g.mesh));
+      }
     }
 
-    // Broken wall opening on West basement wall leading directly into Sci-Fi Lab (no gate)
-    const labBreach = createBrokenWallBreach({ width: 1.32, height: 1.18, glowColor: 0x38bdf8, rubbleColor: 0x525866 });
-    labBreach.position.copy(this.basementLabBreachPos);
-    labBreach.rotation.y = Math.PI * 0.5;
-    this.basementGroup.add(labBreach);
+    // Rotating circle portal gate framed cleanly inside West basement arch leading into Sci-Fi Lab
+    const portalGroup = new THREE.Group();
+    portalGroup.position.set(this.basementLabBreachPos.x + 0.14, 0.70, this.basementLabBreachPos.z + 0.08);
+    portalGroup.rotation.y = Math.PI * 0.5;
+    portalGroup.add(new THREE.Mesh(
+      new THREE.CircleGeometry(0.56, 24),
+      new THREE.MeshBasicMaterial({ color: 0x030814, side: THREE.DoubleSide })
+    ));
+    if (portalGltf?.scene) {
+      const ring = portalGltf.scene.clone(true);
+      ring.updateMatrixWorld(true);
+      const box = new THREE.Box3().setFromObject(ring);
+      const size = box.getSize(new THREE.Vector3());
+      const maxDim = Math.max(size.x, size.y, size.z) || 1;
+      const center = box.getCenter(new THREE.Vector3());
+      const holder = new THREE.Group();
+      ring.position.sub(center);
+      holder.add(ring);
+      if (size.x < size.z && size.x < size.y) holder.rotation.y = Math.PI * 0.5;
+      else if (size.y < size.z && size.y < size.x) holder.rotation.x = Math.PI * 0.5;
+      holder.scale.setScalar(1.34 / maxDim);
+      this._tuneMaterials(ring, true);
+      portalGroup.add(holder);
+      const clip = portalGltf.animations?.[0];
+      if (clip) {
+        this.portalMixer = new THREE.AnimationMixer(ring);
+        this.portalMixer.clipAction(clip).play();
+      }
+    }
+    this.basementGroup.add(portalGroup);
 
     const hemi = new THREE.HemisphereLight(0xd4e2f4, 0x2c2520, 1.15);
     const aisleLightA = new THREE.PointLight(0xffdfb8, 3.0, 17.5, 1.3);
@@ -540,7 +615,9 @@ export class UndergroundLab {
     this.entranceGroup.visible = Boolean(visible);
   }
 
-  _loadPrisonDancer({ url, estimatedBytes, targetSize, sizingMode = 'height', x, z, yaw, name }) {
+  _loadBasementCharacter({
+    url, estimatedBytes, targetSize, sizingMode = 'height', x, z, yaw, name, modelYOffset = 0, standUpright = false
+  }) {
     return this.assetLoader
       .loadGLTF(url, null, estimatedBytes)
       .then((gltf) => {
@@ -549,9 +626,33 @@ export class UndergroundLab {
         if (!model || !danceClip) {
           throw new Error(`The basement character "${name}" is missing its model or animation.`);
         }
+        removeStaticCharacterAnimationTracks(model, danceClip);
 
-        model.updateMatrixWorld(true);
-        const bounds = new THREE.Box3().setFromObject(model);
+        const mixer = new THREE.AnimationMixer(model);
+        const animationAction = mixer.clipAction(danceClip);
+        animationAction.setLoop(THREE.LoopRepeat, Infinity);
+        animationAction.play();
+        mixer.update(0);
+
+        const holder = new THREE.Group();
+        holder.add(model);
+        if (standUpright) {
+          holder.rotation.x = Math.PI * 0.5;
+          holder.updateMatrixWorld(true);
+          let headBone = null, footBone = null;
+          model.traverse((b) => {
+            if (/head/i.test(b.name)) headBone = b;
+            if (/foot/i.test(b.name)) footBone = b;
+          });
+          if (headBone && footBone) {
+            const hv = new THREE.Vector3(), fv = new THREE.Vector3();
+            headBone.getWorldPosition(hv);
+            footBone.getWorldPosition(fv);
+            if (hv.y < fv.y) holder.rotation.x = -Math.PI * 0.5;
+          }
+        }
+        holder.updateMatrixWorld(true);
+        const bounds = new THREE.Box3().setFromObject(holder);
         const modelSize = bounds.getSize(new THREE.Vector3());
         const sourceSize = sizingMode === 'longest'
           ? Math.max(modelSize.x, modelSize.y, modelSize.z)
@@ -560,18 +661,24 @@ export class UndergroundLab {
           throw new Error(`The basement character "${name}" has invalid model dimensions.`);
         }
 
-        model.scale.multiplyScalar(targetSize / sourceSize);
-        model.updateMatrixWorld(true);
-        const scaledBounds = new THREE.Box3().setFromObject(model);
-        model.position.y -= scaledBounds.min.y;
-
-        const dancerRoot = new THREE.Group();
-        dancerRoot.name = name;
-        const hasCellFloor = this.basementFloorBVH?.raycast(
-          x, 3.2, z, 0, -1, 0, 0, 4, this._hit
+        const scale = targetSize / sourceSize;
+        holder.scale.setScalar(scale);
+        holder.updateMatrixWorld(true);
+        const scaledBounds = new THREE.Box3().setFromObject(holder);
+        const scaledCenter = scaledBounds.getCenter(new THREE.Vector3());
+        holder.position.set(
+          standUpright ? -scaledCenter.x : 0,
+          modelYOffset - scaledBounds.min.y,
+          standUpright ? -scaledCenter.z : 0
         );
-        dancerRoot.position.set(x, hasCellFloor ? this._hit.y : 0, z);
-        dancerRoot.rotation.y = yaw;
+
+        const characterRoot = new THREE.Group();
+        characterRoot.name = name;
+        const hasCellFloor = this.basementFloorBVH?.raycast(
+          x, 0.45, z, 0, -1, 0, 0, 1.0, this._hit
+        );
+        characterRoot.position.set(x, hasCellFloor ? this._hit.y : 0, z);
+        characterRoot.rotation.y = yaw;
 
         model.traverse((node) => {
           if (!node.isMesh) return;
@@ -579,18 +686,13 @@ export class UndergroundLab {
           node.receiveShadow = true;
           if (node.isSkinnedMesh) node.frustumCulled = false;
         });
-        dancerRoot.add(createContactShadowMesh(0.42, 0.78, 0.42));
-        dancerRoot.add(model);
-        this.basementGroup.add(dancerRoot);
-
-        const mixer = new THREE.AnimationMixer(model);
-        const danceAction = mixer.clipAction(danceClip);
-        danceAction.setLoop(THREE.LoopRepeat, Infinity);
-        danceAction.play();
-        mixer.update(0);
+        normalizeCharacterTextureChannels(model);
+        characterRoot.add(createContactShadowMesh(0.42, 0.78, 0.42));
+        characterRoot.add(holder);
+        this.basementGroup.add(characterRoot);
 
         this.assetLoader.cache.delete(url);
-        return { root: dancerRoot, model, mixer };
+        return { root: characterRoot, model, mixer };
       })
       .catch((error) => {
         this.assetLoader.cache.delete(url);
@@ -598,22 +700,23 @@ export class UndergroundLab {
       });
   }
 
-  ensureBasementDancersLoaded() {
+  ensureBasementCharactersLoaded() {
     if (!this.assetLoader) {
-      return Promise.reject(new Error('AssetLoader is unavailable for basement dancers.'));
+      return Promise.reject(new Error('AssetLoader is unavailable for basement characters.'));
     }
 
     const pending = [];
     if (!this.prisonDancerMixer) {
       if (!this._prisonDancerLoadPromise) {
-        this._prisonDancerLoadPromise = this._loadPrisonDancer({
+        this._prisonDancerLoadPromise = this._loadBasementCharacter({
           url: PRISON_DANCER_URL,
-          estimatedBytes: 29_600_000,
+          estimatedBytes: PRISON_DANCER_BYTES,
           targetSize: PRISON_DANCER_HEIGHT,
           sizingMode: 'height',
           x: PRISON_DANCER_X,
           z: PRISON_DANCER_Z,
           yaw: PRISON_DANCER_YAW,
+          modelYOffset: -0.035,
           name: 'BasementPrisonDancer'
         })
           .then((dancer) => {
@@ -630,7 +733,7 @@ export class UndergroundLab {
 
     if (!this.zariaDancerMixer) {
       if (!this._zariaDancerLoadPromise) {
-        this._zariaDancerLoadPromise = this._loadPrisonDancer({
+        this._zariaDancerLoadPromise = this._loadBasementCharacter({
           url: ZARIA_DANCER_URL,
           estimatedBytes: 45_300_000,
           targetSize: ZARIA_DANCER_HEIGHT,
@@ -652,38 +755,185 @@ export class UndergroundLab {
       pending.push(this._zariaDancerLoadPromise);
     }
 
-    if (!this.layingDancerMixer) {
-      if (!this._layingDancerLoadPromise) {
-        this._layingDancerLoadPromise = this._loadPrisonDancer({
-          url: LAYING_DANCER_URL,
-          estimatedBytes: 4_146_784,
-          targetSize: LAYING_DANCER_SIZE,
-          sizingMode: 'longest',
-          x: LAYING_DANCER_X,
-          z: LAYING_DANCER_Z,
-          yaw: LAYING_DANCER_YAW,
-          name: 'BasementLayingDancer'
+    if (!this.cellDancerMixer) {
+      if (!this._cellDancerLoadPromise) {
+        this._cellDancerLoadPromise = this._loadBasementCharacter({
+          url: CELL_DANCER_URL,
+          estimatedBytes: CELL_DANCER_BYTES,
+          targetSize: CELL_DANCER_HEIGHT,
+          sizingMode: 'height',
+          x: CELL_DANCER_X,
+          z: CELL_DANCER_Z,
+          yaw: CELL_DANCER_YAW,
+          name: 'BasementCellDancer'
         })
           .then((dancer) => {
-            this.layingDancerRoot = dancer.root;
-            this.layingDancerModel = dancer.model;
-            this.layingDancerMixer = dancer.mixer;
+            this.cellDancerRoot = dancer.root;
+            this.cellDancerModel = dancer.model;
+            this.cellDancerMixer = dancer.mixer;
           })
           .finally(() => {
-            this._layingDancerLoadPromise = null;
+            this._cellDancerLoadPromise = null;
           });
       }
-      pending.push(this._layingDancerLoadPromise);
+      pending.push(this._cellDancerLoadPromise);
+    }
+
+    if (!this.prisonNecromorphMixer) {
+      if (!this._prisonNecromorphLoadPromise) {
+        this._prisonNecromorphLoadPromise = this._loadBasementCharacter({
+          url: PRISON_NECROMORPH_URL,
+          estimatedBytes: PRISON_NECROMORPH_BYTES,
+          targetSize: PRISON_NECROMORPH_HEIGHT,
+          sizingMode: 'height',
+          x: PRISON_NECROMORPH_X,
+          z: PRISON_NECROMORPH_Z,
+          yaw: PRISON_NECROMORPH_YAW,
+          name: 'BasementPrisonNecromorph'
+        })
+          .then((character) => {
+            this.prisonNecromorphRoot = character.root;
+            this.prisonNecromorphModel = character.model;
+            this.prisonNecromorphMixer = character.mixer;
+          })
+          .finally(() => {
+            this._prisonNecromorphLoadPromise = null;
+          });
+      }
+      pending.push(this._prisonNecromorphLoadPromise);
     }
 
     return Promise.all(pending).then(() => undefined);
   }
 
-  updateBasementDancers(dt) {
+  openBasementJails() {
+    if (this.jailsOpen) return;
+    this.jailsOpen = true;
+    for (const g of this.jailGates) g.mesh.position.y = g.baseY + 2.65;
+
+    // Place both girls directly in center of basement hall (already standing there before Hero enters)
+    this._centerGirls = [this.prisonDancerRoot, this.cellDancerRoot];
+    if (this.prisonDancerRoot) { this.prisonDancerRoot.position.set(0.35, 0, 4.9); this.prisonDancerRoot.rotation.set(0, -Math.PI * 0.45, 0); }
+    if (this.cellDancerRoot) { this.cellDancerRoot.position.set(1.45, 0, 6.2); this.cellDancerRoot.rotation.set(0, -Math.PI * 0.40, 0); }
+
+    // Spawn both high-HP escaped boss zombies inside open hall ready to charge & attack Hero
+    this.jailZombies = [
+      {
+        isJailZombie: true, root: this.prisonNecromorphRoot, mixer: this.prisonNecromorphMixer, tiers: HIT_TIERS,
+        active: true, dead: false, hp: 1200, maxHp: 1200, speed: 2.30, dmg: 12, cd: 1.25, atkTimer: 0.4, attackPhase: 0, sx: 2.3, sz: 8.6
+      },
+      {
+        isJailZombie: true, root: this.zariaDancerRoot, mixer: this.zariaDancerMixer, tiers: SMALL_HIT_TIERS,
+        active: true, dead: false, hp: 900, maxHp: 900, speed: 2.15, dmg: 9, cd: 1.40, atkTimer: 0.8, attackPhase: 1.2, sx: -1.1, sz: 9.2
+      }
+    ];
+    for (const z of this.jailZombies) {
+      if (z.root) { z.root.position.set(z.sx, 0, z.sz); z.root.rotation.set(0, -Math.PI * 0.5, 0); }
+    }
+    this._emitZombieProgress();
+  }
+
+  _emitZombieProgress() {
+    let alive = 0, hpLeft = 0;
+    for (const z of this.jailZombies) { if (z.active) { alive++; hpLeft += z.hp; } }
+    this.onJailZombieProgress?.(this.jailZombies.length - alive, this.jailZombies.length, Math.ceil(hpLeft));
+    return alive;
+  }
+
+  resetBasementJails() {
+    this.jailsOpen = false;
+    for (const g of this.jailGates) { g.mesh.position.y = g.baseY; g.mesh.visible = true; }
+    this._centerGirls = [];
+    this.jailZombies = [];
+    if (this.prisonDancerRoot) { this.prisonDancerRoot.position.set(PRISON_DANCER_X, 0, PRISON_DANCER_Z); this.prisonDancerRoot.rotation.set(0, PRISON_DANCER_YAW, 0); }
+    if (this.zariaDancerRoot) { this.zariaDancerRoot.position.set(ZARIA_DANCER_X, 0, ZARIA_DANCER_Z); this.zariaDancerRoot.rotation.set(0, ZARIA_DANCER_YAW, 0); }
+    if (this.cellDancerRoot) { this.cellDancerRoot.position.set(CELL_DANCER_X, 0, CELL_DANCER_Z); this.cellDancerRoot.rotation.set(0, CELL_DANCER_YAW, 0); }
+    if (this.prisonNecromorphRoot) { this.prisonNecromorphRoot.position.set(PRISON_NECROMORPH_X, 0, PRISON_NECROMORPH_Z); this.prisonNecromorphRoot.rotation.set(0, PRISON_NECROMORPH_YAW, 0); }
+  }
+
+  raycastJailZombieHit(rayOrigin, rayDir, minDist = 0.25, maxDist = 68.0) {
+    if (this.activeStage !== 'basement' || !this.jailZombies.length) return null;
+    let best = maxDist, bestZ = null, headshot = false;
+    const { x: ox, y: oy, z: oz } = rayOrigin, { x: dx, y: dy, z: dz } = rayDir;
+    for (const z of this.jailZombies) {
+      if (!z.active || !z.root) continue;
+      const px = z.root.position.x, py = z.root.position.y, pz = z.root.position.z;
+      for (const [yOff, rSq, isHs] of z.tiers) {
+        const ocx = ox - px, ocy = oy - (py + yOff), ocz = oz - pz;
+        const b = ocx * dx + ocy * dy + ocz * dz;
+        const disc = b * b - (ocx * ocx + ocy * ocy + ocz * ocz - rSq);
+        if (disc < 0) continue;
+        const rt = Math.sqrt(disc);
+        let d = -b - rt;
+        if (d < minDist) d = -b + rt;
+        if (d >= minDist && d < best) { best = d; bestZ = z; headshot = isHs; }
+      }
+    }
+    if (!bestZ) return null;
+    this._zombieRayHit.zombie = bestZ;
+    this._zombieRayHit.distance = best;
+    this._zombieRayHit.isHeadshot = headshot;
+    this._zombieRayHit.hitPoint.set(ox + dx * best, oy + dy * best, oz + dz * best);
+    return this._zombieRayHit;
+  }
+
+  damageJailZombie(z, damage, isHeadshot = false) {
+    if (!z?.active) return { killed: false, isHeadshot: false };
+    z.hp = Math.max(0, z.hp - damage);
+    const killed = z.hp <= 0;
+    if (killed) {
+      z.active = false;
+      z.dead = true;
+      if (z.root) { z.root.rotation.x = -Math.PI * 0.48; z.root.position.y = 0.12; }
+    }
+    const alive = this._emitZombieProgress();
+    if (killed && alive === 0) this.onJailZombieKilled?.();
+    return { killed, isHeadshot };
+  }
+
+  updateBasementCharacters(dt, heroPos = null, onAttackHero = null) {
     if (this.activeStage !== 'basement') return;
+    this.portalMixer?.update(dt);
     this.prisonDancerMixer?.update(dt);
-    this.zariaDancerMixer?.update(dt);
-    this.layingDancerMixer?.update(dt);
+    this.cellDancerMixer?.update(dt);
+    if (!this.jailZombies[0]?.dead) this.prisonNecromorphMixer?.update(dt);
+    if (!this.jailZombies[1]?.dead) this.zariaDancerMixer?.update(dt);
+
+    if (!this.jailsOpen) return;
+    if (this._centerGirls.length && !this._centerGirls[0] && this.prisonDancerRoot) {
+      this._centerGirls = [this.prisonDancerRoot, this.cellDancerRoot];
+      this.prisonDancerRoot.position.set(0.35, 0, 4.9);
+      this.cellDancerRoot?.position.set(1.45, 0, 6.2);
+    }
+    if (this.jailZombies[0] && !this.jailZombies[0].root && this.prisonNecromorphRoot) {
+      this.jailZombies[0].root = this.prisonNecromorphRoot;
+      this.jailZombies[0].mixer = this.prisonNecromorphMixer;
+      this.jailZombies[1].root = this.zariaDancerRoot;
+      this.jailZombies[1].mixer = this.zariaDancerMixer;
+      for (const z of this.jailZombies) z.root?.position.set(z.sx, 0, z.sz);
+    }
+
+    if (!heroPos) return;
+    for (const gr of this._centerGirls) {
+      if (gr) gr.rotation.y = Math.atan2(heroPos.x - gr.position.x, heroPos.z - gr.position.z);
+    }
+
+    for (const z of this.jailZombies) {
+      const zr = z.root;
+      if (!z.active || !zr) continue;
+      z.atkTimer = Math.max(0, z.atkTimer - dt);
+      const dist = moveTowardActor(zr, heroPos.x, heroPos.z, z.speed, dt, this);
+      if (dist <= 1.25) {
+        z.attackPhase += dt * 8.0;
+        zr.position.y = Math.max(0, Math.sin(z.attackPhase) * 0.06);
+        if (z.atkTimer <= 0) {
+          z.atkTimer = z.cd;
+          onAttackHero?.(z.dmg);
+        }
+      } else {
+        zr.position.y = 0;
+      }
+    }
   }
 
   /**
@@ -730,6 +980,18 @@ export class UndergroundLab {
     const dx = pos.x - this.entrancePos.x;
     const dz = pos.z - this.entrancePos.z;
     return dx * dx + dz * dz <= 2.35 * 2.35 && Math.abs(pos.y - this.entrancePos.y) <= 2.2;
+  }
+
+  isAtBasementPortal(pos) {
+    if (!pos) return false;
+    const yaw = PERSIAN_BASEMENT_ENTRANCE.yaw || 0;
+    const dx = pos.x - this.entrancePos.x;
+    const dz = pos.z - this.entrancePos.z;
+    const cosY = Math.cos(yaw);
+    const sinY = Math.sin(yaw);
+    const lx = dx * cosY - dz * sinY;
+    const lz = dx * sinY + dz * cosY;
+    return Math.abs(lx) <= 0.72 && lz >= 0.72 && lz <= 1.38 && pos.y <= this.entrancePos.y - 0.72;
   }
 
   isNearBasementExit(pos) {
@@ -849,12 +1111,16 @@ export class UndergroundLab {
           const ox = currentPos.x + px * origins[oi];
           const oz = currentPos.z + pz * origins[oi];
           for (let hi = 0; hi < probeHeights.length; hi++) {
-            if (this.obstacleBVH.raycast(ox, currentPos.y + probeHeights[hi], oz, dx, 0, dz, 0, maxProbe, this._hit)) {
-              if (this._hit.distance < bestDist) {
-                bestDist = this._hit.distance;
-                bestNx = this._hit.nx;
-                bestNz = this._hit.nz;
-              }
+            const py = currentPos.y + probeHeights[hi];
+            if (this.obstacleBVH.raycast(ox, py, oz, dx, 0, dz, 0, maxProbe, this._hit) && this._hit.distance < bestDist) {
+              bestDist = this._hit.distance;
+              bestNx = this._hit.nx;
+              bestNz = this._hit.nz;
+            }
+            if (this.activeStage === 'basement' && !this.jailsOpen && this.closedJailGateBVH?.raycast(ox, py, oz, dx, 0, dz, 0, maxProbe, this._hit) && this._hit.distance < bestDist) {
+              bestDist = this._hit.distance;
+              bestNx = this._hit.nx;
+              bestNz = this._hit.nz;
             }
           }
         }

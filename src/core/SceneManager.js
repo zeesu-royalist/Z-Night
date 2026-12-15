@@ -188,9 +188,10 @@ export class SceneManager {
     const envScene = new THREE.Scene();
     envScene.background = new THREE.Color(0x98afc4);
 
-    // Rich sky-zenith -> pale horizon -> dark urban ground bounce for crisp PBR vehicle & glass reflections
+    // Photoreal procedural city-skyline + sunlit cloud HDR reflection cube (runs once at boot; zero per-frame cost)
     const skyMat = new THREE.ShaderMaterial({
       side: THREE.BackSide,
+      toneMapped: false,
       vertexShader: `
         varying vec3 vDir;
         void main() {
@@ -200,36 +201,52 @@ export class SceneManager {
       `,
       fragmentShader: `
         varying vec3 vDir;
+        float hash11(float p) { return fract(sin(p * 127.1) * 43758.5453); }
         void main() {
-          float y = vDir.y;
-          vec3 zenith = vec3(0.28, 0.46, 0.68);
-          vec3 horizon = vec3(0.84, 0.87, 0.90);
-          vec3 ground = vec3(0.22, 0.23, 0.25);
+          vec3 d = normalize(vDir);
+          float y = d.y;
+          float az = atan(d.z, d.x);
+
+          vec3 zenith = vec3(0.08, 0.24, 0.58);
+          vec3 midSky = vec3(0.24, 0.48, 0.84);
           vec3 col = y >= 0.0
-            ? mix(horizon, zenith, smoothstep(0.0, 0.65, y))
-            : mix(horizon * 0.72, ground, smoothstep(0.0, -0.32, y));
+            ? mix(midSky, zenith, smoothstep(0.0, 0.72, y))
+            : mix(vec3(0.06, 0.07, 0.09), vec3(0.02, 0.024, 0.03), smoothstep(0.0, -0.25, y));
+
+          // Sculpted sunlit clouds reflected smoothly along car roofs, hoods & windshields
+          if (y > 0.06) {
+            float cl = smoothstep(0.25, 0.88, sin(az * 3.0 + y * 5.0) * sin(d.x * 4.5 + d.z * 3.5) * 0.5 + 0.5);
+            col += vec3(1.55, 1.62, 1.75) * cl * smoothstep(0.08, 0.35, y) * (1.0 - smoothstep(0.55, 0.92, y));
+          }
+
+          // Stepped 360-deg skyscraper skyline silhouette so car doors & glass reflect real buildings
+          float bId = floor((az + 3.14159265) * 3.8);
+          float bH = 0.05 + 0.16 * hash11(bId);
+          if (y >= -0.02 && y < bH) {
+            float winLit = step(0.68, hash11(bId * 13.0 + floor(y * 42.0)));
+            vec3 bldg = mix(vec3(0.035, 0.045, 0.065), vec3(0.55, 0.62, 0.74), winLit * 0.45);
+            col = bldg;
+          }
+
+          // Razor-sharp street horizon & dual HDR sun/sky highlights
+          col += vec3(1.45, 1.54, 1.70) * exp(-abs(y) * 32.0);
+          float s1 = max(0.0, dot(d, normalize(vec3(0.45, 0.78, 0.56))));
+          float s2 = max(0.0, dot(d, normalize(vec3(-0.62, 0.54, -0.44))));
+          col += vec3(12.0, 11.2, 9.6) * pow(s1, 240.0) + vec3(1.5, 1.4, 1.2) * pow(s1, 18.0);
+          col += vec3(4.0, 4.5, 5.4) * pow(s2, 90.0);
           gl_FragColor = vec4(col, 1.0);
         }
       `
     });
-    const skyGeo = new THREE.SphereGeometry(20, 16, 12);
+    const skyGeo = new THREE.SphereGeometry(20, 64, 40);
     envScene.add(new THREE.Mesh(skyGeo, skyMat));
 
-    const sunDiscGeo = new THREE.CircleGeometry(2.8, 16);
-    const sunDiscMat = new THREE.MeshBasicMaterial({ color: 0xfff6e0, side: THREE.DoubleSide });
-    const sunDisc = new THREE.Mesh(sunDiscGeo, sunDiscMat);
-    sunDisc.position.set(8, 14, 10);
-    sunDisc.lookAt(0, 0, 0);
-    envScene.add(sunDisc);
-
-    this.envRenderTarget = pmrem.fromScene(envScene, 0.035);
+    this.envRenderTarget = pmrem.fromScene(envScene, 0);
     this.scene.environment = this.envRenderTarget.texture;
     this.scene.environmentIntensity = 0.88;
 
     skyGeo.dispose();
     skyMat.dispose();
-    sunDiscGeo.dispose();
-    sunDiscMat.dispose();
     pmrem.dispose();
   }
 

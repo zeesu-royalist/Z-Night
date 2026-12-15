@@ -22,7 +22,8 @@ export class CarManager {
     this.oceanSystem = null;
     this.maxAnisotropy = maxAnisotropy;
 
-    this.templates = []; // Extracted normalized car prototypes (19 total)
+    this.templates = []; // Extracted normalized car prototypes (25 total)
+    this._matCache = new Map();
     this.carScaleFactor = 0.82; // Proportional scale-down to match city streets & 0.68m Hero
     this.cars = [];      // Placed world vehicle instances
     this.carGrid = new Map(); // O(1) spatial hash grid (16m cells) for fast collision & prompt lookup
@@ -65,15 +66,16 @@ export class CarManager {
   init(assets) {
     const asphaltGltf = assets.get('cars_asphalt');
     const ladaGltf = assets.get('cars_lada');
-    const lowpolyGltf = assets.get('cars_lowpoly');
+    const passengerGltf = assets.get('cars_passenger');
 
     if (asphaltGltf) this._extractAsphaltPack(asphaltGltf.scene);
     if (ladaGltf) this._extractLadaPack(ladaGltf.scene);
-    if (lowpolyGltf) this._extractLowPolyPack(lowpolyGltf.scene);
+    if (passengerGltf) this._extractPassengerPack(passengerGltf.scene);
 
     console.log(`[CarManager] Extracted ${this.templates.length} unique vehicle templates from 3 GLB packs.`);
 
     this._scatterAcrossCity();
+    this._matCache.clear();
   }
 
   /**
@@ -187,38 +189,53 @@ export class CarManager {
   }
 
   /**
-   * Extract all 4 vehicles from low-poly_cars.glb.
+   * Extract all 10 vehicles from generic_passenger_car_pack.glb.
    */
-  _extractLowPolyPack(scene) {
+  _extractPassengerPack(scene) {
     scene.updateMatrixWorld(true);
-    const rootNode = this._findRootNode(scene);
+    const rootNode = scene.getObjectByName('PassengerCarPack') || scene;
 
-    const carNames = {
-      car1: { label: 'Street Coupe', width: 0.85, speed: 10.0, rot: Math.PI },
-      car2: { label: 'Compact Cruiser', width: 0.86, speed: 9.4, rot: Math.PI },
-      car3: { label: 'Fastback Sedan', width: 0.86, speed: 9.8, rot: Math.PI },
-      car4: { label: 'All-Terrain Pickup', width: 0.90, speed: 9.0, rot: Math.PI }
+    const carSpecs = {
+      car_compact: { label: 'City Compact', width: 0.82, speed: 9.6 },
+      car_coupe: { label: 'Touring Coupe', width: 0.86, speed: 10.8 },
+      car_hatchback: { label: 'Urban Hatchback', width: 0.84, speed: 9.8 },
+      car_minivan: { label: 'Family Minivan', width: 0.89, speed: 8.6 },
+      car_offroad: { label: 'Trail Offroader', width: 0.91, speed: 9.4 },
+      car_pickup: { label: 'Luxury Pickup', width: 0.93, speed: 9.0 },
+      car_sedan: { label: 'Executive Sedan', width: 0.86, speed: 10.2 },
+      car_sport: { label: 'GT Sport Coupe', width: 0.88, speed: 12.2 },
+      car_suv: { label: 'Rugged SUV', width: 0.92, speed: 9.4 },
+      car_wagon: { label: 'Estate Wagon', width: 0.87, speed: 9.6 }
+    };
+
+    const wheelMatcher = (name) => {
+      if (name.endsWith('_wheel_FL') || name.endsWith('_wheel_FR')) return 'front_steer';
+      if (name.endsWith('_wheel_RL') || name.endsWith('_wheel_RR')) return 'rear';
+      return null;
     };
 
     for (const child of rootNode.children) {
-      const meta = carNames[child.name];
+      const meta = carSpecs[child.name];
       if (!meta) continue;
 
       const wrapper = new THREE.Group();
-      wrapper.name = `lowpoly_${child.name}`;
+      wrapper.name = child.name;
       wrapper.add(child.clone(true));
 
       const template = this._normalizeCarTemplate({
-        id: `lowpoly_${child.name}`,
+        id: child.name,
         label: meta.label,
         rawGroup: wrapper,
         targetWidth: meta.width,
         topSpeed: meta.speed,
-        rotateY: meta.rot,
-        wheelMatcher: null // Single merged mesh
+        rotateY: 0,
+        wheelMatcher
       });
 
-      if (template) this.templates.push(template);
+      if (template) {
+        template.isRare = true;
+        this.templates.push(template);
+      }
     }
   }
 
@@ -276,17 +293,14 @@ export class CarManager {
       if (!node.isMesh || wheelNodeSet.has(node)) return;
       if (Array.isArray(node.material) || !node.geometry) return;
 
-      const mat = node.material;
-      if (mat.map && mat.map.anisotropy < this.maxAnisotropy) {
-        mat.map.anisotropy = this.maxAnisotropy;
-      }
-      // Give abandoned vehicles a slightly weathered dusty patina instead of glossy showroom plastic
-      if (typeof mat.roughness === 'number' && !node.name.toLowerCase().includes('glass')) {
-        mat.roughness = Math.max(mat.roughness, 0.44);
-      }
-      if ('clearcoat' in mat) {
-        mat.clearcoat = Math.min(mat.clearcoat || 0, 0.25);
-      }
+      const lower = node.name.toLowerCase();
+      const matKind = (lower.includes('glass') || lower.includes('window'))
+        ? 'glass'
+        : lower.includes('optics')
+          ? 'optics'
+          : 'body';
+      const mat = this._upgradeMat(node.material, matKind);
+      node.material = mat;
 
       let bucket = staticGroups.get(mat.uuid);
       if (!bucket) {
@@ -294,7 +308,6 @@ export class CarManager {
         staticGroups.set(mat.uuid, bucket);
       }
 
-      const lower = node.name.toLowerCase();
       if (lower.includes('paint') || lower.includes('chassis') || lower.includes('body') || lower.includes('material01')) {
         bucket.isBodyShadow = true;
       }
@@ -302,6 +315,11 @@ export class CarManager {
       bucket.geos.push(prepareCleanGeometry(node.geometry, node.matrixWorld));
       staticMeshesToRemove.push(node);
     });
+
+    // Sprung chassis container so body rolls, squats, and dives independently of road-planted wheels
+    const bodyPivot = new THREE.Group();
+    bodyPivot.name = '__chassisPivot';
+    root.add(bodyPivot);
 
     // Replace individual static sub-meshes with merged material batches
     if (staticGroups.size > 0 && staticMeshesToRemove.length > staticGroups.size) {
@@ -314,25 +332,27 @@ export class CarManager {
           const batchMesh = new THREE.Mesh(merged, bucket.material);
           batchMesh.castShadow = bucket.isBodyShadow;
           batchMesh.receiveShadow = true;
-          root.add(batchMesh);
+          bodyPivot.add(batchMesh);
         }
       }
     } else {
-      // Single-mesh car (e.g. low-poly): just configure shadow & anisotropy
+      // Single-mesh car (e.g. low-poly): attach to sprung chassis cleanly
       for (const m of staticMeshesToRemove) {
         m.castShadow = true;
         m.receiveShadow = true;
+        bodyPivot.attach(m);
       }
     }
 
     // Configure wheel meshes (no wheel castShadow overhead; merge multi-part sub-meshes per wheel)
     let wheelRadius = 0.16;
+    const wBox = new THREE.Box3();
+    const wCenter = new THREE.Vector3();
+    const wSize = new THREE.Vector3();
     const invWheelMat = new THREE.Matrix4();
     const relWheelMat = new THREE.Matrix4();
     for (const wt of wheelTargets) {
-      const wBox = new THREE.Box3().setFromObject(wt.node);
-      const wCenter = new THREE.Vector3();
-      const wSize = new THREE.Vector3();
+      wBox.setFromObject(wt.node);
       wBox.getCenter(wCenter);
       wBox.getSize(wSize);
       wheelRadius = Math.max(0.12, wSize.y * 0.5);
@@ -356,8 +376,10 @@ export class CarManager {
         sub.receiveShadow = true;
         if (Array.isArray(sub.material) || !sub.geometry) return;
         wheelPartCount++;
-        let b = wheelBuckets.get(sub.material.uuid);
-        if (!b) wheelBuckets.set(sub.material.uuid, (b = { material: sub.material, geos: [] }));
+        const wMat = this._upgradeMat(sub.material, 'wheel');
+        sub.material = wMat;
+        let b = wheelBuckets.get(wMat.uuid);
+        if (!b) wheelBuckets.set(wMat.uuid, (b = { material: wMat, geos: [] }));
         relWheelMat.multiplyMatrices(invWheelMat, sub.matrixWorld);
         b.geos.push(prepareCleanGeometry(sub.geometry, relWheelMat));
       });
@@ -387,7 +409,7 @@ export class CarManager {
     finalBox.getSize(finalSize);
 
     // Add soft under-chassis contact shadow so every parked car feels heavy on the road
-    const contactShadow = createContactShadowMesh(finalSize.x * 1.18, finalSize.z * 1.06, 0.72);
+    const contactShadow = createContactShadowMesh(finalSize.x * 1.18, finalSize.z * 1.06, 0.86);
     contactShadow.name = '__contactShadow';
     root.add(contactShadow);
 
@@ -408,6 +430,57 @@ export class CarManager {
   }
 
   /**
+   * Upgrade loaded glTF car materials to sharp automotive MeshPhysicalMaterial
+   * (crisp mirror wax clearcoat, deep saturated paint, reflective jet-black glass & optics).
+   */
+  _upgradeMat(srcMat, kind) {
+    if (!srcMat) return srcMat;
+    const key = `${srcMat.uuid}_${kind}`;
+    const cached = this._matCache.get(key);
+    if (cached) return cached;
+
+    if (srcMat.map && srcMat.map.anisotropy < this.maxAnisotropy) srcMat.map.anisotropy = this.maxAnisotropy;
+    if (srcMat.roughnessMap && srcMat.roughnessMap.anisotropy < this.maxAnisotropy) srcMat.roughnessMap.anisotropy = this.maxAnisotropy;
+
+    if (kind === 'wheel') {
+      srcMat.envMapIntensity = srcMat.roughnessMap ? 1.85 : 1.25;
+      if (!srcMat.roughnessMap && typeof srcMat.roughness === 'number') srcMat.roughness = Math.min(srcMat.roughness, 0.55);
+      this._matCache.set(key, srcMat);
+      return srcMat;
+    }
+
+    const isGlass = kind === 'glass';
+    const isOptics = kind === 'optics';
+    const phys = new THREE.MeshPhysicalMaterial({
+      name: srcMat.name,
+      color: isGlass ? new THREE.Color(0x03060b) : (srcMat.color ? srcMat.color.clone() : new THREE.Color(1, 1, 1)),
+      map: isGlass ? null : (srcMat.map || null),
+      normalMap: srcMat.normalMap || null,
+      roughnessMap: isGlass || isOptics ? null : (srcMat.roughnessMap || null),
+      metalnessMap: isGlass || isOptics ? null : (srcMat.metalnessMap || null),
+      emissive: isOptics ? new THREE.Color(0xffe6c8) : (srcMat.emissive ? srcMat.emissive.clone() : new THREE.Color(0, 0, 0)),
+      emissiveMap: isOptics ? (srcMat.map || null) : (srcMat.emissiveMap || null),
+      emissiveIntensity: isOptics ? 0.28 : (srcMat.emissiveIntensity ?? 1),
+      side: srcMat.side ?? THREE.FrontSide,
+      transparent: isGlass || Boolean(srcMat.transparent),
+      opacity: isGlass ? Math.max(srcMat.opacity ?? 0.82, 0.84) : (srcMat.opacity ?? 1),
+      metalness: isGlass ? 0.24 : isOptics ? 0.18 : (srcMat.metalnessMap ? 1.0 : Math.max(srcMat.metalness ?? 0.18, 0.22)),
+      roughness: isGlass ? 0.008 : isOptics ? 0.015 : (srcMat.roughnessMap ? 0.62 : 0.18),
+      clearcoat: 1.0,
+      clearcoatRoughness: isGlass ? 0.008 : isOptics ? 0.01 : 0.015,
+      ior: isGlass ? 1.55 : 1.62,
+      reflectivity: 1.0,
+      iridescence: isGlass || isOptics ? 0 : 0.16,
+      iridescenceIOR: 1.32,
+      envMapIntensity: isGlass ? 2.55 : isOptics ? 2.2 : 1.65
+    });
+    if (srcMat.normalScale) phys.normalScale.copy(srcMat.normalScale);
+
+    this._matCache.set(key, phys);
+    return phys;
+  }
+
+  /**
    * Procedurally scatter abandoned vehicles across city streets & parking lots
    * (inspired by I Am Legend), plus curated foreground avenue cars ahead of spawn.
    */
@@ -417,17 +490,12 @@ export class CarManager {
     const placements = [];
     const heroSpawn = this.city.getStreetSpawnPoint();
 
-    // 1. Curated I Am Legend main avenue cars visible ahead from spawn (x: -7..-68, z: ~3.2..4.4)
+    // 1. Curated sparse cars on Safe House road so the home street stays clean & easy to navigate
     const curatedSpots = [
-      { x: -7.5, z: 3.45, yawJitter: -0.14 },
-      { x: -14.2, z: 4.15, yawJitter: 0.12 },
-      { x: -21.5, z: 3.35, yawJitter: 0.18 },
-      { x: -29.0, z: 4.20, yawJitter: -0.22 },
-      { x: -37.5, z: 3.55, yawJitter: 0.12 },
-      { x: -46.0, z: 4.15, yawJitter: -0.20 },
-      { x: -55.0, z: 3.45, yawJitter: 0.25 },
-      { x: -64.5, z: 4.10, yawJitter: -0.15 },
-      { x: 7.2, z: 3.45, yawJitter: 0.18 }
+      { x: -13.0, z: 3.45, yawJitter: -0.14 },
+      { x: -32.0, z: 4.15, yawJitter: 0.16 },
+      { x: -53.0, z: 3.55, yawJitter: -0.18 },
+      { x: 14.0, z: 3.65, yawJitter: 0.14 }
     ];
 
     for (const s of curatedSpots) {
@@ -463,8 +531,12 @@ export class CarManager {
           const dxHero = x - heroSpawn.x;
           const dzHero = z - heroSpawn.z;
           if (dxHero * dxHero + dzHero * dzHero < 20) continue;
+          // Keep the road directly adjacent to Hero's Safe House uncrowded (only curated sparse spots)
+          if (x >= -65 && x <= 26 && Math.abs(z - heroSpawn.z) < 11) continue;
           if (this.city.isIslandPoint?.(x, z)) continue;
           if (this.city.isExpansionPoint?.(x, z)) continue;
+          // Keep Lakeside mountains and extended coastal slopes completely free of abandoned cars
+          if (x >= 218 && x <= 468 && z >= 475 && z <= 645) continue;
           const groundY = this.city.getGroundHeight(x, z, 80);
           if (groundY !== null && this._isSpotClear(x, groundY, z, 0.90)) {
             list.push({ x, y: groundY, z });
@@ -495,7 +567,6 @@ export class CarManager {
     const coreCandidates = collectTier(coreBox.minX, coreBox.maxX, coreBox.minZ, coreBox.maxZ, 5.8, false);
     const outerCandidates = collectTier(minX, maxX, minZ, maxZ, 9.0, true);
     const indSparse = collectSparseExpansion('industrial', 2);
-    const lakesideSparse = collectSparseExpansion('lakeside', 2);
     const persianSparse = collectSparseExpansion('persian', 2);
 
     // Off-road scatter inside Casa City: pack cars INSIDE built-up city blocks (w >= 2 walls), keep beach/outer grass sparse
@@ -508,23 +579,23 @@ export class CarManager {
       const sinY = Math.sin(yaw);
       const cosY = Math.cos(yaw);
 
-      // 8-point rectangular obstacle clearance (bumper + cabin height)
+      // 8-direction scalar obstacle clearance (zero array allocations per grid probe)
       if (bvh) {
-        const checks = [
-          [sinY, cosY, padL], [-sinY, -cosY, padL],
-          [cosY, -sinY, padW], [-cosY, sinY, padW],
-          [cosY * padW + sinY * padL, -sinY * padW + cosY * padL, Math.hypot(padW, padL)],
-          [-cosY * padW + sinY * padL, sinY * padW + cosY * padL, Math.hypot(padW, padL)],
-          [cosY * padW - sinY * padL, -sinY * padW - cosY * padL, Math.hypot(padW, padL)],
-          [-cosY * padW - sinY * padL, sinY * padW - cosY * padL, Math.hypot(padW, padL)]
-        ];
-        for (let i = 0; i < checks.length; i++) {
-          const [vx, vz, dist] = checks[i];
+        const diagDist = Math.hypot(padW, padL);
+        const testRay = (vx, vz, dist) => {
           const nx = vx / dist;
           const nz = vz / dist;
-          if (bvh.raycast(x, gy + 0.35, z, nx, 0, nz, 0, dist, this._hit)) return false;
-          if (bvh.raycast(x, gy + 0.80, z, nx, 0, nz, 0, dist, this._hit)) return false;
-        }
+          return bvh.raycast(x, gy + 0.35, z, nx, 0, nz, 0, dist, this._hit) ||
+                 bvh.raycast(x, gy + 0.80, z, nx, 0, nz, 0, dist, this._hit);
+        };
+        if (
+          testRay(sinY, cosY, padL) || testRay(-sinY, -cosY, padL) ||
+          testRay(cosY, -sinY, padW) || testRay(-cosY, sinY, padW) ||
+          testRay(cosY * padW + sinY * padL, -sinY * padW + cosY * padL, diagDist) ||
+          testRay(-cosY * padW + sinY * padL, sinY * padW + cosY * padL, diagDist) ||
+          testRay(cosY * padW - sinY * padL, -sinY * padW - cosY * padL, diagDist) ||
+          testRay(-cosY * padW - sinY * padL, sinY * padW - cosY * padL, diagDist)
+        ) return false;
       }
 
       // Rectangular road avoidance (0 overlap on Casa narrow streets)
@@ -616,7 +687,7 @@ export class CarManager {
     const coreQuota = 660;
     const occGrid = new Map();
     const occCell = 6;
-    const occKey = (x, z) => ((Math.floor(x / occCell) + 512) & 0x3ff) | (((Math.floor(z / occCell) + 512) & 0x3ff) << 10);
+    const occKey = (x, z) => this._cellKey(Math.floor(x / occCell), Math.floor(z / occCell));
 
     for (let i = 0; i < placements.length; i++) {
       const k = occKey(placements[i].x, placements[i].z);
@@ -634,7 +705,7 @@ export class CarManager {
 
         for (let ox = -1; ox <= 1 && !tooClose; ox++) {
           for (let oz = -1; oz <= 1 && !tooClose; oz++) {
-            const bucket = occGrid.get(((cx + ox + 512) & 0x3ff) | (((cz + oz + 512) & 0x3ff) << 10));
+            const bucket = occGrid.get(this._cellKey(cx + ox, cz + oz));
             if (!bucket) continue;
             for (let i = 0; i < bucket.length; i++) {
               const p = bucket[i];
@@ -676,28 +747,37 @@ export class CarManager {
     placeCandidates(coreCandidates, coreQuota, 3.85 * 3.85);
     placeCandidates(outerCandidates, maxTotalCars, 4.6 * 4.6);
     placeCandidates(coreCandidates, maxTotalCars, 3.85 * 3.85);
-    // Sprinkle only 2 rare vehicles per new expansion district ("bohot bohot kam cars")
+    // Sprinkle only 2 rare vehicles per drivable expansion district (none on Lakeside mountains)
     placeCandidates(indSparse, maxTotalCars + 2, 34 * 34);
-    placeCandidates(lakesideSparse, maxTotalCars + 4, 34 * 34);
-    placeCandidates(persianSparse, maxTotalCars + 6, 34 * 34);
+    placeCandidates(persianSparse, maxTotalCars + 4, 34 * 34);
     // Pack abandoned vehicles densely INSIDE Casa City blocks, lightly along outer edges, and keep beachside sparse (~22)
     placeCandidates(casaInner, placements.length + 340, 4.4 * 4.4);
     placeCandidates(casaEdge, placements.length + 45, 13 * 13);
     placeCandidates(casaBeach, placements.length + 22, 26 * 26);
 
-    // Shuffle template order so all 19 distinct cars appear across the city
-    const order = this.templates.map((_, idx) => idx);
-    for (let i = order.length - 1; i > 0; i--) {
-      const j = Math.floor(this._rand() * (i + 1));
-      [order[i], order[j]] = [order[j], order[i]];
+    // Build weighted deck: keep Asphalt/Lada street cars common (~86%) and scenic passenger pack moderately rare (~14%)
+    const order = [];
+    const commonOrder = [];
+    for (let idx = 0; idx < this.templates.length; idx++) {
+      const tpl = this.templates[idx];
+      const copies = tpl.isRare ? 1 : 4;
+      for (let k = 0; k < copies; k++) order.push(idx);
+      if (!tpl.isRare) commonOrder.push(idx);
     }
+    shuffle(order);
+    shuffle(commonOrder);
     const compactOrder = order.filter((idx) => this.templates[idx].length <= 2.40);
     const compactPool = compactOrder.length ? compactOrder : order;
+    const commonPool = commonOrder.length ? commonOrder : order;
+    const starterAvoidSq = 28 * 28;
 
     for (let i = 0; i < placements.length; i++) {
       const spot = placements[i];
-      const tplIdx = spot.compactOnly ? compactPool[i % compactPool.length] : order[i % order.length];
-      const tpl = this.templates[tplIdx];
+      const dxH = spot.x - heroSpawn.x;
+      const dzH = spot.z - heroSpawn.z;
+      const nearSpawn = dxH * dxH + dzH * dzH < starterAvoidSq;
+      const pool = nearSpawn ? commonPool : (spot.compactOnly ? compactPool : order);
+      const tpl = this.templates[pool[i % pool.length]];
       // Clamp swerve angle on long vehicles (bus/limo/trucks) so they stay inside street lanes
       let yaw = spot.yaw;
       if (tpl.length > 2.8) {
@@ -751,13 +831,15 @@ export class CarManager {
     const group = tpl.templateGroup.clone(true);
     group.position.set(x, y, z);
 
-    // Collect spin, steer, shadow, and contact-shadow references once on spawn
+    // Collect spin, steer, chassis, shadow, and contact-shadow references once on spawn
     const spinPivots = [];
     const steerPivots = [];
     const shadowMeshes = [];
+    let chassisPivot = null;
     let contactShadow = null;
     group.traverse((n) => {
-      if (n.name === '__spinWheel') spinPivots.push(n);
+      if (n.name === '__chassisPivot') chassisPivot = n;
+      else if (n.name === '__spinWheel') spinPivots.push(n);
       else if (n.name === '__steerWheel') steerPivots.push(n);
       else if (n.name === '__contactShadow') contactShadow = n;
       else if (n.isMesh && n.castShadow) shadowMeshes.push(n);
@@ -767,6 +849,7 @@ export class CarManager {
       id: `car_${this.cars.length}`,
       label: tpl.label,
       group,
+      chassisPivot,
       spinPivots,
       steerPivots,
       shadowMeshes,
@@ -778,6 +861,13 @@ export class CarManager {
       yaw,
       speed: 0,
       steerAngle: 0,
+      rollAngle: 0,
+      rollVel: 0,
+      pitchAngle: 0,
+      pitchVel: 0,
+      bounceY: 0,
+      bounceVel: 0,
+      lastGroundY: y,
       wheelRadius: tpl.wheelRadius,
       halfLength: tpl.halfLength,
       halfWidth: tpl.halfWidth,
@@ -785,7 +875,7 @@ export class CarManager {
       topSpeed: tpl.topSpeed,
       accel: tpl.accel,
       isDriven: false,
-      smoothSlopeQuat: new THREE.Quaternion()
+      smoothSlopeQuat: null
     };
 
     this._alignCarToSlope(car, 0);
@@ -796,15 +886,13 @@ export class CarManager {
     this.cars.push(car);
   }
 
-  _carCellKey(x, z) {
-    const cx = Math.floor(x / this.carCellSize) + 512;
-    const cz = Math.floor(z / this.carCellSize) + 512;
-    return (cx & 0x3ff) | ((cz & 0x3ff) << 10);
+  _cellKey(cx, cz) {
+    return ((cx + 512) & 0x3ff) | (((cz + 512) & 0x3ff) << 10);
   }
 
   _updateCarGridCell(car) {
     const pos = car.group.position;
-    const newKey = this._carCellKey(pos.x, pos.z);
+    const newKey = this._cellKey(Math.floor(pos.x / this.carCellSize), Math.floor(pos.z / this.carCellSize));
     if (car.gridKey === newKey && this.carGrid.has(newKey)) return;
 
     if (car.gridKey) {
@@ -887,12 +975,12 @@ export class CarManager {
     this._slopeQuat.setFromUnitVectors(this._up, this._slopeNormal);
 
     if (dt > 0) {
+      if (!car.smoothSlopeQuat) car.smoothSlopeQuat = new THREE.Quaternion().copy(this._slopeQuat);
       car.smoothSlopeQuat.slerp(this._slopeQuat, 1 - Math.exp(-7.5 * dt));
+      car.group.quaternion.multiplyQuaternions(car.smoothSlopeQuat, this._yawQuat);
     } else {
-      car.smoothSlopeQuat.copy(this._slopeQuat);
+      car.group.quaternion.multiplyQuaternions(this._slopeQuat, this._yawQuat);
     }
-
-    car.group.quaternion.multiplyQuaternions(car.smoothSlopeQuat, this._yawQuat);
   }
 
   /**
@@ -907,8 +995,7 @@ export class CarManager {
 
     for (let ox = -1; ox <= 1; ox++) {
       for (let oz = -1; oz <= 1; oz++) {
-        const key = ((cx + ox + 512) & 0x3ff) | (((cz + oz + 512) & 0x3ff) << 10);
-        const bucket = this.carGrid.get(key);
+        const bucket = this.carGrid.get(this._cellKey(cx + ox, cz + oz));
         if (!bucket) continue;
 
         for (let i = 0; i < bucket.length; i++) {
@@ -940,6 +1027,7 @@ export class CarManager {
 
     const car = this.nearestCar;
     car.isDriven = true;
+    car.lastGroundY = car.group.position.y;
     this._freezeCarMatrices(car, false);
     this.activeCar = car;
     this.nearestCar = null;
@@ -956,7 +1044,11 @@ export class CarManager {
     if (!this.activeCar) return false;
 
     const car = this.activeCar;
-    car.speed = 0;
+    car.speed = car.rollAngle = car.rollVel = car.pitchAngle = car.pitchVel = car.bounceY = car.bounceVel = 0;
+    if (car.chassisPivot) {
+      car.chassisPivot.position.set(0, 0, 0);
+      car.chassisPivot.rotation.set(0, 0, 0);
+    }
     car.isDriven = false;
     this._freezeCarMatrices(car, true);
     this.activeCar = null;
@@ -1050,8 +1142,7 @@ export class CarManager {
 
     for (let ox = -1; ox <= 1; ox++) {
       for (let oz = -1; oz <= 1; oz++) {
-        const key = ((cx + ox + 512) & 0x3ff) | (((cz + oz + 512) & 0x3ff) << 10);
-        const bucket = this.carGrid.get(key);
+        const bucket = this.carGrid.get(this._cellKey(cx + ox, cz + oz));
         if (!bucket) continue;
         for (let i = 0; i < bucket.length; i++) {
           const car = bucket[i];
@@ -1082,6 +1173,7 @@ export class CarManager {
 
     const throttle = (ctrl.forward ? 1 : 0) - (ctrl.backward ? 1 : 0);
     const steerInput = (ctrl.left ? 1 : 0) - (ctrl.right ? 1 : 0);
+    const prevSpeed = car.speed;
 
     // Acceleration, reverse & rolling friction
     if (ctrl.brake) {
@@ -1099,16 +1191,27 @@ export class CarManager {
       car.speed = 0;
     }
 
-    // Smooth steering angle & speed-sensitive turning
-    const targetSteer = steerInput * 0.52;
+    // Speed-progressive steering & dynamic 2nd-order suspension (corner roll, accel squat, brake dive)
+    const absSpeed = Math.abs(car.speed);
+    const speedRatio = Math.min(1, absSpeed / Math.max(1, car.topSpeed * 0.78));
+    const targetSteer = steerInput * 0.52 * (1 - speedRatio * 0.30);
     car.steerAngle = THREE.MathUtils.lerp(car.steerAngle, targetSteer, 1 - Math.exp(-10 * dt));
 
-    const speedFactor = Math.min(1, Math.abs(car.speed) / 2.0);
+    const speedFactor = Math.min(1, absSpeed / 2.0);
     const dirSign = car.speed >= 0 ? 1 : -1;
-    if (Math.abs(car.speed) > 0.05) {
+    if (absSpeed > 0.05) {
       car.yaw += car.steerAngle * 3.2 * speedFactor * dirSign * dt;
       car.yaw = Math.atan2(Math.sin(car.yaw), Math.cos(car.yaw));
     }
+
+    const simDt = Math.min(dt, 0.04);
+    const accelDelta = dt > 1e-4 ? THREE.MathUtils.clamp((car.speed - prevSpeed) / (car.accel * dt), -1.35, 1.35) : 0;
+    const latRoll = absSpeed > 0.35 ? steerInput * 0.056 * (0.35 + speedRatio * 0.65) * dirSign : 0;
+    const longPitch = (ctrl.brake && absSpeed > 0.4) ? 0.050 : -accelDelta * (throttle > 0 ? 0.042 : 0.032);
+    car.rollVel += ((latRoll - car.rollAngle) * 68.0 - car.rollVel * 10.5) * simDt;
+    car.rollAngle += car.rollVel * simDt;
+    car.pitchVel += ((longPitch - car.pitchAngle) * 74.0 - car.pitchVel * 11.0) * simDt;
+    car.pitchAngle += car.pitchVel * simDt;
 
     // Move along car heading with building wall-sliding + other car collisions
     const moveDist = car.speed * dt;
@@ -1194,6 +1297,19 @@ export class CarManager {
         car.group.position.y = yCenter;
       }
       this._alignCarToSlope(car, dt, yFront, yRear);
+    }
+
+    // Curb/bump vertical shock travel & sprung chassis sync (wheels stay planted on road)
+    const groundDeltaY = (car.lastGroundY !== null && yCenter !== null)
+      ? THREE.MathUtils.clamp(yCenter - car.lastGroundY, -0.18, 0.18)
+      : 0;
+    if (yCenter !== null) car.lastGroundY = yCenter;
+    const brakeDrop = (ctrl.brake && absSpeed > 0.4) ? -0.012 : 0;
+    car.bounceVel += (-groundDeltaY * 3.6 + (brakeDrop - car.bounceY) * 120.0 - car.bounceVel * 13.0) * simDt;
+    car.bounceY = THREE.MathUtils.clamp(car.bounceY + car.bounceVel * simDt, -0.026, 0.026);
+    if (car.chassisPivot) {
+      car.chassisPivot.position.y = car.bounceY;
+      car.chassisPivot.rotation.set(car.pitchAngle, 0, car.rollAngle);
     }
 
     // Spin wheels & steer front wheels
@@ -1295,6 +1411,7 @@ export class CarManager {
     }
     this.cars = [];
     this.carGrid.clear();
+    this._matCache.clear();
     this.templates = [];
     this.activeCar = null;
     this.nearestCar = null;

@@ -209,16 +209,243 @@ html.force-landscape #game-viewport {
   font-family: inherit;
 }
 
-/* Bottom status bar */
+/* Bottom status bar (positioned cleanly right above bottom-left GTA radar minimap) */
 .bottom-bar {
   position: absolute;
-  bottom: 20px;
-  left: 28px;
+  bottom: 144px;
+  left: 18px;
   display: flex;
   gap: 16px;
   font-family: var(--font-mono);
   font-size: 11px;
   color: var(--color-text-muted);
+}
+
+/* GTA-Style Bottom-Left 3D Perspective Minimap Radar */
+.minimap-wrap {
+  position: absolute;
+  bottom: 18px;
+  left: 18px;
+  width: 188px;
+  height: 118px;
+  background: #324559;
+  border: 2px solid #0b0e13;
+  border-radius: 3px;
+  overflow: hidden;
+  z-index: 32;
+  pointer-events: auto;
+  cursor: pointer;
+}
+
+.minimap-wrap:hover {
+  border-color: rgba(230, 162, 60, 0.75);
+}
+
+.minimap-wrap.hidden,
+.minimap-img.hidden,
+.minimap-pin.hidden,
+.minimap-poi.hidden,
+.minimap-interior.hidden {
+  display: none;
+}
+
+.minimap-img {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 384px;
+  height: 384px;
+  transform-origin: 0 0;
+  will-change: transform;
+  pointer-events: none;
+}
+
+.minimap-interior {
+  position: absolute;
+  inset: 0;
+  background: #181c22;
+  color: #94a3b8;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding-bottom: 24px;
+  pointer-events: none;
+}
+
+.minimap-arrow {
+  position: absolute;
+  left: 50%;
+  top: 68%;
+  transform: translate3d(-50%, -50%, 0);
+  pointer-events: none;
+  z-index: 2;
+}
+
+.minimap-pin,
+.minimap-poi {
+  position: absolute;
+  left: 0;
+  top: 0;
+  pointer-events: none;
+  z-index: 2;
+}
+
+.minimap-compass {
+  position: absolute;
+  bottom: 5px;
+  left: 6px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: #090b10;
+  border: 1.5px solid rgba(255, 255, 255, 0.68);
+  color: #ffffff;
+  font-size: 8px;
+  font-weight: 900;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  z-index: 2;
+}
+
+.minimap-waypoint-pill {
+  position: absolute;
+  top: 5px;
+  right: 6px;
+  background: rgba(9, 12, 18, 0.85);
+  border: 1px solid rgba(217, 70, 239, 0.65);
+  border-radius: 3px;
+  padding: 2px 6px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  color: #f5d0fe;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  pointer-events: none;
+}
+
+.minimap-waypoint-pill.hidden {
+  display: none;
+}
+
+.minimap-waypoint-pill .mw-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #e879f9;
+  box-shadow: 0 0 6px #e879f9;
+}
+
+.minimap-key-hint {
+  position: absolute;
+  bottom: 5px;
+  right: 6px;
+  background: rgba(9, 12, 18, 0.78);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 3px;
+  padding: 1px 5px;
+  font-family: var(--font-mono);
+  font-size: 9px;
+  color: rgba(226, 232, 240, 0.85);
+  pointer-events: none;
+}
+
+.minimap-key-hint kbd {
+  color: var(--color-primary);
+  font-weight: 700;
+}
+
+/* Interactive Full-Screen World Map & Waypoint Marking Modal */
+.worldmap-modal {
+  position: absolute;
+  inset: 0;
+  z-index: 65;
+  background: rgba(6, 9, 14, 0.92);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  pointer-events: auto;
+}
+
+.worldmap-modal.hidden {
+  display: none;
+}
+
+.worldmap-chrome {
+  width: min(920px, 94%);
+  height: min(680px, 88%);
+  background: #0d1117;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-radius: 6px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.worldmap-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 14px;
+  background: #090c11;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.12);
+}
+
+.worldmap-title {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 1px;
+  color: var(--color-primary);
+}
+
+.worldmap-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.map-btn {
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-radius: 4px;
+  padding: 5px 10px;
+  color: #e2e8f0;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.map-btn:hover {
+  background: rgba(255, 255, 255, 0.16);
+}
+
+.map-btn-close {
+  background: rgba(239, 68, 68, 0.22);
+  border-color: rgba(248, 113, 113, 0.55);
+  color: #fecaca;
+}
+
+.worldmap-canvas-wrap {
+  flex: 1;
+  min-height: 0;
+  background: #324559;
+}
+
+#worldmap-canvas {
+  width: 100%;
+  height: 100%;
+  display: block;
+  cursor: crosshair;
 }
 
 .bottom-pill {
@@ -1286,7 +1513,7 @@ html.force-landscape #game-viewport {
   .debug-panel {
     display: none;
     top: calc(max(10px, env(safe-area-inset-top)) + 34px);
-    right: max(12px, env(safe-area-inset-right));
+    right: calc(max(12px, env(safe-area-inset-right)) + 136px);
     min-width: 162px;
     padding: 8px 10px;
     gap: 4px;
@@ -1308,8 +1535,22 @@ html.force-landscape #game-viewport {
     display: none;
   }
 
+  .minimap-wrap {
+    top: max(10px, env(safe-area-inset-top));
+    right: max(12px, env(safe-area-inset-right));
+    bottom: auto;
+    left: auto;
+    width: 128px;
+    height: 80px;
+  }
+
+  .minimap-key-hint {
+    font-size: 8px;
+    padding: 1px 4px;
+  }
+
   .weapon-hud {
-    top: calc(max(10px, env(safe-area-inset-top)) + 36px);
+    top: calc(max(10px, env(safe-area-inset-top)) + 86px);
     right: max(12px, env(safe-area-inset-right));
     bottom: auto;
     min-width: 124px;
@@ -1398,11 +1639,11 @@ html.force-landscape #game-viewport {
   opacity: 0.35;
 }
 
-/* Top-Right Compact Stats Button */
+/* Top-Right Compact Stats Button (left of mobile top-right minimap) */
 .mc-stats-btn {
   position: absolute;
   top: max(10px, env(safe-area-inset-top));
-  right: max(14px, env(safe-area-inset-right));
+  right: calc(max(12px, env(safe-area-inset-right)) + 136px);
   flex-direction: row;
   padding: 5px 10px;
   border-radius: 999px;

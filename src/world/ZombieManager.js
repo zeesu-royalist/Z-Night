@@ -2,8 +2,8 @@ import * as THREE from 'three';
 import { clone as skeletonClone } from 'three/examples/jsm/utils/SkeletonUtils.js';
 
 // Pool & horde cap: zombies knocked by vehicles lie flat temporarily then revive cleanly
-const POOL_SIZE = 24;
-const MAX_ALIVE_NIGHT = 22;
+const POOL_SIZE = 12;
+const MAX_ALIVE_NIGHT = 10;
 const MIN_SPAWN_RADIUS = 9.0;
 const MAX_SPAWN_RADIUS = 26.0;
 const DESPAWN_RADIUS = 42.0;
@@ -367,6 +367,7 @@ export class ZombieManager {
     heroMoving = false,
     heroSprinting = false,
     inVehicle = false,
+    inBike = false,
     carPos = null,
     carSpeed = 0,
     carYaw = 0,
@@ -396,14 +397,14 @@ export class ZombieManager {
       return;
     }
 
-    // 1. Spawn initial horde immediately on Nightfall (never on/around Safe Sanctuary Island)
-    const desiredCount = Math.min(MAX_ALIVE_NIGHT, Math.round(18 + 4 * nightFactor));
+    // 1. Spawn moderate night horde on Nightfall (never on/around Safe Sanctuary Island)
+    const desiredCount = Math.min(MAX_ALIVE_NIGHT, Math.round(7 + 3 * nightFactor));
     if (justBecameNight) this.spawnCooldown = 0;
     this.spawnCooldown -= clampedDt;
     if (!heroOnIsland && this.spawnCooldown <= 0 && this._activeCount < desiredCount) {
-      const batch = justBecameNight ? Math.min(12, desiredCount) : Math.min(6, desiredCount - this._activeCount);
+      const batch = justBecameNight ? Math.min(5, desiredCount) : Math.min(3, desiredCount - this._activeCount);
       const spawned = this._spawnWave(focusPos, batch);
-      this.spawnCooldown = spawned > 0 ? 0.12 : 0.22;
+      this.spawnCooldown = spawned > 0 ? 1.1 : 0.6;
     }
 
     // 2. Hero noise/detection radius & car impact constants
@@ -416,7 +417,7 @@ export class ZombieManager {
       heroNoiseRadius = 17.5;
     }
 
-    const carBodyRadius = Math.max(0.95, carRadius * 0.92);
+    const carBodyRadius = Math.max(inBike ? 0.65 : 0.95, carRadius * 0.92);
     const attackReach = inVehicle ? (carBodyRadius + 0.38) : 0.60;
     const speedMag = Math.abs(carSpeed);
     const moveDirSign = carSpeed >= 0 ? 1 : -1;
@@ -486,9 +487,9 @@ export class ZombieManager {
         z.yaw = lerpAngle(z.yaw, Math.atan2(dx, dz), Math.min(1, clampedDt * 12));
 
         if (z.attackCooldown <= 0) {
-          z.attackCooldown = inVehicle ? 1.55 : 1.45;
+          z.attackCooldown = inBike ? 2.15 : (inVehicle ? 1.55 : 1.45);
           z.attackAnimTimer = 0.42;
-          if (!inVehicle && onAttackHero) onAttackHero(9, z);
+          if ((!inVehicle || inBike) && onAttackHero) onAttackHero(inBike ? 5 : 9, z);
         }
       } else if (sensesHero) {
         z.state = 'chase';

@@ -10,12 +10,12 @@ const RESIDENT_CULL_DIST_SQ = 52.0 * 52.0;
 const RESIDENT_TALK_RADIUS_SQ = 2.6 * 2.6;
 const RESIDENT_RESET_RADIUS_SQ = 6.2 * 6.2;
 
-// Compact, 1:1 Hero-matched Sanctuary Island behind City East (snug green apron + ocean margin inside bounds)
+// Compact, tightly unified Sanctuary Island behind City East (snug green apron + ocean margin inside bounds)
 const ISLAND_BOUNDS = {
-  minX: 389,
-  maxX: 422,
-  minZ: -14.5,
-  maxZ: 14.5
+  minX: 391.0,
+  maxX: 417.0,
+  minZ: -10.0,
+  maxZ: 15.5
 };
 
 const ISLAND_CENTER = {
@@ -23,20 +23,21 @@ const ISLAND_CENTER = {
   z: (ISLAND_BOUNDS.minZ + ISLAND_BOUNDS.maxZ) * 0.5
 };
 
-// Engine uses 0.38x real-world meter scale (Hero.targetHeight = 0.68 for a 1.75m human, bikes = 0.90).
-// 0.38x matches cabin doorways, fences, pickup truck & props 1:1 to our 0.68 SWAT Hero!
-const DIORAMA_1_POS = { x: 400.5, y: 0.40, z: 2.2, yaw: 0.40, scale: 0.38 };
-const DIORAMA_2_POS = { x: 409.0, y: 0.32, z: -2.0, yaw: -2.60, scale: 0.38 };
+// Engine uses 0.36–0.38x real-world meter scale (Hero.targetHeight = 0.68 for a 1.75m human, bikes = 0.90).
+// Nest all 3 dioramas snugly edge-to-edge so they read as one connected forest sanctuary compound.
+const DIORAMA_1_POS = { x: 400.2, y: 0.40, z: 0.4, yaw: 0.40, scale: 0.38 };
+const DIORAMA_2_POS = { x: 405.8, y: 0.24, z: -1.3, yaw: -2.60, scale: 0.38 };
+const DIORAMA_3_POS = { x: 404.0, y: 0.14, z: 5.2, yaw: -Math.PI * 0.5, scale: 0.36 };
 
 /**
  * IslandManager
- * Unites `dae_diorama_-_forest_loner.glb` and `forest_loner_-_dae.glb` into a compact,
- * human-scale Sanctuary Island behind City East with OceanSystem beaches & waves on all sides.
+ * Unites the three forest diorama settlements seamlessly into one compact,
+ * human-scale Sanctuary Island behind City East with OceanSystem waves on all sides.
  */
 export class IslandManager {
   /**
    * @param {THREE.Scene} scene
-   * @param {object} assets - { d1: gltf, d2: gltf }
+   * @param {object} assets - { d1: gltf, d2: gltf, d3: gltf }
    * @param {number} [maxAnisotropy=4]
    */
   constructor(scene, assets, maxAnisotropy = 4) {
@@ -68,6 +69,9 @@ export class IslandManager {
     if (assets?.d2?.scene) {
       this._mountDiorama(assets.d2.scene, DIORAMA_2_POS, 'IslandDiorama2');
     }
+    if (assets?.d3?.scene) {
+      this._mountDiorama(assets.d3.scene, DIORAMA_3_POS, 'IslandDiorama3');
+    }
 
     this.group.updateMatrixWorld(true);
     for (let i = 0; i < this.groundMeshes.length; i++) {
@@ -86,28 +90,28 @@ export class IslandManager {
     canvas.height = size;
     const ctx = canvas.getContext('2d');
 
-    // Compact 128x128 high-value grain so texture * vertexColor preserves sunny grass & sand
-    ctx.fillStyle = '#dde0cf';
+    // Rich 128x128 forest moss & turf grain so terrain blends naturally with dioramas
+    ctx.fillStyle = '#c8ceb8';
     ctx.fillRect(0, 0, size, size);
-    for (let i = 0; i < 1400; i++) {
+    for (let i = 0; i < 2200; i++) {
       const x = (((Math.sin(i * 12.9898) * 43758.5453) % 1) + 1) % 1 * size;
       const y = (((Math.sin(i * 78.233) * 24634.6345) % 1) + 1) % 1 * size;
       const t = i % 4;
       ctx.fillStyle =
         t === 0
-          ? 'rgba(182,192,158,0.45)'
+          ? 'rgba(130,148,96,0.48)'
           : t === 1
-            ? 'rgba(218,210,184,0.42)'
+            ? 'rgba(182,174,140,0.44)'
             : t === 2
-              ? 'rgba(164,160,142,0.34)'
-              : 'rgba(235,230,212,0.35)';
-      ctx.fillRect(x, y, 1 + (i % 2), 1 + (i % 2));
+              ? 'rgba(98,112,72,0.42)'
+              : 'rgba(210,208,186,0.34)';
+      ctx.fillRect(x, y, 1 + (i % 2), 2 + (i % 2));
     }
 
     const tex = new THREE.CanvasTexture(canvas);
     tex.wrapS = THREE.RepeatWrapping;
     tex.wrapT = THREE.RepeatWrapping;
-    tex.repeat.set(16, 16);
+    tex.repeat.set(22, 22);
     tex.colorSpace = THREE.SRGBColorSpace;
     tex.anisotropy = Math.min(2, this.maxAnisotropy);
     this._proceduralTex.push(tex);
@@ -115,14 +119,14 @@ export class IslandManager {
   }
 
   _buildIslandTerrain() {
-    const gridN = 52;
+    const gridN = 40;
     const spanX = ISLAND_BOUNDS.maxX - ISLAND_BOUNDS.minX;
     const spanZ = ISLAND_BOUNDS.maxZ - ISLAND_BOUNDS.minZ;
     const midX = ISLAND_CENTER.x;
     const midZ = ISLAND_CENTER.z;
     // Radii keep every coastline lobe well inside PlaneGeometry bounds so no beach edge is ever clipped
-    const rx = spanX * 0.40;
-    const rz = spanZ * 0.38;
+    const rx = spanX * 0.41;
+    const rz = spanZ * 0.40;
 
     const geo = new THREE.PlaneGeometry(spanX, spanZ, gridN, gridN);
     geo.rotateX(-Math.PI / 2);
@@ -130,10 +134,11 @@ export class IslandManager {
     const pos = geo.attributes.position;
     const colors = new Float32Array(pos.count * 3);
 
-    const colSeabed = new THREE.Color(0x4f766a);
-    const colMeadow = new THREE.Color(0x74884c);
-    const colMoss = new THREE.Color(0x5e6e3e);
-    const colRock = new THREE.Color(0x7e7463);
+    const colSeabed = new THREE.Color(0x4a6f63);
+    const colShoreSand = new THREE.Color(0x9a8f72);
+    const colMeadow = new THREE.Color(0x5b6e3c);
+    const colMoss = new THREE.Color(0x475730);
+    const colRock = new THREE.Color(0x6b6456);
     const tmpCol = new THREE.Color();
 
     for (let i = 0; i < pos.count; i++) {
@@ -146,25 +151,29 @@ export class IslandManager {
       const cove = 1.0 + 0.06 * Math.sin(angle * 3.0 + 0.5) + 0.04 * Math.cos(angle * 5.0 - 1.1);
       const rad = Math.hypot(dx, dz) / cove;
 
-      // Scaled 0.38x diorama footprints: keep inner yards (d < 2.6m) low so road/truck stay clear,
-      // while gently cradling the outer stone plinths (d ~ 3.0m..4.0m) into low mossy coastal hills.
+      // Wrap mossy berms seamlessly around D1 & D2 outer rock walls while keeping yard bowls flush
       const d1 = Math.hypot(wx - DIORAMA_1_POS.x, wz - DIORAMA_1_POS.z);
       const d2 = Math.hypot(wx - DIORAMA_2_POS.x, wz - DIORAMA_2_POS.z);
-      const rim1 = Math.exp(-(((d1 - 3.5) / 1.35) ** 2)) * 1.15;
-      const rim2 = Math.exp(-(((d2 - 3.5) / 1.35) ** 2)) * 1.15;
+      const d3 = Math.hypot(wx - DIORAMA_3_POS.x, wz - DIORAMA_3_POS.z);
+      const rim1 = Math.exp(-(((d1 - 3.6) / 1.45) ** 2)) * 1.12;
+      const rim2 = Math.exp(-(((d2 - 3.4) / 1.65) ** 2)) * 1.32;
+      const d3Mask = Math.exp(-((d3 / 3.15) ** 4));
+      const rimWrap = Math.max(rim1, rim2) * (1 - d3Mask * 0.85);
       const innerBowl1 = Math.exp(-((d1 / 1.95) ** 2)) * 0.45;
       const innerBowl2 = Math.exp(-((d2 / 1.95) ** 2)) * 0.45;
-      const roadPocket = Math.exp(-(((wx - 398.2) ** 2 + (wz - 5.2) ** 2) / 6.8)) * 0.36;
+      const innerBowl3 = d3Mask * 0.44;
 
-      let y = 0.88 + Math.max(rim1, rim2) - innerBowl1 - innerBowl2 - roadPocket;
+      let y = 0.88 + rimWrap - innerBowl1 - innerBowl2;
 
-      // Gently level a compact coastal grass landing clearing (west cove & southeast meadow) for helicopters
-      const padWest = Math.exp(-(((wx - 396.5) ** 2 + (wz + 4.5) ** 2) / 10.0));
-      const padEast = Math.exp(-(((wx - 413.0) ** 2 + (wz - 5.0) ** 2) / 10.0));
+      // Gently level compact coastal grass landing clearings (west cove & east meadow) for helicopters & resident
+      const padWest = Math.exp(-(((wx - 396.5) ** 2 + (wz - 2.8) ** 2) / 6.0));
+      const padEast = Math.exp(-(((wx - 410.8) ** 2 + (wz - 4.4) ** 2) / 5.5));
       const meadowPad = Math.max(padWest, padEast);
-      y = THREE.MathUtils.lerp(Math.max(0.72, y), 0.90, meadowPad * 0.85);
-      y += Math.sin(wx * 0.55) * Math.cos(wz * 0.52) * 0.04 * (1 - meadowPad * 0.75);
+      y = THREE.MathUtils.lerp(Math.max(0.78, y), 0.90, meadowPad * 0.82);
+      y += Math.sin(wx * 0.55) * Math.cos(wz * 0.52) * 0.035 * (1 - meadowPad * 0.75);
+      y -= innerBowl3;
 
+      // Taper outer shoreline rim smoothly down into ocean floor
       if (rad > 0.74) {
         const dt = Math.min(1, (rad - 0.74) / 0.24);
         const ds = dt * dt * (3 - 2 * dt);
@@ -173,11 +182,14 @@ export class IslandManager {
 
       pos.setY(i, y);
 
-      if (y < 0.56) {
-        const t = Math.max(0, Math.min(1, (y + 1.25) / 1.81));
-        tmpCol.copy(colSeabed).lerp(colMoss, t);
+      if (y < 0.05) {
+        const t = Math.max(0, Math.min(1, (y + 1.25) / 1.30));
+        tmpCol.copy(colSeabed).lerp(colShoreSand, t);
+      } else if (y < 0.52) {
+        const t = Math.max(0, Math.min(1, (y - 0.05) / 0.47));
+        tmpCol.copy(colShoreSand).lerp(colMoss, t);
       } else if (y < 0.92) {
-        const t = Math.max(0, Math.min(1, (y - 0.56) / 0.36));
+        const t = Math.max(0, Math.min(1, (y - 0.52) / 0.40));
         tmpCol.copy(colMoss).lerp(colMeadow, t);
       } else if (y < 1.50) {
         const t = Math.max(0, Math.min(1, (y - 0.92) / 0.58));
@@ -238,19 +250,27 @@ export class IslandManager {
         n.includes('outsidedirt') ||
         n.includes('roadtexture') ||
         n.includes('grassrocktrim') ||
-        n.includes('rockdepth');
+        n.includes('rockdepth') ||
+        n.includes('land.002') ||
+        n.includes('land002') ||
+        n.includes('bridge_mesh') ||
+        n.includes('wood_floor');
 
       const isCutout =
-        (mat && mat.alphaTest > 0) ||
+        (!n.includes('bridge_mesh') && !n.includes('river_surface') && mat && (mat.alphaTest > 0 || mat.transparent)) ||
         n.includes('plant') ||
         n.includes('spruceplants') ||
         n.includes('decal') ||
         n.includes('string') ||
         n.includes('naturedirt') ||
         n.includes('chainsawchain') ||
-        n.includes('material.011');
+        n.includes('material.011') ||
+        n.includes('vine') ||
+        n.includes('grass_4') ||
+        n.includes('flower') ||
+        n.includes('pine_tree_leaf');
 
-      const isGlass = n.includes('glass');
+      const isGlass = n.includes('glass') || n.includes('river_surface');
 
       if (mat) {
         const isPlane = n.includes('airplane') || n.includes('planeai');
@@ -284,7 +304,11 @@ export class IslandManager {
         n.includes('waterbucket') ||
         n.includes('barstool') ||
         n.includes('corrugatedmetal') ||
-        n.includes('workbench');
+        n.includes('workbench') ||
+        n.includes('lunches_box') ||
+        n.includes('food_food') ||
+        n.includes('remington_700') ||
+        n.includes('bucket');
 
       const isMainShadowSilhouette =
         !isGround &&
@@ -292,9 +316,13 @@ export class IslandManager {
         (n.includes('house') ||
           n.includes('roof') ||
           n.includes('fargotruck') ||
+          n.includes('mini_van') ||
+          n.includes('wood_wall') ||
+          n.includes('shed') ||
           n.includes('planeai') ||
           n.includes('bigstone') ||
           n.includes('sprucetree') ||
+          n.includes('pine_tree_bark') ||
           n.includes('aistandardsurface2') ||
           n.includes('aistandardsurface3'));
 
@@ -304,7 +332,7 @@ export class IslandManager {
         this.groundMeshes.push(child);
       } else if (isVisualOnly) {
         child.castShadow = isMainShadowSilhouette;
-        child.receiveShadow = !isGlass;
+        child.receiveShadow = !isGlass && !isCutout;
       } else {
         // Structural walls, cabins, trunks, boulders & vehicles remain colliders inside BVH
         child.castShadow = isMainShadowSilhouette;
@@ -346,13 +374,12 @@ export class IslandManager {
     if (!gltf?.scene || !city || this._resident) return;
 
     const candidates = [
-      [413.0, 4.8],
-      [412.2, 4.0],
-      [411.5, 5.4],
-      [396.5, -4.5]
+      [410.5, 4.4],
+      [409.6, 4.8],
+      [396.8, 4.5]
     ];
-    let spawnX = 413.0;
-    let spawnZ = 4.8;
+    let spawnX = 410.5;
+    let spawnZ = 4.4;
     let spawnY = 0.88;
     for (let i = 0; i < candidates.length; i++) {
       const [cx, cz] = candidates[i];
