@@ -401,9 +401,9 @@ export class Game {
       },
       {
         key: 'heroine',
-        url: '/models/hero/ag3.glb?v=2',
+        url: '/models/hero/ag3.glb?v=3',
         weight: 1,
-        bytes: 6422700,
+        bytes: 781892,
         label: 'Lost Survivor Companion'
       },
       {

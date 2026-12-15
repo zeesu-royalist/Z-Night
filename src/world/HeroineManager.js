@@ -85,6 +85,8 @@ export class HeroineManager {
     this._inVehicleAttached = false;
     this._mountedBike = null;
     this._wasInVehicle = false;
+    this._rideSettled = false;
+    this._rideFadeTimer = 0;
     this._beaconPulse = 0;
     this._lastGroundSampleX = 1e6;
     this._lastGroundSampleZ = 1e6;
@@ -130,7 +132,10 @@ export class HeroineManager {
     this._hit = { distance: 0, x: 0, y: 0, z: 0, nx: 0, ny: 1, nz: 0 };
     this._qBase = new THREE.Quaternion();
     this._qDelta = new THREE.Quaternion();
+    this._qLocal = new THREE.Quaternion();
+    this._qParent = new THREE.Quaternion();
     this._euler = new THREE.Euler();
+    this._goalCandidates = [[0, 0], [0, 0], [0, 0], [0, 0]];
     this._hudSnapshot = {
       state: 'LOST',
       inVehicle: false,
@@ -159,34 +164,40 @@ export class HeroineManager {
     }
 
     this.model = gltf.scene;
-    // Strip unused Blender widget helper empties cleanly before bounding & bind-pose extraction
-    const widgetNodes = [];
+    let widgetNodes = null;
     this.model.traverse((n) => {
-      if (n.name?.startsWith('cs_')) widgetNodes.push(n);
+      if (n.name?.startsWith('cs_')) (widgetNodes ||= []).push(n);
     });
-    for (let i = 0; i < widgetNodes.length; i++) widgetNodes[i].parent?.remove(widgetNodes[i]);
+    if (widgetNodes) {
+      for (let i = 0; i < widgetNodes.length; i++) widgetNodes[i].parent?.remove(widgetNodes[i]);
+    }
 
-    // Extract Bind T-Pose matrices at raw unscaled model coordinates FIRST so _buildPoseClipFromBind matches skeleton.boneInverses 1:1
+    // Extract Bind T-Pose matrices at raw unscaled coordinates FIRST so _buildPoseClipFromBind matches skeleton.boneInverses 1:1
     this.model.updateMatrixWorld(true);
+    const m4 = new THREE.Matrix4();
+    const invM4 = new THREE.Matrix4();
+    const p = new THREE.Vector3();
+    const q = new THREE.Quaternion();
+    const s = new THREE.Vector3();
+    const aniso = Math.min(this.maxAnisotropy, 4);
     this.model.traverse((child) => {
       if (child.isSkinnedMesh && child.skeleton) {
-        const m4 = new THREE.Matrix4();
-        const p = new THREE.Vector3();
-        const q = new THREE.Quaternion();
-        const s = new THREE.Vector3();
-        child.skeleton.bones.forEach((b, idx) => {
-          if (this._bindBones.has(b.name) || !child.skeleton.boneInverses[idx]) return;
-          m4.multiplyMatrices(child.bindMatrix, child.skeleton.boneInverses[idx].clone().invert());
+        const bones = child.skeleton.bones;
+        const invs = child.skeleton.boneInverses;
+        for (let i = 0; i < bones.length; i++) {
+          const b = bones[i];
+          if (this._bindBones.has(b.name) || !invs[i]) continue;
+          invM4.copy(invs[i]).invert();
+          m4.multiplyMatrices(child.bindMatrix, invM4);
           m4.decompose(p, q, s);
-          this._bindBones.set(b.name, { node: b, bindWorldQ: q.clone(), bindWorldP: p.clone() });
-        });
+          this._bindBones.set(b.name, { node: b, bindWorldQ: q.clone() });
+        }
       }
       if (child.isMesh) {
         child.castShadow = !this.isMobile;
         child.receiveShadow = !this.isMobile;
-        child.frustumCulled = false; // Prevent individual SkinnedMesh head/hair/top sub-meshes from culling when bones move
+        child.frustumCulled = !child.isSkinnedMesh;
         const mats = Array.isArray(child.material) ? child.material : [child.material];
-        const aniso = Math.min(this.maxAnisotropy, 4);
         for (let i = 0; i < mats.length; i++) {
           const mat = mats[i];
           if (!mat) continue;
@@ -195,7 +206,6 @@ export class HeroineManager {
           }
           mat.depthWrite = true;
           mat.shadowSide = THREE.FrontSide;
-          mat.needsUpdate = true;
         }
       }
     });
@@ -270,29 +280,29 @@ export class HeroineManager {
     const tracks = [];
     if (!hipInfo?.node?.parent) return new THREE.AnimationClip(clipName, duration, tracks);
 
-    // Note: this.model has already been scaled by `scale` after extracting raw bindWorldP;
-    // keep hips centered cleanly at its raw parent-local rest height plus scaled character-space offset.
     const parentScaleY = hipInfo.node.parent.scale.y || 1;
     const rawHipLocal = hipInfo.node.position;
-    const qBaseParent = new THREE.Quaternion();
-    hipInfo.node.parent.getWorldQuaternion(qBaseParent);
+    hipInfo.node.parent.getWorldQuaternion(this._qParent);
     const hipPosVals = [];
     const perBoneQuats = new Map();
-    for (const bn of MIXAMORIG_CHAIN) {
+    for (let i = 0; i < MIXAMORIG_CHAIN.length; i++) {
+      const bn = MIXAMORIG_CHAIN[i];
       if (this._bindBones.has(bn)) perBoneQuats.set(bn, []);
     }
 
+    const frameWorldQ = new Map();
     for (let f = 0; f < times.length; f++) {
       const pose = keyPoses[f];
-      const off = pose.hipOffset || [0, 0, 0];
+      const off = pose.hipOffset;
       hipPosVals.push(
-        rawHipLocal.x + off[0] / parentScaleY,
-        rawHipLocal.y - off[2] / parentScaleY,
-        rawHipLocal.z + off[1] / parentScaleY
+        rawHipLocal.x + (off ? off[0] / parentScaleY : 0),
+        rawHipLocal.y - (off ? off[2] / parentScaleY : 0),
+        rawHipLocal.z + (off ? off[1] / parentScaleY : 0)
       );
 
-      const frameWorldQ = new Map();
-      for (const bn of MIXAMORIG_CHAIN) {
+      frameWorldQ.clear();
+      for (let i = 0; i < MIXAMORIG_CHAIN.length; i++) {
+        const bn = MIXAMORIG_CHAIN[i];
         const info = this._bindBones.get(bn);
         if (!info) continue;
         const e = pose[bn];
@@ -303,12 +313,13 @@ export class HeroineManager {
         } else {
           this._qBase.copy(info.bindWorldQ);
         }
-        frameWorldQ.set(bn, this._qBase.clone());
+        let fq = frameWorldQ.get(bn);
+        if (!fq) { fq = new THREE.Quaternion(); frameWorldQ.set(bn, fq); }
+        fq.copy(this._qBase);
 
-        const pName = info.node.parent?.name;
-        const pQuat = frameWorldQ.get(pName) || qBaseParent;
-        const qLocal = this._qDelta.copy(pQuat).invert().multiply(this._qBase).normalize();
-        perBoneQuats.get(bn).push(qLocal.x, qLocal.y, qLocal.z, qLocal.w);
+        const pQuat = frameWorldQ.get(info.node.parent?.name) || this._qParent;
+        this._qLocal.copy(pQuat).invert().multiply(this._qBase).normalize();
+        perBoneQuats.get(bn).push(this._qLocal.x, this._qLocal.y, this._qLocal.z, this._qLocal.w);
       }
     }
 
@@ -386,7 +397,7 @@ export class HeroineManager {
       mixamorigLeftLeg_056: [1.22, 0, 0],
       mixamorigRightLeg_061: [1.22, 0, 0]
     };
-    return this._buildPoseClipFromBind('heroine_ride', 2.0, [0, 2.0], [pose, pose]);
+    return this._buildPoseClipFromBind('heroine_ride', 1.0, [0, 1.0], [pose, pose]);
   }
 
   _transitionTo(name, fadeDuration = 0.2) {
@@ -482,7 +493,7 @@ export class HeroineManager {
       for (let attempt = 0; attempt < 180; attempt++) {
         let x, z;
         if (attempt < 110) {
-          const ang = Math.random() * Math.PI * 2;
+          const ang = Math.random() * TWO_PI;
           const r = 48 + Math.random() * 117;
           x = refPos.x + Math.sin(ang) * r;
           z = refPos.z + Math.cos(ang) * r;
@@ -548,7 +559,7 @@ export class HeroineManager {
 
     this.lostPosition.set(chosen.x, chosen.y, chosen.z);
     this.group.position.copy(this.lostPosition);
-    this.facingYaw = Math.random() * Math.PI * 2;
+    this.facingYaw = Math.random() * TWO_PI;
     this.group.rotation.set(0, this.facingYaw, 0);
     this.group.scale.set(1, 1, 1);
     this._restoreHierarchyAutoUpdate();
@@ -768,12 +779,11 @@ export class HeroineManager {
         this._goalCheckTimer = 0.12;
         const sideSign = this._curFormAngle >= 0 ? 1 : -1;
         const pullBackAngle = sideSign * Math.min(Math.PI * 0.92, Math.abs(this._curFormAngle) + 0.72);
-        const candidates = [
-          [this._curFormAngle, dist],
-          [pullBackAngle, 0.68],
-          [Math.PI, 0.72],
-          [-this._curFormAngle, dist]
-        ];
+        const candidates = this._goalCandidates;
+        candidates[0][0] = this._curFormAngle; candidates[0][1] = dist;
+        candidates[1][0] = pullBackAngle;      candidates[1][1] = 0.68;
+        candidates[2][0] = Math.PI;            candidates[2][1] = 0.72;
+        candidates[3][0] = -this._curFormAngle; candidates[3][1] = dist;
         chosenAngOffset = Math.PI;
         chosenDist = activeZone === 'home' ? 0.38 : 0.68;
         tx = activeZone === 'home' ? heroPos.x : heroPos.x - Math.sin(moveYaw) * 0.68;
@@ -815,7 +825,7 @@ export class HeroineManager {
     const maxDist = activeZone === 'home' ? 0.84 : 1.02;
 
     for (let attempt = 0; attempt < 8; attempt++) {
-      let worldAngle = Math.random() * Math.PI * 2;
+      let worldAngle = Math.random() * TWO_PI;
       const dist = minDist + Math.random() * (maxDist - minDist);
 
       if (isAiming) {
@@ -837,7 +847,7 @@ export class HeroineManager {
     if (activeZone === 'home') {
       this._goalPos.copy(this.group.position);
     } else {
-      const fallbackAngle = Math.random() * Math.PI * 2;
+      const fallbackAngle = Math.random() * TWO_PI;
       this._goalPos.set(
         heroPos.x + Math.sin(fallbackAngle) * 0.68,
         heroPos.y,
@@ -851,6 +861,8 @@ export class HeroineManager {
     if (this._mountedBike === activeBike) return;
     this._mountedBike = activeBike;
     this._inVehicleAttached = true;
+    this._rideSettled = false;
+    this._rideFadeTimer = 0;
     this._restoreHierarchyAutoUpdate();
     if (activeBike.riderMount) {
       activeBike.riderMount.add(this.group);
@@ -1278,7 +1290,11 @@ export class HeroineManager {
       this._wasInVehicle = true;
       if (activeBike) {
         this._attachToBike(activeBike);
-        if (this.mixer) this.mixer.update(dt);
+        if (this.mixer && !this._rideSettled) {
+          this.mixer.update(dt);
+          this._rideFadeTimer += dt;
+          if (this._rideFadeTimer >= 0.14) this._rideSettled = true;
+        }
       } else if (activeVehicle) {
         this._attachToEnclosedVehicle(activeVehicle);
       }
@@ -1443,14 +1459,22 @@ export class HeroineManager {
     }
     this._bindBones.clear();
     if (this.model) {
+      const seenMats = new Set();
       this.model.traverse((child) => {
         if (!child.isMesh) return;
         child.geometry?.dispose?.();
         const mats = Array.isArray(child.material) ? child.material : [child.material];
         for (let i = 0; i < mats.length; i++) {
           const mat = mats[i];
-          if (!mat) continue;
+          if (!mat || seenMats.has(mat)) continue;
+          seenMats.add(mat);
           mat.map?.dispose?.();
+          mat.normalMap?.dispose?.();
+          mat.roughnessMap?.dispose?.();
+          mat.metalnessMap?.dispose?.();
+          mat.emissiveMap?.dispose?.();
+          mat.aoMap?.dispose?.();
+          mat.alphaMap?.dispose?.();
           mat.dispose?.();
         }
       });
