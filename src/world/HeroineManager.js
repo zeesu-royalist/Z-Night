@@ -27,86 +27,15 @@ function lerpAngle(current, target, alpha) {
   return current + wrapAngle(target - current) * alpha;
 }
 
-/**
- * Extract the cleanest in-place real mocap stride cycle from anime-girl_running_panic.glb
- * (t = 2.033s -> 2.633s: genuine human female run stride with hair/coat sway, zero panic-ducking)
- * and feather tail frames smoothly into frame 0 for a 100% seamless loop.
- */
-function buildCleanMocapRunClip(sourceClip, tStart = 2.033, tEnd = 2.633) {
-  const duration = Math.max(0.25, tEnd - tStart);
-  const tracks = [];
-  const qA = new THREE.Quaternion();
-  const qB = new THREE.Quaternion();
-
-  for (const track of sourceClip.tracks) {
-    if (track.name.endsWith('.scale')) continue;
-    const isQuat = track.name.endsWith('.quaternion');
-    const isPos = track.name.endsWith('.position');
-    if (!isQuat && !isPos) continue;
-
-    const stride = isQuat ? 4 : 3;
-    const srcTimes = track.times;
-    const srcVals = track.values;
-    const interp = track.createInterpolant();
-
-    const pickedTimes = [];
-    const pickedVals = [];
-
-    // Sample exact tStart via interpolant so even resampled/deduplicated tracks start cleanly
-    const vStart = interp.evaluate(tStart);
-    pickedTimes.push(0);
-    for (let k = 0; k < stride; k++) pickedVals.push(vStart[k]);
-
-    for (let i = 0; i < srcTimes.length; i++) {
-      const t = srcTimes[i];
-      if (t > tStart + 1e-4 && t < tEnd - 1e-4) {
-        pickedTimes.push(t - tStart);
-        for (let k = 0; k < stride; k++) pickedVals.push(srcVals[i * stride + k]);
-      }
-    }
-
-    const vEnd = interp.evaluate(tEnd);
-    pickedTimes.push(duration);
-    for (let k = 0; k < stride; k++) pickedVals.push(vEnd[k]);
-
-    if (isPos && (track.name.includes('CC_Base_Hip') || track.name.includes('BoneRoot'))) {
-      const baseX = pickedVals[0];
-      const baseY = pickedVals[1];
-      for (let i = 0; i < pickedTimes.length; i++) {
-        pickedVals[i * 3] = baseX;
-        pickedVals[i * 3 + 1] = baseY;
-      }
-    }
-
-    const n = pickedTimes.length;
-    const blendTail = Math.min(4, Math.floor(n / 4));
-    for (let b = 0; b < blendTail; b++) {
-      const idx = n - 1 - b;
-      const alpha = 1 - b / blendTail;
-      if (isQuat) {
-        qA.set(pickedVals[idx * 4], pickedVals[idx * 4 + 1], pickedVals[idx * 4 + 2], pickedVals[idx * 4 + 3]).normalize();
-        qB.set(pickedVals[0], pickedVals[1], pickedVals[2], pickedVals[3]).normalize();
-        qA.slerp(qB, alpha);
-        pickedVals[idx * 4] = qA.x;
-        pickedVals[idx * 4 + 1] = qA.y;
-        pickedVals[idx * 4 + 2] = qA.z;
-        pickedVals[idx * 4 + 3] = qA.w;
-      } else {
-        for (let k = 0; k < 3; k++) {
-          pickedVals[idx * 3 + k] = THREE.MathUtils.lerp(pickedVals[idx * 3 + k], pickedVals[k], alpha);
-        }
-      }
-    }
-
-    tracks.push(
-      isQuat
-        ? new THREE.QuaternionKeyframeTrack(track.name, pickedTimes, pickedVals)
-        : new THREE.VectorKeyframeTrack(track.name, pickedTimes, pickedVals)
-    );
-  }
-
-  return new THREE.AnimationClip('heroine_run', duration, tracks);
-}
+const MIXAMORIG_CHAIN = [
+  'mixamorigHips_01',
+  'mixamorigSpine_02', 'mixamorigSpine1_03', 'mixamorigSpine2_04',
+  'mixamorigNeck_05', 'mixamorigHead_06',
+  'mixamorigLeftShoulder_08', 'mixamorigLeftArm_09', 'mixamorigLeftForeArm_010', 'mixamorigLeftHand_011',
+  'mixamorigRightShoulder_031', 'mixamorigRightArm_032', 'mixamorigRightForeArm_033', 'mixamorigRightHand_034',
+  'mixamorigLeftUpLeg_055', 'mixamorigLeftLeg_056', 'mixamorigLeftFoot_057', 'mixamorigLeftToeBase_058',
+  'mixamorigRightUpLeg_060', 'mixamorigRightLeg_061', 'mixamorigRightFoot_062', 'mixamorigRightToeBase_063'
+];
 
 /**
  * HeroineManager
@@ -185,9 +114,10 @@ export class HeroineManager {
     this._targetFormDist = 0.72;
 
     this.mixer = null;
-    this.actions = { idle: null, run: null, ride: null };
+    this.actions = { idle: null, run: null, ride: null, dance: null };
     this.activeActionName = null;
-    this._restBones = new Map();
+    this.isDancing = false;
+    this._bindBones = new Map();
 
     /** @type {Array<{x:number,y:number,z:number}>} */
     this.citySpots = [];
@@ -224,42 +154,37 @@ export class HeroineManager {
    */
   init(gltf) {
     if (!gltf?.scene) {
-      console.warn('[HeroineManager] anime-girl_running_panic.glb missing scene.');
+      console.warn('[HeroineManager] ag3.glb missing scene.');
       return;
     }
 
     this.model = gltf.scene;
-    this.model.updateMatrixWorld(true);
+    // Strip unused Blender widget helper empties cleanly before bounding & bind-pose extraction
+    const widgetNodes = [];
+    this.model.traverse((n) => {
+      if (n.name?.startsWith('cs_')) widgetNodes.push(n);
+    });
+    for (let i = 0; i < widgetNodes.length; i++) widgetNodes[i].parent?.remove(widgetNodes[i]);
 
-    // Measure full visual height cleanly via skinned/mesh bounds
-    const rawBox = new THREE.Box3().setFromObject(this.model);
-    const rawSize = new THREE.Vector3();
-    rawBox.getSize(rawSize);
-    const scale = rawSize.y > 0.0001 ? this.targetHeight / rawSize.y : 1.0;
-    this.model.scale.setScalar(scale);
-    this.model.position.set(0, -rawBox.min.y * scale - 0.01, 0);
+    // Extract Bind T-Pose matrices at raw unscaled model coordinates FIRST so _buildPoseClipFromBind matches skeleton.boneInverses 1:1
     this.model.updateMatrixWorld(true);
-
     this.model.traverse((child) => {
-      if (child.isBone || child.name?.startsWith('CC_Base_') || child.name === 'RL_BoneRoot_100') {
-        this._restBones.set(child.name, {
-          position: child.position.clone(),
-          quaternion: child.quaternion.clone()
+      if (child.isSkinnedMesh && child.skeleton) {
+        const m4 = new THREE.Matrix4();
+        const p = new THREE.Vector3();
+        const q = new THREE.Quaternion();
+        const s = new THREE.Vector3();
+        child.skeleton.bones.forEach((b, idx) => {
+          if (this._bindBones.has(b.name) || !child.skeleton.boneInverses[idx]) return;
+          m4.multiplyMatrices(child.bindMatrix, child.skeleton.boneInverses[idx].clone().invert());
+          m4.decompose(p, q, s);
+          this._bindBones.set(b.name, { node: b, bindWorldQ: q.clone(), bindWorldP: p.clone() });
         });
       }
       if (child.isMesh) {
         child.castShadow = !this.isMobile;
         child.receiveShadow = !this.isMobile;
-        // Enable GPU frustum culling with accurate world-scale-adjusted local sphere (~1.45m radius)
-        if (child.geometry) {
-          if (!child.geometry.boundingSphere) child.geometry.computeBoundingSphere();
-          if (child.geometry.boundingSphere) {
-            child.getWorldScale(this._worldPos);
-            const maxS = Math.max(this._worldPos.x, this._worldPos.y, this._worldPos.z, 1e-4);
-            child.geometry.boundingSphere.radius = Math.max(child.geometry.boundingSphere.radius, 1.45 / maxS);
-          }
-        }
-        child.frustumCulled = true;
+        child.frustumCulled = false; // Prevent individual SkinnedMesh head/hair/top sub-meshes from culling when bones move
         const mats = Array.isArray(child.material) ? child.material : [child.material];
         const aniso = Math.min(this.maxAnisotropy, 4);
         for (let i = 0; i < mats.length; i++) {
@@ -269,12 +194,19 @@ export class HeroineManager {
             mat.map.anisotropy = aniso;
           }
           mat.depthWrite = true;
-          mat.alphaTest = Math.max(mat.alphaTest || 0, 0.35);
           mat.shadowSide = THREE.FrontSide;
           mat.needsUpdate = true;
         }
       }
     });
+
+    const rawBox = new THREE.Box3().setFromObject(this.model);
+    const rawSize = new THREE.Vector3();
+    rawBox.getSize(rawSize);
+    const scale = rawSize.y > 0.0001 ? this.targetHeight / rawSize.y : 1.0;
+    this.model.scale.setScalar(scale);
+    this.model.position.set(0, -rawBox.min.y * scale + 0.008, 0);
+    this.model.updateMatrixWorld(true);
 
     this.group.add(this.model);
 
@@ -309,228 +241,152 @@ export class HeroineManager {
   _setupAnimations(clips = []) {
     this.mixer = new THREE.AnimationMixer(this.model);
 
-    const srcRun = clips[0];
-    const isPrebaked = Boolean(srcRun && (srcRun.name === 'heroine_run' || srcRun.duration <= 0.85));
-    if (srcRun) {
-      const runClip = isPrebaked ? srcRun : buildCleanMocapRunClip(srcRun, 2.033, 2.633);
-      const runAction = this.mixer.clipAction(runClip);
-      runAction.setLoop(THREE.LoopRepeat, Infinity);
-      runAction.enabled = true;
-      this.actions.run = runAction;
-    }
+    const reg = (name, clip) => {
+      if (!clip) return;
+      const act = this.mixer.clipAction(clip);
+      act.setLoop(THREE.LoopRepeat, Infinity);
+      act.enabled = true;
+      this.actions[name] = act;
+    };
 
-    const idleClip = this._createIdleClip(isPrebaked ? null : srcRun);
-    const idleAction = this.mixer.clipAction(idleClip);
-    idleAction.setLoop(THREE.LoopRepeat, Infinity);
-    idleAction.enabled = true;
-    this.actions.idle = idleAction;
+    const danceClip = clips.find((c) => /dance/i.test(c.name)) || null;
+    const runClip = clips.find((c) => /run/i.test(c.name)) || clips.find((c) => c !== danceClip) || null;
+    reg('dance', danceClip);
+    reg('run', runClip);
+    reg('idle', this._createIdleClip());
+    reg('ride', this._createPillionRideClip());
 
-    const rideClip = this._createPillionRideClip(isPrebaked ? null : srcRun);
-    const rideAction = this.mixer.clipAction(rideClip);
-    rideAction.setLoop(THREE.LoopRepeat, Infinity);
-    rideAction.enabled = true;
-    this.actions.ride = rideAction;
-
-    // Rest bone table is only needed once to author idle & pillion clips
-    this._restBones.clear();
-
+    this._bindBones.clear();
     this._transitionTo('idle', 0.0);
     this.mixer.update(0);
   }
 
-  _copyRelaxedFingersAndFace(sourceClip, tracks, times2) {
-    if (!sourceClip) return;
-    for (const srcTrack of sourceClip.tracks) {
-      if (!srcTrack.name.endsWith('.quaternion')) continue;
-      if (
-        srcTrack.name.includes('Index') ||
-        srcTrack.name.includes('Mid') ||
-        srcTrack.name.includes('Ring') ||
-        srcTrack.name.includes('Pinky') ||
-        srcTrack.name.includes('Thumb') ||
-        srcTrack.name.includes('Eye')
-      ) {
-        const q0 = srcTrack.values.slice(0, 4);
-        tracks.push(new THREE.QuaternionKeyframeTrack(srcTrack.name, times2, [...q0, ...q0]));
+  /**
+   * Build an anatomical clip from character-space Euler deltas around the model's exact Bind T-Pose
+   * (zero gimbal/bone-roll distortion on Blender Mixamo rigs like ag3.glb).
+   */
+  _buildPoseClipFromBind(clipName, duration, times, keyPoses) {
+    const hipInfo = this._bindBones.get('mixamorigHips_01');
+    const tracks = [];
+    if (!hipInfo?.node?.parent) return new THREE.AnimationClip(clipName, duration, tracks);
+
+    // Note: this.model has already been scaled by `scale` after extracting raw bindWorldP;
+    // keep hips centered cleanly at its raw parent-local rest height plus scaled character-space offset.
+    const parentScaleY = hipInfo.node.parent.scale.y || 1;
+    const rawHipLocal = hipInfo.node.position;
+    const qBaseParent = new THREE.Quaternion();
+    hipInfo.node.parent.getWorldQuaternion(qBaseParent);
+    const hipPosVals = [];
+    const perBoneQuats = new Map();
+    for (const bn of MIXAMORIG_CHAIN) {
+      if (this._bindBones.has(bn)) perBoneQuats.set(bn, []);
+    }
+
+    for (let f = 0; f < times.length; f++) {
+      const pose = keyPoses[f];
+      const off = pose.hipOffset || [0, 0, 0];
+      hipPosVals.push(
+        rawHipLocal.x + off[0] / parentScaleY,
+        rawHipLocal.y - off[2] / parentScaleY,
+        rawHipLocal.z + off[1] / parentScaleY
+      );
+
+      const frameWorldQ = new Map();
+      for (const bn of MIXAMORIG_CHAIN) {
+        const info = this._bindBones.get(bn);
+        if (!info) continue;
+        const e = pose[bn];
+        if (e) {
+          this._euler.set(e[0], e[1], e[2], 'YXZ');
+          this._qDelta.setFromEuler(this._euler);
+          this._qBase.copy(this._qDelta).multiply(info.bindWorldQ).normalize();
+        } else {
+          this._qBase.copy(info.bindWorldQ);
+        }
+        frameWorldQ.set(bn, this._qBase.clone());
+
+        const pName = info.node.parent?.name;
+        const pQuat = frameWorldQ.get(pName) || qBaseParent;
+        const qLocal = this._qDelta.copy(pQuat).invert().multiply(this._qBase).normalize();
+        perBoneQuats.get(bn).push(qLocal.x, qLocal.y, qLocal.z, qLocal.w);
       }
     }
+
+    tracks.push(new THREE.VectorKeyframeTrack('mixamorigHips_01.position', times, hipPosVals));
+    for (const [bn, vals] of perBoneQuats) {
+      tracks.push(new THREE.QuaternionKeyframeTrack(`${bn}.quaternion`, times, vals));
+    }
+    return new THREE.AnimationClip(clipName, duration, tracks);
   }
 
-  _addAdditiveBoneTrack(tracks, boneName, times, eulerDeltas) {
-    const rest = this._restBones.get(boneName);
-    if (!rest) return;
-    const values = new Float32Array(eulerDeltas.length * 4);
-    for (let i = 0; i < eulerDeltas.length; i++) {
-      const [rx, ry, rz] = eulerDeltas[i];
-      this._euler.set(rx, ry, rz, 'XYZ');
-      this._qDelta.setFromEuler(this._euler);
-      this._qBase.copy(rest.quaternion).multiply(this._qDelta);
-      values[i * 4] = this._qBase.x;
-      values[i * 4 + 1] = this._qBase.y;
-      values[i * 4 + 2] = this._qBase.z;
-      values[i * 4 + 3] = this._qBase.w;
-    }
-    tracks.push(new THREE.QuaternionKeyframeTrack(`${boneName}.quaternion`, times, values));
+  _createIdleClip() {
+    const d = 4.8;
+    const times = [0, d * 0.25, d * 0.5, d * 0.75, d];
+    // Relaxed natural standing idle: drop A-pose arms comfortably down alongside hips & thighs
+    const pA = {
+      hipOffset: [-0.008, 0.012, 0],
+      mixamorigHips_01: [0.02, -0.05, -0.03],
+      mixamorigSpine_02: [-0.02, 0.03, 0.02],
+      mixamorigSpine2_04: [0.04, 0.04, 0.01],
+      mixamorigHead_06: [-0.02, 0.16, -0.02],
+      mixamorigLeftShoulder_08: [0, 0, -0.08],
+      mixamorigRightShoulder_031: [0, 0, 0.08],
+      mixamorigLeftArm_09: [-0.04, -0.05, -0.44],
+      mixamorigRightArm_032: [-0.04, 0.05, 0.44],
+      mixamorigLeftForeArm_010: [-0.10, -0.16, 0],
+      mixamorigRightForeArm_033: [-0.10, 0.16, 0],
+      mixamorigLeftUpLeg_055: [-0.05, 0.06, 0.04],
+      mixamorigRightUpLeg_060: [-0.02, -0.04, -0.04],
+      mixamorigLeftLeg_056: [0.08, 0, 0],
+      mixamorigRightLeg_061: [0.05, 0, 0]
+    };
+    const pMid = {
+      ...pA,
+      hipOffset: [0, 0.015, 0],
+      mixamorigHips_01: [0.03, 0.0, 0.0],
+      mixamorigSpine2_04: [0.01, 0.0, 0.0],
+      mixamorigHead_06: [0.01, 0.0, 0.01],
+      mixamorigLeftArm_09: [-0.07, -0.06, -0.42],
+      mixamorigRightArm_032: [-0.07, 0.06, 0.42]
+    };
+    const pB = {
+      ...pA,
+      hipOffset: [0.008, 0.012, 0],
+      mixamorigHips_01: [0.01, 0.05, 0.03],
+      mixamorigSpine_02: [-0.02, -0.04, -0.02],
+      mixamorigSpine2_04: [0.04, -0.04, -0.01],
+      mixamorigHead_06: [-0.03, -0.16, 0.02],
+      mixamorigLeftUpLeg_055: [-0.02, 0.04, 0.04],
+      mixamorigRightUpLeg_060: [-0.05, -0.06, -0.04],
+      mixamorigLeftLeg_056: [0.05, 0, 0],
+      mixamorigRightLeg_061: [0.08, 0, 0]
+    };
+    return this._buildPoseClipFromBind('heroine_idle', d, times, [pA, pMid, pB, pMid, pA]);
   }
 
-  _createIdleClip(sourceClip = null) {
-    const d = 5.2;
-    const times2 = [0, d];
-    const times5 = [0, d * 0.25, d * 0.5, d * 0.75, d];
-    const tracks = [];
-    this._copyRelaxedFingersAndFace(sourceClip, tracks, times2);
-
-    const hipRest = this._restBones.get('CC_Base_Hip_99');
-    if (hipRest) {
-      const p = hipRest.position;
-      tracks.push(new THREE.VectorKeyframeTrack('CC_Base_Hip_99.position', times5, [
-        p.x - 0.35, p.y, p.z - 0.2,
-        p.x, p.y, p.z + 0.15,
-        p.x + 0.35, p.y, p.z - 0.2,
-        p.x, p.y, p.z + 0.15,
-        p.x - 0.35, p.y, p.z - 0.2
-      ]));
-    }
-
-    // Living weight shift & gentle hip/torso counter-sway (never looks like a stiff statue)
-    this._addAdditiveBoneTrack(tracks, 'CC_Base_Hip_99', times5, [
-      [0.02, -0.06, -0.03],
-      [0.03, 0.02, 0.0],
-      [0.01, 0.06, 0.03],
-      [0.03, -0.02, 0.0],
-      [0.02, -0.06, -0.03]
-    ]);
-    this._addAdditiveBoneTrack(tracks, 'CC_Base_Waist_98', times5, [
-      [-0.04, 0.04, 0.02],
-      [-0.07, -0.01, 0.0],
-      [-0.04, -0.05, -0.02],
-      [-0.06, 0.01, 0.0],
-      [-0.04, 0.04, 0.02]
-    ]);
-    this._addAdditiveBoneTrack(tracks, 'CC_Base_Spine02_96', times5, [
-      [0.10, 0.05, 0.01],
-      [0.06, 0.0, 0.0],
-      [0.10, -0.05, -0.01],
-      [0.07, 0.0, 0.0],
-      [0.10, 0.05, 0.01]
-    ]);
-
-    // Natural curious/cautious head movement looking around the street & toward Hero
-    this._addAdditiveBoneTrack(tracks, 'CC_Base_Head_41', times5, [
-      [-0.04, 0.22, -0.03],
-      [-0.01, 0.03, 0.02],
-      [-0.05, -0.24, 0.04],
-      [0.02, -0.04, -0.02],
-      [-0.04, 0.22, -0.03]
-    ]);
-
-    // Relaxed natural asymmetric stance with soft knees & flat planted boots
-    this._addAdditiveBoneTrack(tracks, 'CC_Base_L_Thigh_14', times5, [
-      [0.06, 0.09, -0.06],
-      [0.04, 0.08, -0.07],
-      [0.02, 0.06, -0.08],
-      [0.04, 0.08, -0.07],
-      [0.06, 0.09, -0.06]
-    ]);
-    this._addAdditiveBoneTrack(tracks, 'CC_Base_R_Thigh_29', times5, [
-      [0.01, -0.06, 0.08],
-      [0.03, -0.08, 0.07],
-      [0.06, -0.09, 0.06],
-      [0.03, -0.08, 0.07],
-      [0.01, -0.06, 0.08]
-    ]);
-    this._addAdditiveBoneTrack(tracks, 'CC_Base_L_Calf_11', times5, [
-      [-0.10, 0, 0],
-      [-0.07, 0, 0],
-      [-0.04, 0, 0],
-      [-0.07, 0, 0],
-      [-0.10, 0, 0]
-    ]);
-    this._addAdditiveBoneTrack(tracks, 'CC_Base_R_Calf_28', times5, [
-      [-0.04, 0, 0],
-      [-0.07, 0, 0],
-      [-0.10, 0, 0],
-      [-0.07, 0, 0],
-      [-0.04, 0, 0]
-    ]);
-
-    // Natural breathing shoulders + relaxed expressive arms & hands
-    this._addAdditiveBoneTrack(tracks, 'CC_Base_L_Clavicle_67', times5, [
-      [-0.36, 0, -0.26],
-      [-0.39, 0, -0.22],
-      [-0.36, 0, -0.26],
-      [-0.39, 0, -0.22],
-      [-0.36, 0, -0.26]
-    ]);
-    this._addAdditiveBoneTrack(tracks, 'CC_Base_R_Clavicle_91', times5, [
-      [-0.36, 0, 0.26],
-      [-0.39, 0, 0.22],
-      [-0.36, 0, 0.26],
-      [-0.39, 0, 0.22],
-      [-0.36, 0, 0.26]
-    ]);
-    this._addAdditiveBoneTrack(tracks, 'CC_Base_L_Upperarm_66', times5, [
-      [0.10, 0.14, -1.03],
-      [0.18, 0.16, -0.98],
-      [0.08, 0.12, -1.04],
-      [0.14, 0.14, -1.00],
-      [0.10, 0.14, -1.03]
-    ]);
-    this._addAdditiveBoneTrack(tracks, 'CC_Base_R_Upperarm_90', times5, [
-      [0.06, -0.10, 1.04],
-      [0.14, -0.14, 1.00],
-      [0.24, -0.18, 0.96],
-      [0.12, -0.12, 1.02],
-      [0.06, -0.10, 1.04]
-    ]);
-    this._addAdditiveBoneTrack(tracks, 'CC_Base_L_Forearm_63', times5, [
-      [0.28, 0.14, 0],
-      [0.44, 0.18, 0],
-      [0.26, 0.12, 0],
-      [0.36, 0.16, 0],
-      [0.28, 0.14, 0]
-    ]);
-    this._addAdditiveBoneTrack(tracks, 'CC_Base_R_Forearm_89', times5, [
-      [0.24, -0.12, 0],
-      [0.38, -0.16, 0],
-      [0.58, -0.22, 0],
-      [0.32, -0.14, 0],
-      [0.24, -0.12, 0]
-    ]);
-
-    return new THREE.AnimationClip('heroine_idle', d, tracks);
-  }
-
-  _createPillionRideClip(sourceClip = null) {
-    const d = 2.0;
-    const times2 = [0, d];
-    const tracks = [];
-    this._copyRelaxedFingersAndFace(sourceClip, tracks, times2);
-
-    const hipRest = this._restBones.get('CC_Base_Hip_99');
-    if (hipRest) {
-      const p = hipRest.position;
-      tracks.push(new THREE.VectorKeyframeTrack('CC_Base_Hip_99.position', times2, [
-        p.x, p.y, p.z - 0.8,
-        p.x, p.y, p.z - 0.8
-      ]));
-    }
-
-    this._addAdditiveBoneTrack(tracks, 'CC_Base_Hip_99', times2, [[0.18, 0, 0], [0.18, 0, 0]]);
-    this._addAdditiveBoneTrack(tracks, 'CC_Base_Spine02_96', times2, [[0.24, 0, 0], [0.24, 0, 0]]);
-    this._addAdditiveBoneTrack(tracks, 'CC_Base_Head_41', times2, [[-0.22, 0.08, 0], [-0.22, 0.08, 0]]);
-    this._addAdditiveBoneTrack(tracks, 'CC_Base_L_Thigh_14', times2, [[1.22, 0.09, -0.30], [1.22, 0.09, -0.30]]);
-    this._addAdditiveBoneTrack(tracks, 'CC_Base_R_Thigh_29', times2, [[1.22, -0.09, 0.30], [1.22, -0.09, 0.30]]);
-    this._addAdditiveBoneTrack(tracks, 'CC_Base_L_Calf_11', times2, [[-1.24, 0, 0], [-1.24, 0, 0]]);
-    this._addAdditiveBoneTrack(tracks, 'CC_Base_R_Calf_28', times2, [[-1.24, 0, 0], [-1.24, 0, 0]]);
-    this._addAdditiveBoneTrack(tracks, 'CC_Base_L_Clavicle_67', times2, [[-0.44, 0.06, -0.24], [-0.44, 0.06, -0.24]]);
-    this._addAdditiveBoneTrack(tracks, 'CC_Base_R_Clavicle_91', times2, [[-0.44, -0.06, 0.24], [-0.44, -0.06, 0.24]]);
-    this._addAdditiveBoneTrack(tracks, 'CC_Base_L_Upperarm_66', times2, [[1.10, 0.26, -0.52], [1.10, 0.26, -0.52]]);
-    this._addAdditiveBoneTrack(tracks, 'CC_Base_R_Upperarm_90', times2, [[1.10, -0.26, 0.52], [1.10, -0.26, 0.52]]);
-    this._addAdditiveBoneTrack(tracks, 'CC_Base_L_Forearm_63', times2, [[1.06, 0.22, 0], [1.06, 0.22, 0]]);
-    this._addAdditiveBoneTrack(tracks, 'CC_Base_R_Forearm_89', times2, [[1.06, -0.22, 0], [1.06, -0.22, 0]]);
-
-    return new THREE.AnimationClip('heroine_ride', d, tracks);
+  _createPillionRideClip() {
+    const pose = {
+      hipOffset: [0, -0.012, 0.01],
+      mixamorigHips_01: [0.22, 0, 0],
+      mixamorigSpine_02: [0.12, 0, 0],
+      mixamorigSpine2_04: [0.22, 0, 0],
+      mixamorigHead_06: [-0.26, 0.06, 0],
+      mixamorigLeftShoulder_08: [-0.04, 0, -0.06],
+      mixamorigRightShoulder_031: [-0.04, 0, 0.06],
+      // Tuck A-pose upper arms inward (-0.36/+0.36 Z) close to ribs, bend elbows forward onto Hero's waist
+      mixamorigLeftArm_09: [-0.30, -0.04, -0.36],
+      mixamorigRightArm_032: [-0.30, 0.04, 0.36],
+      mixamorigLeftForeArm_010: [-1.02, -0.24, -0.38],
+      mixamorigRightForeArm_033: [-1.02, 0.24, 0.38],
+      // Keep wrists aligned in character space with forearms so hands never bend or twist awkwardly
+      mixamorigLeftHand_011: [-1.02, -0.24, -0.38],
+      mixamorigRightHand_034: [-1.02, 0.24, 0.38],
+      mixamorigLeftUpLeg_055: [-1.18, 0.10, 0.24],
+      mixamorigRightUpLeg_060: [-1.18, -0.10, -0.24],
+      mixamorigLeftLeg_056: [1.22, 0, 0],
+      mixamorigRightLeg_061: [1.22, 0, 0]
+    };
+    return this._buildPoseClipFromBind('heroine_ride', 2.0, [0, 2.0], [pose, pose]);
   }
 
   _transitionTo(name, fadeDuration = 0.2) {
@@ -678,6 +534,7 @@ export class HeroineManager {
     this._mountedBike = null;
     this._inVehicleAttached = false;
     this._wasInVehicle = false;
+    this.isDancing = false;
     this.state = 'LOST';
     this.currentWorld = this.city;
     this.isMoving = false;
@@ -829,6 +686,7 @@ export class HeroineManager {
    * @param {number} heroYaw
    */
   onZoneTransition(zone, world, heroPos, heroYaw) {
+    this.isDancing = false;
     if (this.state === 'LOST') {
       this.setSuspended(zone === 'home');
       return;
@@ -996,7 +854,7 @@ export class HeroineManager {
     this._restoreHierarchyAutoUpdate();
     if (activeBike.riderMount) {
       activeBike.riderMount.add(this.group);
-      this.group.position.set(0, 0.058, -0.118);
+      this.group.position.set(0, 0.018, -0.102);
       this.group.rotation.set(0, 0, 0);
       this.group.scale.set(1, 1, 1);
     }
@@ -1353,6 +1211,38 @@ export class HeroineManager {
     }
   }
 
+  canOfferDance(heroPos, activeZone, inVehicle = false, isAiming = false, isDead = false) {
+    if (
+      !this.model || !heroPos || isDead || inVehicle || isAiming ||
+      this.state !== 'FOLLOWING' || this._mountedBike || this._inVehicleAttached || this.isSwimming ||
+      (activeZone !== 'city' && activeZone !== 'home')
+    ) return false;
+    const dx = heroPos.x - this.group.position.x;
+    const dz = heroPos.z - this.group.position.z;
+    const maxD = this.isDancing ? 3.2 : 2.6;
+    return dx * dx + dz * dz <= maxD * maxD && Math.abs(heroPos.y - this.group.position.y) <= 2.0;
+  }
+
+  toggleDance(heroPos = null) {
+    if (!this.actions.dance || this.state !== 'FOLLOWING' || this._mountedBike || this._inVehicleAttached || this.isSwimming) {
+      return false;
+    }
+    this.isDancing = !this.isDancing;
+    if (this.isDancing) {
+      this.isMoving = false;
+      this.currentSpeed = 0;
+      this._aiState = 'IDLE';
+      if (heroPos) {
+        this.facingYaw = Math.atan2(heroPos.x - this.group.position.x, heroPos.z - this.group.position.z);
+        this.group.rotation.y = this.facingYaw;
+      }
+      this._transitionTo('dance', 0.22);
+    } else {
+      this._transitionTo('idle', 0.22);
+    }
+    return true;
+  }
+
   /**
    * Per-frame discovery, follow AI, vehicle accompaniment, and animation LOD.
    * @param {number} dt
@@ -1377,12 +1267,14 @@ export class HeroineManager {
     const heroPos = hero.getPosition();
 
     if (this.state === 'LOST') {
+      this.isDancing = false;
       this._updateLost(dt, heroPos, activeVehicle, activeZone);
       return;
     }
 
     const inVehicleNow = Boolean(activeZone === 'city' && (activeVehicle || activeBike));
     if (inVehicleNow) {
+      this.isDancing = false;
       this._wasInVehicle = true;
       if (activeBike) {
         this._attachToBike(activeBike);
@@ -1406,6 +1298,21 @@ export class HeroineManager {
     const dxHero = heroPos.x - gp.x;
     const dzHero = heroPos.z - gp.z;
     const heroDistSq = dxHero * dxHero + dzHero * dzHero;
+
+    if (this.isDancing) {
+      if (isAiming || this.isSwimming || heroDistSq > 3.5 * 3.5 || Math.abs(heroPos.y - gp.y) > 2.2) {
+        this.isDancing = false;
+      } else {
+        this.isMoving = false;
+        this.currentSpeed = 0;
+        this.facingYaw = lerpAngle(this.facingYaw, Math.atan2(dxHero, dzHero), 1 - Math.exp(-5.0 * dt));
+        this.group.rotation.y = this.facingYaw;
+        this._syncGroundAndWater(dt, world);
+        this._transitionTo('dance', 0.22);
+        if (this.mixer) this.mixer.update(dt);
+        return;
+      }
+    }
 
     const warpThresholdSq = activeZone === 'home' ? 4.5 * 4.5 : WARP_THRESHOLD_SQ;
     if (heroDistSq > warpThresholdSq || Math.abs(heroPos.y - gp.y) > 8.0) {
@@ -1534,7 +1441,7 @@ export class HeroineManager {
       this.mixer.stopAllAction();
       if (this.model) this.mixer.uncacheRoot(this.model);
     }
-    this._restBones.clear();
+    this._bindBones.clear();
     if (this.model) {
       this.model.traverse((child) => {
         if (!child.isMesh) return;

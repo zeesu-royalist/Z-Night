@@ -503,6 +503,44 @@ html.force-landscape #game-viewport {
   margin-right: 4px;
 }
 
+/* Clickable Dance Action Button (Strictly Mobile/Touch Corner Only, Hidden on Laptop/Desktop) */
+.heroine-dance-btn {
+  display: none;
+  position: absolute;
+  pointer-events: auto;
+  cursor: pointer;
+  background: rgba(24, 16, 26, 0.88);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  border: 1px solid rgba(251, 113, 133, 0.68);
+  border-radius: 999px;
+  padding: 6px 12px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 700;
+  color: #ffe4e6;
+  letter-spacing: 0.5px;
+  box-shadow: 0 4px 18px rgba(251, 113, 133, 0.28);
+  z-index: 32;
+  transition: opacity 0.2s ease, transform 0.2s ease, background 0.15s ease;
+}
+
+.heroine-dance-btn:hover {
+  background: rgba(190, 24, 93, 0.85);
+}
+
+.heroine-dance-btn.dancing {
+  border-color: rgba(52, 211, 153, 0.78);
+  box-shadow: 0 4px 18px rgba(52, 211, 153, 0.28);
+  color: #d1fae5;
+}
+
+.heroine-dance-btn.hidden {
+  opacity: 0;
+  pointer-events: none;
+  transform: translateY(-6px);
+}
+
 /* Smooth black fade when entering/exiting Safe House */
 .zone-fade {
   position: absolute;
@@ -1576,6 +1614,23 @@ html.force-landscape #game-viewport {
 
   .vehicle-prompt.hidden {
     transform: translate(-50%, -6px);
+  }
+
+  .heroine-dance-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    top: calc(max(10px, env(safe-area-inset-top)) + 166px);
+    left: max(12px, env(safe-area-inset-left));
+    right: auto;
+    bottom: auto;
+    padding: 5px 12px;
+    font-size: 10px;
+    transform: none;
+  }
+
+  .heroine-dance-btn.hidden {
+    transform: translateY(-6px);
   }
 
   .food-toast {

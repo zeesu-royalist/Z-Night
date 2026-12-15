@@ -95,6 +95,7 @@ export class Game {
       heroineDialogue: document.getElementById('heroine-dialogue'),
       heroineDialogueSpeaker: document.getElementById('heroine-dialogue-speaker'),
       heroineDialogueText: document.getElementById('heroine-dialogue-text'),
+      heroineDanceBtn: document.getElementById('heroine-dance-btn'),
       medboxHud: document.getElementById('medbox-hud'),
       medboxLabel: document.getElementById('medbox-label'),
       minimapWrap: document.getElementById('minimap-wrap'),
@@ -202,6 +203,7 @@ export class Game {
       heroineDist: '',
       heroineArrowVisible: null,
       heroineAngle: 999,
+      heroineDanceState: '',
       medboxVisible: null,
       medboxState: '',
       medboxLabel: ''
@@ -399,9 +401,9 @@ export class Game {
       },
       {
         key: 'heroine',
-        url: '/models/hero/anime-girl_running_panic.glb',
+        url: '/models/hero/ag3.glb?v=2',
         weight: 1,
-        bytes: 716000,
+        bytes: 6422700,
         label: 'Lost Survivor Companion'
       },
       {
@@ -803,6 +805,15 @@ export class Game {
       this.heroineManager.setOceanSystem(this.oceanSystem);
       this.heroineManager.init(heroineGLTF);
       this.heroineManager.onRescueDialogue((line) => this._showHeroineDialogue(line));
+      if (this.ui.heroineDanceBtn) {
+        this.ui.heroineDanceBtn.addEventListener('pointerdown', (e) => e.stopPropagation());
+        this.ui.heroineDanceBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          if (this.heroineManager?.toggleDance(this.hero?.getPosition())) {
+            this._updateHeroineHUD();
+          }
+        });
+      }
     }
 
     // 3f-c. Daytime Wildlife & Predators (Wild Deer, Stag Deer, Red Fox, plus aggressive Bengal Tiger & Grizzly Bear)
@@ -1563,6 +1574,12 @@ export class Game {
       hCtx.boatManager = this.boatManager;
       hCtx.isDead = this.isDead;
       this.heroineManager.update(dt, hCtx);
+      if (
+        !m4ActiveNow && !inVehicleNow && this.input?.consumeKeyPress('KeyF') &&
+        this.heroineManager.canOfferDance(this.hero.getPosition(), this.activeZone, false, false, this.isDead)
+      ) {
+        this.heroineManager.toggleDance(this.hero.getPosition());
+      }
     }
 
     if (this.activeZone === 'city' && focusPos) {
@@ -2154,6 +2171,18 @@ export class Game {
   _updateHeroineHUD(activeVehicle = null) {
     if (!this.heroineManager || !this.ui.heroineHud) return;
     const isLostInHome = (this.activeZone === 'home' || this.activeZone === 'basement' || this.activeZone === 'lab') && this.heroineManager.state === 'LOST';
+    if (this.ui.heroineDanceBtn) {
+      const canDance = this.heroineManager.canOfferDance(this.hero?.getPosition(), this.activeZone, Boolean(activeVehicle), this.isAimMode, this.isDead);
+      const nextDanceState = !canDance ? 'hidden' : (this.heroineManager.isDancing ? 'dancing' : 'ready');
+      if (this._hudCache.heroineDanceState !== nextDanceState) {
+        this._hudCache.heroineDanceState = nextDanceState;
+        this.ui.heroineDanceBtn.classList.toggle('hidden', nextDanceState === 'hidden');
+        this.ui.heroineDanceBtn.classList.toggle('dancing', nextDanceState === 'dancing');
+        if (nextDanceState !== 'hidden') {
+          this.ui.heroineDanceBtn.innerHTML = nextDanceState === 'dancing' ? '&#9724; Stop Dance' : '&#128131; Dance';
+        }
+      }
+    }
     const shouldShow = !this.isDead && !isLostInHome;
     if (this._hudCache.heroineVisible !== shouldShow) {
       this._hudCache.heroineVisible = shouldShow;
