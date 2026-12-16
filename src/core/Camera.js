@@ -213,9 +213,9 @@ export class Camera {
    * @param {import('../world/City.js').City} city
    * @param {object|null} [activeCar=null]
    */
-  update(dt, hero, input, city, activeCar = null, isAiming = false, useCameraHeading = false) {
+  update(dt, hero, input, city, activeCar = null, useCameraHeading = false) {
     if (this.fpsMode && !activeCar && hero) {
-      this._updateFirstPerson(dt, hero, input, city, isAiming);
+      this._updateFirstPerson(dt, hero, input);
       return;
     }
 
@@ -319,8 +319,8 @@ export class Camera {
         const probeDist = Math.min(this.distance, this._cachedSafeDist);
         const camX = this.currentPivot.x - Math.sin(this.yaw) * cosP * probeDist;
         const camZ = this.currentPivot.z - Math.cos(this.yaw) * cosP * probeDist;
-        const gy = city.getGroundHeight(camX, camZ, this.currentPivot.y + 1.3, true);
-        const validGround = gy !== null && Number.isFinite(gy) && gy <= this.currentPivot.y + 1.2;
+        const gy = city.getGroundHeight(camX, camZ, this.currentPivot.y + (this._isInterior ? 0.22 : 1.3), true);
+        const validGround = gy !== null && Number.isFinite(gy) && gy <= this.currentPivot.y + (this._isInterior ? 0.25 : 1.2);
         const oceanCamFloor = this.currentPivot.y < 0.05 ? 0.56 : 0.62;
         if (validGround) {
           this._cachedCamGroundY = this._isInterior ? gy : Math.max(gy, oceanCamFloor);
@@ -365,7 +365,7 @@ export class Camera {
     this.instance.lookAt(this.currentPivot);
   }
 
-  _updateFirstPerson(dt, hero, input, city, isAiming) {
+  _updateFirstPerson(dt, hero, input) {
     this.instance.up.set(0, 1, 0);
     this._bankAngle = 0;
     const clampedDt = Math.min(dt, 0.05);
@@ -373,10 +373,9 @@ export class Camera {
       input.consumeMouseDelta(this._mouseDelta);
       const locked = Boolean(document.pointerLockElement);
       if (locked || input.isDragging || input.fpsPointerMode) {
-        const adsScale = isAiming ? 0.62 : 1.0;
         const alpha = 1 - Math.exp(-34 * clampedDt);
-        this._smoothDx = THREE.MathUtils.lerp(this._smoothDx, this._mouseDelta.x * adsScale, alpha);
-        this._smoothDy = THREE.MathUtils.lerp(this._smoothDy, this._mouseDelta.y * adsScale, alpha);
+        this._smoothDx = THREE.MathUtils.lerp(this._smoothDx, this._mouseDelta.x, alpha);
+        this._smoothDy = THREE.MathUtils.lerp(this._smoothDy, this._mouseDelta.y, alpha);
 
         const edgeTurn = input.getEdgeTurnSpeed ? input.getEdgeTurnSpeed() : 0;
         const edgePitch = input.getEdgePitchSpeed ? input.getEdgePitchSpeed() : 0;
@@ -409,7 +408,7 @@ export class Camera {
     if (hero.isMoving) {
       this._bobPhase += clampedDt * (hero.currentSpeed > 3.1 ? 12.5 : 8.8);
     }
-    const bobAmp = hero.isMoving ? (isAiming ? 0.004 : 0.011) : 0;
+    const bobAmp = hero.isMoving ? 0.011 : 0;
     const bobY = Math.sin(this._bobPhase) * bobAmp;
 
     this.instance.position.set(hPos.x, hPos.y + 0.59 + bobY, hPos.z);
@@ -422,9 +421,8 @@ export class Camera {
     );
     this.instance.quaternion.setFromEuler(this._fpsEuler);
 
-    const targetFov = isAiming ? 43 : 60;
-    if (Math.abs(this.instance.fov - targetFov) > 0.05) {
-      this.instance.fov = THREE.MathUtils.lerp(this.instance.fov, targetFov, 1 - Math.exp(-16 * clampedDt));
+    if (Math.abs(this.instance.fov - 60) > 0.05) {
+      this.instance.fov = THREE.MathUtils.lerp(this.instance.fov, 60, 1 - Math.exp(-18 * clampedDt));
       this.instance.updateProjectionMatrix();
     }
   }

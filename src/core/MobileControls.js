@@ -20,6 +20,8 @@ export class MobileControls {
 
     this.btnFwd = document.getElementById('mc-fwd');
     this.btnBack = document.getElementById('mc-back');
+    this.btnFootLeft = document.getElementById('mc-foot-left');
+    this.btnFootRight = document.getElementById('mc-foot-right');
     this.btnLeft = document.getElementById('mc-left');
     this.btnRight = document.getElementById('mc-right');
     this.btnBrake = document.getElementById('mc-brake');
@@ -32,7 +34,6 @@ export class MobileControls {
     this.btnAim = document.getElementById('mc-aim');
     this.btnAimLabel = document.getElementById('mc-aim-label');
     this.btnFire = document.getElementById('mc-fire');
-    this.btnScope = document.getElementById('mc-scope');
     this.btnReload = document.getElementById('mc-reload');
 
     this._sprintToggled = false;
@@ -44,7 +45,6 @@ export class MobileControls {
       interactVisible: false,
       interactDimmed: false,
       aimActive: false,
-      scopeActive: false,
       canReload: false,
       isAimMode: false
     };
@@ -84,9 +84,11 @@ export class MobileControls {
   }
 
   _bindAll() {
-    // On-foot camera-steered Forward / Backward buttons
+    // On-foot WASD directional buttons
     this._bindHoldButton(this.btnFwd, 'KeyW');
     this._bindHoldButton(this.btnBack, 'KeyS');
+    this._bindHoldButton(this.btnFootLeft, 'KeyA');
+    this._bindHoldButton(this.btnFootRight, 'KeyD');
 
     // Vehicle steering & pedals (exact Z-RACE style bindings)
     this._bindHoldButton(this.btnLeft, 'KeyA');
@@ -114,9 +116,6 @@ export class MobileControls {
 
     this._bindTapButton(this.btnAim, () => {
       this.input.triggerVirtualKeyPress('Space');
-    });
-    this._bindTapButton(this.btnScope, () => {
-      this.input.toggleVirtualAim();
     });
     this._bindTapButton(this.btnReload, () => {
       this.input.triggerVirtualKeyPress('KeyR');
@@ -306,14 +305,6 @@ export class MobileControls {
         if (this.btnAimLabel) {
           this.btnAimLabel.textContent = aimOn ? 'AIM OFF' : 'AIM';
         }
-      }
-    }
-
-    if (this.btnScope) {
-      const scopeOn = Boolean(ctx.isAimZooming);
-      if (this._cache.scopeActive !== scopeOn) {
-        this._cache.scopeActive = scopeOn;
-        this.btnScope.classList.toggle('active', scopeOn);
       }
     }
 

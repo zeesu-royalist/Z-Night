@@ -7,7 +7,8 @@ const POIS = [
   { id: 'airport', label: 'AIRPORT', color: '#38bdf8', path: 'M7 1l1.5 4L13 7.5v1.4L8.5 7.5V11l1.5 1.2v1L7 12.4 4 13.2v-1L5.5 11V7.5L1 8.9V7.5L5.5 5Z' },
   { id: 'basement', label: 'BASEMENT', color: '#f59e0b', path: 'M2 2h10v10H2Zm2 2v1.6h2v1.6h2v1.6h2V10H4Z' },
   { id: 'heroine', label: 'HEROINE', color: '#fb7185', path: 'M7 12.6C3 9.5 1.2 7 1.2 4.6A3.1 3.1 0 0 1 7 3a3.1 3.1 0 0 1 5.8 1.6c0 2.4-1.8 4.9-5.8 8Z' },
-  { id: 'medbox', label: 'MED BOX', color: '#34d399', path: 'M2 2h10v10H2Zm4 2v2H4v2h2v2h2V8h2V6H8V4Z' }
+  { id: 'medbox', label: 'MED BOX', color: '#34d399', path: 'M2 2h10v10H2Zm4 2v2H4v2h2v2h2V8h2V6H8V4Z' },
+  { id: 'casa_home', label: 'CASA HOME', color: '#4ade80', path: 'M7 1L1 6v7h4V9h4v4h4V6Z' }
 ];
 
 /**
@@ -37,10 +38,12 @@ export class MapSystem {
     const ab = this.airport?.boundingBox;
     const rc = this.city?.returnCoords;
     const ep = this.undergroundLab?.entrancePos;
+    const ch = this.cityExpansion?.casaHomeDoor;
     const coords = {
       home: rc ? [rc.x, rc.z] : null,
       airport: ab && !ab.isEmpty() ? [(ab.min.x + ab.max.x) * 0.5, (ab.min.z + ab.max.z) * 0.5] : null,
-      basement: ep ? [ep.x, ep.z] : null
+      basement: ep ? [ep.x, ep.z] : null,
+      casa_home: ch ? [ch.x, ch.z] : null
     };
     this._pois = POIS.map((def) => {
       const c = coords[def.id];
@@ -166,7 +169,7 @@ export class MapSystem {
       const pos = mesh.geometry.attributes.position;
       if (!pos) continue;
       const e = mesh.matrixWorld.elements, idx = mesh.geometry.index, count = idx ? idx.count : pos.count;
-      const idxArr = idx?.array || null, arr = !pos.isInterleavedBufferAttribute ? pos.array : null, pStride = arr ? pos.itemSize : 3;
+      const idxArr = idx?.array || null, arr = (!pos.isInterleavedBufferAttribute && !pos.normalized) ? pos.array : null, pStride = arr ? pos.itemSize : 3;
       const ax0 = e[0] * scale, ax4 = e[4] * scale, ax8 = e[8] * scale, ax12 = (e[12] - this.worldMinX) * scale;
       const az2 = e[2] * scale, az6 = e[6] * scale, az10 = e[10] * scale, az14 = (e[14] - this.worldMinZ) * scale;
       const e1 = e[1], e5 = e[5], e9 = e[9], col = lp === 3 ? COL_BRIDGE : COL_ROAD;

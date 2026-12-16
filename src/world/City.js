@@ -9,7 +9,7 @@ const PROBE_HEIGHTS = [0.24, 0.45, 0.65, 0.95];
 const GUARD_HEIGHTS = [0.30, 0.72, 1.05];
 const RING8_X = [1, -1, 0, 0, 0.7071, -0.7071, 0.7071, -0.7071];
 const RING8_Z = [0, 0, 1, -1, 0.7071, 0.7071, -0.7071, -0.7071];
-const ROAD_SCAN_RADII = [4, 8, 13, 20, 30, 45];
+const ROAD_SCAN_RADII = [0, 3, 6, 11, 18, 28, 42];
 
 /**
  * City
@@ -86,7 +86,10 @@ export class City {
         name.includes('ground') ||
         name.includes('asphalt');
 
-      if (isGround) {
+      if (name.includes('underlaygapseal')) {
+        mesh.castShadow = false;
+        mesh.receiveShadow = true;
+      } else if (isGround) {
         mesh.castShadow = false;
         mesh.receiveShadow = true;
         groundMeshes.push(mesh);
@@ -302,7 +305,7 @@ export class City {
    */
   getSupportHeight(x, z, radius, referenceY, currentY = null) {
     const centerY = this.getGroundHeight(x, z, referenceY, true);
-    if (radius <= 0 || (currentY !== null && centerY !== null && centerY >= currentY - 1.25)) {
+    if (radius <= 0 || (currentY !== null && centerY !== null && centerY >= currentY - 0.35)) {
       return centerY;
     }
     const maxAllowedY = currentY !== null ? currentY + 0.35 : referenceY;
@@ -643,6 +646,7 @@ export class City {
       for (let rIdx = 0; rIdx < ROAD_SCAN_RADII.length; rIdx++) {
         const r = ROAD_SCAN_RADII[rIdx];
         for (let aIdx = 0; aIdx < angles; aIdx++) {
+          if (r === 0 && aIdx > 0) break;
           const ang = (aIdx / angles) * Math.PI * 2;
           const tx = originX + Math.cos(ang) * r;
           const tz = originZ + Math.sin(ang) * r;

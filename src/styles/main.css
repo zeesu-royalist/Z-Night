@@ -590,7 +590,7 @@ html.force-landscape #game-viewport {
 }
 
 .zone-fade.loading::after {
-  content: 'LOADING BASEMENT CHARACTER...';
+  content: attr(data-label);
   position: absolute;
   top: 50%;
   left: 50%;
@@ -1797,24 +1797,27 @@ html.force-landscape #game-viewport {
   height: 23px;
 }
 
-/* On-Foot Forward / Backward Ghost-Glass Buttons (Follows Screen Camera Direction) */
+/* On-Foot WASD D-Pad Ghost-Glass Buttons */
 .mc-foot-move {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
+  display: grid;
+  grid-template-columns: repeat(3, auto);
+  gap: 8px;
 }
 
+#mc-fwd { grid-column: 2; grid-row: 1; }
+.mc-foot-row2 { grid-row: 2; }
+
 .mc-move-btn {
-  width: 64px;
-  height: 58px;
-  border-radius: 16px;
-  font-size: 9px;
-  gap: 4px;
+  width: 56px;
+  height: 52px;
+  border-radius: 14px;
+  font-size: 8.5px;
+  gap: 3px;
 }
 
 .mc-move-btn svg {
-  width: 19px;
-  height: 19px;
+  width: 18px;
+  height: 18px;
 }
 
 /* Vehicle / Aircraft Right Pedals (Inward, Balanced Z-RACE Style) */

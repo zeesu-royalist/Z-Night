@@ -71,6 +71,9 @@ export class SceneManager {
           float h = clamp(dir.y, 0.0, 1.0);
           vec3 sky = mix(horizonColor, midColor, smoothstep(0.0, 0.26, h));
           sky = mix(sky, topColor, smoothstep(0.22, 0.86, h));
+          if (dir.y < 0.0) {
+            sky = mix(sky, vec3(0.14, 0.15, 0.17) * (1.0 - nightFactor * 0.65), smoothstep(0.0, -0.06, dir.y));
+          }
 
           // Fast squaring for Sun disc + warm horizon scatter (zero pow() ALU)
           float sunDot = max(dot(dir, sunDir), 0.0);

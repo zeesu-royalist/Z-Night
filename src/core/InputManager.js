@@ -32,7 +32,6 @@ export class InputManager {
 
     // Virtual mobile touch inputs & multi-touch camera look state
     this.virtualKeys = new Set();
-    this.virtualAimToggle = false;
     this._lookTouchId = null;
     this._lastTouchX = 0;
     this._lastTouchY = 0;
@@ -118,9 +117,6 @@ export class InputManager {
     this._hasLastMouse = false;
     this._cursorXNorm = 0.5;
     this._cursorYNorm = 0.5;
-    if (!next) {
-      this.virtualAimToggle = false;
-    }
     if (!next && document.pointerLockElement === this.domElement) {
       document.exitPointerLock?.();
     }
@@ -151,7 +147,6 @@ export class InputManager {
   onBlur() {
     this.keys.clear();
     this.virtualKeys.clear();
-    this.virtualAimToggle = false;
     this.justPressed.clear();
     this.isDragging = false;
     this.isLeftDown = false;
@@ -188,13 +183,6 @@ export class InputManager {
   }
 
   /**
-   * Toggle virtual ADS scope zoom in FPS mode.
-   */
-  toggleVirtualAim() {
-    this.virtualAimToggle = !this.virtualAimToggle;
-  }
-
-  /**
    * Inject camera look delta (used by touch look drag & drag-to-aim FIRE button).
    * @param {number} dx
    * @param {number} dy
@@ -218,7 +206,12 @@ export class InputManager {
    * @returns {boolean}
    */
   hasVirtualMovement() {
-    return this.virtualKeys.has('KeyW') || this.virtualKeys.has('KeyS');
+    return (
+      this.virtualKeys.has('KeyW') ||
+      this.virtualKeys.has('KeyS') ||
+      this.virtualKeys.has('KeyA') ||
+      this.virtualKeys.has('KeyD')
+    );
   }
 
   /**
@@ -356,10 +349,6 @@ export class InputManager {
       this.fpsPointerMode &&
       (this.hasKey('KeyF') || this.hasKey('ShiftLeft') || this.hasKey('ShiftRight') || this.isLeftDown)
     );
-  }
-
-  isAimPressed() {
-    return this.fpsPointerMode && (this.isRightDown || this.hasKey('KeyV') || this.virtualAimToggle);
   }
 
   onTouchStart(event) {

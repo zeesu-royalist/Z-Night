@@ -1,215 +1,174 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 
-let cachedWoodTex = null;
-let cachedSlateTex = null;
-let cachedWarmGlowTex = null;
+const texCache = {};
 
-function getWoodTexture() {
-  if (cachedWoodTex) return cachedWoodTex;
-  const canvas = document.createElement('canvas');
-  canvas.width = 256;
-  canvas.height = 512;
-  const ctx = canvas.getContext('2d');
+function makeDoorTexture(isWood) {
+  const key = isWood ? 'wood' : 'steel';
+  if (texCache[key]) return texCache[key];
+  const c = document.createElement('canvas');
+  c.width = 256;
+  c.height = 512;
+  const ctx = c.getContext('2d');
 
-  ctx.fillStyle = '#5a3e28';
+  ctx.fillStyle = isWood ? '#6c472b' : '#262b33';
   ctx.fillRect(0, 0, 256, 512);
 
-  for (let i = 0; i < 220; i++) {
-    const x = (i * 19) % 256;
-    const alpha = 0.04 + ((i * 37) % 10) * 0.008;
-    ctx.fillStyle = i % 2 === 0 ? `rgba(28, 16, 8, ${alpha})` : `rgba(115, 82, 54, ${alpha})`;
-    ctx.fillRect(x, 0, 1 + (i % 3), 512);
-  }
-  ctx.fillStyle = 'rgba(20, 12, 6, 0.25)';
-  for (const y of [130, 256, 382]) {
-    ctx.fillRect(0, y, 256, 2);
+  // Fine natural wood grain / brushed steel streaks
+  for (let i = 0; i < 240; i++) {
+    const pos = (i * 29) % (isWood ? 256 : 512);
+    const a = 0.03 + ((i * 17) % 8) * 0.008;
+    ctx.fillStyle = i % 2 ? `rgba(255,245,230,${a * 0.55})` : `rgba(12,10,8,${a * 1.3})`;
+    if (isWood) ctx.fillRect(pos, 0, 1 + (i % 3), 512);
+    else ctx.fillRect(0, pos, 256, 1 + (i % 2));
   }
 
-  cachedWoodTex = new THREE.CanvasTexture(canvas);
-  cachedWoodTex.colorSpace = THREE.SRGBColorSpace;
-  return cachedWoodTex;
-}
+  // Subtle recessed architectural stile/panel shadow lines & edge AO
+  ctx.strokeStyle = isWood ? 'rgba(24,14,7,0.42)' : 'rgba(10,12,16,0.55)';
+  ctx.lineWidth = 3;
+  ctx.strokeRect(20, 22, 216, 468);
+  ctx.strokeStyle = isWood ? 'rgba(255,225,195,0.10)' : 'rgba(255,255,255,0.08)';
+  ctx.lineWidth = 1.5;
+  ctx.strokeRect(22, 24, 212, 464);
 
-function getBrushedSlateTexture() {
-  if (cachedSlateTex) return cachedSlateTex;
-  const canvas = document.createElement('canvas');
-  canvas.width = 256;
-  canvas.height = 512;
-  const ctx = canvas.getContext('2d');
-
-  ctx.fillStyle = '#2b323d';
+  const edge = ctx.createLinearGradient(0, 0, 256, 0);
+  edge.addColorStop(0, 'rgba(0,0,0,0.28)');
+  edge.addColorStop(0.08, 'rgba(0,0,0,0)');
+  edge.addColorStop(0.92, 'rgba(0,0,0,0)');
+  edge.addColorStop(1, 'rgba(0,0,0,0.28)');
+  ctx.fillStyle = edge;
   ctx.fillRect(0, 0, 256, 512);
 
-  for (let i = 0; i < 180; i++) {
-    const y = (i * 23) % 512;
-    ctx.fillStyle = i % 2 === 0 ? 'rgba(255,255,255,0.025)' : 'rgba(0,0,0,0.06)';
-    ctx.fillRect(0, y, 256, 1 + (i % 2));
-  }
-
-  cachedSlateTex = new THREE.CanvasTexture(canvas);
-  cachedSlateTex.colorSpace = THREE.SRGBColorSpace;
-  return cachedSlateTex;
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return (texCache[key] = tex);
 }
 
-function getWarmGlowTexture() {
-  if (cachedWarmGlowTex) return cachedWarmGlowTex;
-  const canvas = document.createElement('canvas');
-  canvas.width = 128;
-  canvas.height = 128;
-  const ctx = canvas.getContext('2d');
-  const g = ctx.createRadialGradient(64, 16, 4, 64, 48, 62);
-  g.addColorStop(0, 'rgba(255, 224, 175, 0.55)');
-  g.addColorStop(0.5, 'rgba(255, 210, 145, 0.18)');
-  g.addColorStop(1, 'rgba(255, 200, 125, 0.0)');
+function makeFrostedGlassTexture() {
+  if (texCache.glass) return texCache.glass;
+  const c = document.createElement('canvas');
+  c.width = 64;
+  c.height = 256;
+  const ctx = c.getContext('2d');
+  const g = ctx.createLinearGradient(0, 0, 0, 256);
+  g.addColorStop(0, '#9fb0c2');
+  g.addColorStop(0.5, '#c8d4e0');
+  g.addColorStop(1, '#8fa0b2');
   ctx.fillStyle = g;
-  ctx.fillRect(0, 0, 128, 128);
-
-  cachedWarmGlowTex = new THREE.CanvasTexture(canvas);
-  cachedWarmGlowTex.colorSpace = THREE.SRGBColorSpace;
-  return cachedWarmGlowTex;
+  ctx.fillRect(0, 0, 64, 256);
+  ctx.fillStyle = 'rgba(255,255,255,0.16)';
+  for (let y = 16; y < 248; y += 22) ctx.fillRect(4, y, 56, 2);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return (texCache.glass = tex);
 }
 
 /**
- * DoorBuilder
- * Builds a realistic architectural entry/exit door batched by material (low draw calls,
- * zero global scene PointLight overhead) with wood/slate textures, frosted sidelight,
- * granite threshold step, keypad, and warm baked sconce halo.
+ * Builds a sleek, low-draw-call architectural door with recessed anodized casing,
+ * frosted sidelight glazing, brushed steel pull-bar hardware, and hairline threshold sill.
  */
-export function createModernDoor({
-  width = 0.64,
-  height = 1.16,
-  isInteriorExit = true
-} = {}) {
-  const rawGroup = new THREE.Group();
-
-  const frameMat = new THREE.MeshStandardMaterial({ color: 0x1a1e24, roughness: 0.42, metalness: 0.58 });
-  const doorMat = new THREE.MeshStandardMaterial({
-    map: isInteriorExit ? getWoodTexture() : getBrushedSlateTexture(),
-    roughness: isInteriorExit ? 0.55 : 0.46,
-    metalness: isInteriorExit ? 0.06 : 0.35
+export function createModernDoor({ width = 0.64, height = 1.16, isInteriorExit = true, classic = false } = {}) {
+  const tmp = new THREE.Group();
+  const frameMat = new THREE.MeshStandardMaterial({
+    color: classic ? 0x3b2c22 : 0x16191e,
+    roughness: classic ? 0.78 : 0.36,
+    metalness: classic ? 0.12 : 0.72
   });
-  const trimMat = new THREE.MeshStandardMaterial({ color: 0xd0d5dd, roughness: 0.24, metalness: 0.9 });
-  const brassMat = new THREE.MeshStandardMaterial({ color: 0xd6a656, roughness: 0.32, metalness: 0.85 });
+  const useWood = isInteriorExit || classic;
+  const leafMat = new THREE.MeshStandardMaterial({
+    map: makeDoorTexture(useWood),
+    roughness: useWood ? 0.55 : 0.38,
+    metalness: useWood ? 0.06 : 0.42
+  });
+  const metalMat = new THREE.MeshStandardMaterial({
+    color: classic ? 0xb5945b : 0xcbd2db,
+    roughness: classic ? 0.34 : 0.22,
+    metalness: 0.88
+  });
   const glassMat = new THREE.MeshStandardMaterial({
-    color: isInteriorExit ? 0xffebd1 : 0xffe4b8,
-    emissive: isInteriorExit ? 0xd49c54 : 0xe09f48,
-    emissiveIntensity: isInteriorExit ? 0.52 : 0.48,
-    roughness: 0.22,
-    metalness: 0.08,
+    map: makeFrostedGlassTexture(),
+    color: 0xdbe6f0,
+    roughness: 0.25,
+    metalness: 0.15,
     transparent: true,
-    opacity: 0.88
+    opacity: 0.78
   });
-  const stoneMat = new THREE.MeshStandardMaterial({ color: 0x525760, roughness: 0.85, metalness: 0.05 });
 
-  const frameThick = 0.052;
-  const frameDepth = 0.11;
-  const sidelightW = 0.11;
-  const leafWidth = width - sidelightW - 0.032;
+  const ft = classic ? 0.032 : 0.024;
+  const fd = classic ? 0.06 : 0.095;
+  const sideW = classic ? 0 : width * 0.14;
+  const leafW = classic ? width : (width - sideW - 0.02);
+  const leafX = classic ? 0 : -(sideW + 0.015) * 0.5;
 
-  const addPart = (geo, mat, x, y, z, rx = 0, cast = true) => {
+  const add = (geo, mat, x, y, z, rx = 0, cast = true) => {
     const m = new THREE.Mesh(geo, mat);
     m.position.set(x, y, z);
-    if (rx !== 0) m.rotation.x = rx;
+    if (rx) m.rotation.x = rx;
     m.castShadow = cast;
     m.receiveShadow = true;
-    rawGroup.add(m);
+    tmp.add(m);
   };
 
-  if (!isInteriorExit) {
-    addPart(new THREE.BoxGeometry(width + 0.18, 0.15, 0.34), stoneMat, 0, -0.06, 0.09);
+  // Slim architectural perimeter casing + threshold sill
+  const jambGeo = new THREE.BoxGeometry(ft, height + ft, fd);
+  add(jambGeo, frameMat, -width * 0.5 - ft * 0.5, (height + ft) * 0.5, 0);
+  add(jambGeo, frameMat, width * 0.5 + ft * 0.5, (height + ft) * 0.5, 0);
+  add(new THREE.BoxGeometry(width + ft * 2, ft * 1.15, fd + 0.008), frameMat, 0, height + ft * 0.55, 0);
+  if (!classic) {
+    add(new THREE.BoxGeometry(0.018, height, fd * 0.8), frameMat, width * 0.5 - sideW - 0.01, height * 0.5, -0.006, 0, false);
   }
-  addPart(new THREE.BoxGeometry(width + 0.09, 0.014, frameDepth + 0.04), trimMat, 0, 0.008, 0, 0, false);
+  add(new THREE.BoxGeometry(width + 0.03, 0.008, fd + 0.03), classic ? frameMat : metalMat, 0, 0.004, 0.006, 0, false);
 
-  // Frame posts, header, mullion, canopy, sconce housing
-  const jambGeo = new THREE.BoxGeometry(frameThick, height + frameThick, frameDepth);
-  addPart(jambGeo, frameMat, -width * 0.5 - frameThick * 0.5, (height + frameThick) * 0.5, 0);
-  addPart(jambGeo, frameMat, width * 0.5 + frameThick * 0.5, (height + frameThick) * 0.5, 0);
-  addPart(new THREE.BoxGeometry(width + frameThick * 2, frameThick * 1.25, frameDepth + 0.015), frameMat, 0, height + frameThick * 0.55, 0);
-  addPart(new THREE.BoxGeometry(0.03, height, frameDepth * 0.85), frameMat, width * 0.5 - sidelightW - 0.015, height * 0.5, 0, 0, false);
-  addPart(new THREE.BoxGeometry(0.18, 0.024, 0.042), frameMat, 0, height + frameThick + 0.018, isInteriorExit ? 0.04 : 0.14, 0, false);
-
-  if (!isInteriorExit) {
-    addPart(new THREE.BoxGeometry(width + 0.24, 0.028, 0.28), frameMat, 0, height + frameThick + 0.03, 0.12);
-    addPart(new THREE.BoxGeometry(0.035, 0.055, 0.018), frameMat, width * 0.5 + frameThick * 0.5, height * 0.48, frameDepth * 0.5 + 0.008, 0, false);
-    addPart(new THREE.BoxGeometry(0.014, 0.008, 0.006), new THREE.MeshBasicMaterial({ color: 0x34d399 }), width * 0.5 + frameThick * 0.5, height * 0.495, frameDepth * 0.5 + 0.017, 0, false);
-  }
-
-  // Frosted sidelight & sconce bulb
-  addPart(new THREE.BoxGeometry(sidelightW - 0.014, height - 0.035, 0.018), glassMat, width * 0.5 - sidelightW * 0.5, height * 0.5, 0, 0, false);
-  addPart(new THREE.BoxGeometry(0.15, 0.01, 0.028), glassMat, 0, height + frameThick + 0.008, isInteriorExit ? 0.04 : 0.14, 0, false);
-
-  // Door leaf, inlays, plaque, handle
-  const leafOffsetX = -(sidelightW + 0.03) * 0.5;
-  addPart(new THREE.BoxGeometry(leafWidth, height - 0.012, 0.042), doorMat, leafOffsetX, height * 0.5, -0.008);
-
-  const inlayGeo = new THREE.BoxGeometry(leafWidth - 0.04, 0.009, 0.046);
-  for (const fracY of [0.26, 0.5, 0.74]) {
-    addPart(inlayGeo, trimMat, leafOffsetX, height * fracY, -0.008, 0, false);
-  }
-  addPart(new THREE.BoxGeometry(0.085, 0.032, 0.008), brassMat, leafOffsetX, height * 0.65, 0.016, 0, false);
-
-  const handleX = leafOffsetX + leafWidth * 0.34;
-  const handleY = height * 0.44;
-  addPart(new THREE.BoxGeometry(0.028, 0.088, 0.05), trimMat, handleX, handleY, -0.008, 0, false);
-  const stemGeo = new THREE.CylinderGeometry(0.007, 0.007, 0.028, 8);
-  const leverGeo = new THREE.BoxGeometry(0.066, 0.012, 0.011);
-  for (const sideZ of [-1, 1]) {
-    addPart(stemGeo, trimMat, handleX, handleY + 0.014, -0.008 + sideZ * 0.034, Math.PI / 2, false);
-    addPart(leverGeo, trimMat, handleX - 0.025, handleY + 0.014, -0.008 + sideZ * 0.049, 0, false);
+  if (!isInteriorExit && !classic) {
+    // Low stone entry plinth, slim rain canopy & smart keypad
+    add(new THREE.BoxGeometry(width + 0.14, 0.07, 0.26), new THREE.MeshStandardMaterial({ color: 0x454952, roughness: 0.88, metalness: 0.04 }), 0, -0.03, 0.08);
+    add(new THREE.BoxGeometry(width + 0.16, 0.018, 0.20), frameMat, 0, height + ft + 0.012, 0.09);
+    add(new THREE.BoxGeometry(0.026, 0.044, 0.012), frameMat, width * 0.5 + ft * 0.5, height * 0.48, fd * 0.5 + 0.006, 0, false);
+  } else if (classic) {
+    // Subtle sandstone stoop matching historic European ground floor
+    add(new THREE.BoxGeometry(width + 0.10, 0.05, 0.18), new THREE.MeshStandardMaterial({ color: 0xb7afa3, roughness: 0.90, metalness: 0.02 }), 0, -0.025, 0.05, 0, false);
   }
 
-  // Coir doormat
-  addPart(
-    new THREE.BoxGeometry(width - 0.04, 0.01, 0.24),
-    new THREE.MeshStandardMaterial({ color: 0x2a2724, roughness: 0.95, metalness: 0.02 }),
-    0, 0.008, 0.22, 0, false
-  );
+  // Recessed walnut/steel door leaf + optional vertical sidelight glass
+  add(new THREE.BoxGeometry(leafW, height - 0.008, 0.036), leafMat, leafX, height * 0.5, -0.012);
+  if (!classic) {
+    add(new THREE.BoxGeometry(sideW - 0.01, height - 0.02, 0.012), glassMat, width * 0.5 - sideW * 0.5, height * 0.5, -0.018, 0, false);
+  }
 
-  // Batch static door parts by material so each door is <= 8 draw calls
-  rawGroup.updateMatrixWorld(true);
-  const groups = new Map();
-  rawGroup.traverse((child) => {
-    if (!child.isMesh) return;
-    const mat = child.material;
-    let bucket = groups.get(mat.uuid);
-    if (!bucket) {
-      bucket = { mat, geos: [], cast: false };
-      groups.set(mat.uuid, bucket);
-    }
-    if (child.castShadow) bucket.cast = true;
-    const g = child.geometry.clone();
-    g.applyMatrix4(child.matrixWorld);
-    bucket.geos.push(g.index ? g.toNonIndexed() : g);
-    child.geometry.dispose();
+  // Full-height modern cylindrical pull-bar + deadbolt cylinder + recessed backplate
+  const hx = leafX + leafW * 0.36;
+  const barH = height * 0.34;
+  const barY = height * 0.47;
+  const standGeo = new THREE.CylinderGeometry(0.0055, 0.0055, 0.026, 8);
+  add(new THREE.CylinderGeometry(0.008, 0.008, barH, 10), metalMat, hx, barY, 0.034, 0, false);
+  add(standGeo, metalMat, hx, barY + barH * 0.36, 0.020, Math.PI / 2, false);
+  add(standGeo, metalMat, hx, barY - barH * 0.36, 0.020, Math.PI / 2, false);
+  add(new THREE.CylinderGeometry(0.009, 0.009, 0.010, 12), metalMat, hx, height * 0.58, 0.009, Math.PI / 2, false);
+
+  // Batch into <= 4 static draw calls grouped by material
+  tmp.updateMatrixWorld(true);
+  const buckets = new Map();
+  tmp.traverse((c) => {
+    if (!c.isMesh) return;
+    let b = buckets.get(c.material.uuid);
+    if (!b) buckets.set(c.material.uuid, (b = { mat: c.material, geos: [], cast: false }));
+    if (c.castShadow) b.cast = true;
+    const g = c.geometry.clone();
+    g.applyMatrix4(c.matrixWorld);
+    buckets.get(c.material.uuid).geos.push(g.index ? g.toNonIndexed() : g);
+    c.geometry.dispose();
   });
 
-  const finalGroup = new THREE.Group();
-  finalGroup.name = isInteriorExit ? 'SafeHouseExitDoor' : 'SafeHouseEntranceGate';
-  for (const b of groups.values()) {
+  const out = new THREE.Group();
+  out.name = isInteriorExit ? 'SafeHouseExitDoor' : 'SafeHouseEntranceGate';
+  for (const b of buckets.values()) {
     const merged = mergeGeometries(b.geos, false);
     b.geos.forEach((g) => g.dispose());
-    if (merged) {
-      const mesh = new THREE.Mesh(merged, b.mat);
-      mesh.castShadow = b.cast;
-      mesh.receiveShadow = true;
-      finalGroup.add(mesh);
-    }
+    if (!merged) continue;
+    const mesh = new THREE.Mesh(merged, b.mat);
+    mesh.castShadow = b.cast;
+    mesh.receiveShadow = true;
+    out.add(mesh);
   }
-
-  // Zero-cost baked warm overhead light halo on front door surface (replaces expensive global PointLight)
-  const halo = new THREE.Mesh(
-    new THREE.PlaneGeometry(width * 0.85, height * 0.65),
-    new THREE.MeshBasicMaterial({
-      map: getWarmGlowTexture(),
-      transparent: true,
-      depthWrite: false,
-      blending: THREE.AdditiveBlending,
-      opacity: 0.72
-    })
-  );
-  halo.position.set(0, height * 0.72, 0.022);
-  finalGroup.add(halo);
-
-  return finalGroup;
+  return out;
 }

@@ -118,6 +118,7 @@ function buildInteriorBVHs(
   root.updateMatrixWorld(true);
   const floorPos = [];
   const obsPos = [];
+  const camPos = [];
   const vA = new THREE.Vector3();
   const vB = new THREE.Vector3();
   const vC = new THREE.Vector3();
@@ -131,13 +132,8 @@ function buildInteriorBVHs(
     const matNames = (Array.isArray(n.material) ? n.material : [n.material])
       .map((m) => (m?.name || '').toLowerCase())
       .join(' ');
-    const isSkipMesh =
-      n.userData?.isJailGate ||
-      lowerName.includes('ceiling') ||
-      matNames.includes('ceiling') ||
-      lowerName.includes('lamp') ||
-      matNames.includes('lamp');
-    if (isSkipMesh) return;
+    if (n.userData?.isJailGate || lowerName.includes('lamp') || matNames.includes('lamp')) return;
+    const isCeilingMesh = lowerName.includes('ceiling') || matNames.includes('ceiling');
     const pos = n.geometry.attributes.position;
     const idx = n.geometry.index;
     const count = idx ? idx.count : pos.count;
@@ -153,6 +149,10 @@ function buildInteriorBVHs(
       nm.crossVectors(e1, e2);
       if (nm.lengthSq() < 1e-10) continue;
       nm.normalize();
+      if (isCeilingMesh) {
+        camPos.push(vA.x, vA.y, vA.z, vB.x, vB.y, vB.z, vC.x, vC.y, vC.z);
+        continue;
+      }
       const midX = (vA.x + vB.x + vC.x) / 3;
       const midY = (vA.y + vB.y + vC.y) / 3;
       const midZ = (vA.z + vB.z + vC.z) / 3;
@@ -160,6 +160,7 @@ function buildInteriorBVHs(
 
       if (Math.abs(nm.y) > 0.72 && midY >= floorMinY && midY <= floorMaxY) {
         floorPos.push(vA.x, vA.y, vA.z, vB.x, vB.y, vB.z, vC.x, vC.y, vC.z);
+        camPos.push(vA.x, vA.y, vA.z, vB.x, vB.y, vB.z, vC.x, vC.y, vC.z);
       } else if (Math.abs(nm.y) < 0.75 && midY >= minWallY && midY <= maxWallY) {
         if (
           stairZone &&
@@ -173,21 +174,28 @@ function buildInteriorBVHs(
           continue;
         }
         obsPos.push(vA.x, vA.y, vA.z, vB.x, vB.y, vB.z, vC.x, vC.y, vC.z);
+        camPos.push(vA.x, vA.y, vA.z, vB.x, vB.y, vB.z, vC.x, vC.y, vC.z);
+      } else if (midY > floorMaxY) {
+        camPos.push(vA.x, vA.y, vA.z, vB.x, vB.y, vB.z, vC.x, vC.y, vC.z);
       }
     }
   });
 
-  const makeMesh = (arr) => {
+  const buildBVH = (arr) => {
+    if (!arr.length) return null;
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.Float32BufferAttribute(arr, 3));
     const m = new THREE.Mesh(g);
     m.updateMatrixWorld(true);
-    return m;
+    const bvh = new SpatialBVH([m]);
+    g.dispose();
+    return bvh;
   };
 
-  const floorBVH = floorPos.length ? new SpatialBVH([makeMesh(floorPos)]) : null;
-  const obstacleBVH = obsPos.length ? new SpatialBVH([makeMesh(obsPos)]) : null;
-  return { floorBVH, obstacleBVH };
+  const floorBVH = buildBVH(floorPos);
+  const obstacleBVH = buildBVH(obsPos);
+  const camBVH = buildBVH(camPos) || obstacleBVH;
+  return { floorBVH, obstacleBVH, camBVH };
 }
 
 /**
@@ -249,6 +257,7 @@ export class UndergroundLab {
     this.basementReturnYaw = Math.PI * 0.5;
     this.basementFloorBVH = null;
     this.basementObstacleBVH = null;
+    this.basementCamBVH = null;
     this.basementWeaponObstacleBVH = null;
     this.basementBounds = { minX: -6.70, maxX: 10.10, minZ: -10.65, maxZ: 26.15 };
 
@@ -396,7 +405,7 @@ export class UndergroundLab {
       const roomBox = box.setFromObject(room);
       this._basementCamBounds.maxY = Math.min(2.85, roomBox.max.y - 0.28);
 
-      const { floorBVH, obstacleBVH } = buildInteriorBVHs(
+      const { floorBVH, obstacleBVH, camBVH } = buildInteriorBVHs(
         room,
         0.16,
         3.3,
@@ -406,6 +415,7 @@ export class UndergroundLab {
       );
       this.basementFloorBVH = floorBVH;
       this.basementObstacleBVH = obstacleBVH;
+      this.basementCamBVH = camBVH;
       this.basementWeaponObstacleBVH = obstacleBVH;
       if (this.jailGates.length) {
         this.closedJailGateBVH = new SpatialBVH(this.jailGates.map((g) => g.mesh));
@@ -825,7 +835,8 @@ export class UndergroundLab {
 
   getCameraSafeDistance(origin, direction, maxDistance) {
     const bounds = this.activeStage === 'lab' ? this._labCamBounds : this._basementCamBounds;
-    return clampCameraDistance(origin, direction, maxDistance, bounds, this.obstacleBVH || this.weaponObstacleBVH, this._hit);
+    const bvh = this.activeStage === 'lab' ? this.weaponObstacleBVH : (this.basementCamBVH || this.obstacleBVH || this.weaponObstacleBVH);
+    return clampCameraDistance(origin, direction, maxDistance, bounds, bvh, this._hit, 0.08);
   }
 
   _isInOpening(x, z) {

@@ -47,7 +47,6 @@ export class WeaponSystem {
     this.mixer = null;
     this.actions = {};
     this._hipOffset = new THREE.Vector3(0.055, -0.02, -0.15);
-    this._adsOffset = new THREE.Vector3(0.001, 0.012, -0.05);
 
     // Weapon state
     this.equipped = false;
@@ -59,7 +58,6 @@ export class WeaponSystem {
     this.reloadTimer = 0;
     this.fireCooldown = 0;
     this.recoilKick = 0;
-    this.aimWeight = 0;
     this.flashTimer = 0;
     this._bobTimer = 0;
     this._lagX = 0;
@@ -241,7 +239,6 @@ export class WeaponSystem {
 
     this.root.updateMatrixWorld(true);
     const fpsCamJoint = this.rifleModel.getObjectByName('FPS_Camera_j_01');
-    const mainJoint = this.rifleModel.getObjectByName('Main_j_049');
 
     if (fpsCamJoint) {
       const jLocal = new THREE.Vector3();
@@ -252,16 +249,9 @@ export class WeaponSystem {
       this.rifleModel.position.set(-0.011, -1.539, 0.101);
     }
 
-    // Center M4 rear peep sight & front post dead-center on ADS
-    if (mainJoint) {
-      this.root.updateMatrixWorld(true);
-      const mPos = new THREE.Vector3();
-      mainJoint.getWorldPosition(mPos);
-      this.root.worldToLocal(mPos);
-      this._adsOffset.set(-mPos.x, -mPos.y - 0.028, -0.05);
-    }
-
     this._flashGroup.position.set(0.0, -0.025, -0.58);
+    this.root.position.copy(this._hipOffset);
+    this.root.rotation.set(-0.04, 0.08, 0);
     this._setReadyHoldPose();
   }
 
@@ -284,11 +274,12 @@ export class WeaponSystem {
     this.root.visible = this.equipped && Boolean(this.rifleModel);
     if (this.equipped) {
       this._hoverCooldown = 0;
+      this.root.position.copy(this._hipOffset);
+      this.root.rotation.set(-0.04, 0.08, 0);
       this.prewarmAudio();
       this._setReadyHoldPose();
     } else {
       this.flashTimer = 0;
-      this.aimWeight = 0;
       this.fireCooldown = 0;
       this.recoilKick = 0;
       this._lagX = 0;
@@ -463,7 +454,6 @@ export class WeaponSystem {
     zombieManager,
     animalManager = null,
     firePressed = false,
-    aimPressed = false,
     reloadPressed = false,
     isNight = true,
     onHitFeedback = null
@@ -483,8 +473,7 @@ export class WeaponSystem {
       this._hoverCooldown = Math.max(0, this._hoverCooldown - clampedDt);
     }
 
-    const targetTorch = isNight ? (aimPressed ? 3.8 : 3.2) : 0.35;
-    this._tacticalTorch.intensity = damp(this._tacticalTorch.intensity, targetTorch, 14, clampedDt);
+    this._tacticalTorch.intensity = damp(this._tacticalTorch.intensity, isNight ? 3.2 : 0.35, 14, clampedDt);
 
     this.fireCooldown = Math.max(0, this.fireCooldown - clampedDt);
     this.recoilKick = damp(this.recoilKick, 0, 20, clampedDt);
@@ -521,34 +510,28 @@ export class WeaponSystem {
       }
     }
 
-    // Smoothly blend between two-handed FPS ready carry & centered iron-sight ADS
-    const wantAds = aimPressed && !this.isReloading;
-    this.aimWeight = damp(this.aimWeight, wantAds ? 1.0 : 0.0, 16, clampedDt);
-
     if (hero.isMoving) {
       this._bobTimer += clampedDt * (hero.currentSpeed > 3.1 ? 12.5 : 8.8);
     } else {
       this._bobTimer += clampedDt * 1.6;
     }
-    const bobScale = hero.isMoving ? (1 - 0.65 * this.aimWeight) : 0.15;
+    const bobScale = hero.isMoving ? 1 : 0.15;
     const swayX = Math.cos(this._bobTimer * 0.5) * 0.005 * bobScale;
     const swayY = Math.sin(this._bobTimer) * 0.004 * bobScale;
 
-    // Weapon inertia lag & subtle roll from camera mouse panning
-    const lagTargetX = THREE.MathUtils.clamp((this.camera._smoothDx || 0) * -0.22, -0.024, 0.024) * (1 - 0.55 * this.aimWeight);
-    const lagTargetY = THREE.MathUtils.clamp((this.camera._smoothDy || 0) * 0.18, -0.018, 0.018) * (1 - 0.55 * this.aimWeight);
+    const lagTargetX = THREE.MathUtils.clamp((this.camera._smoothDx || 0) * -0.22, -0.024, 0.024);
+    const lagTargetY = THREE.MathUtils.clamp((this.camera._smoothDy || 0) * 0.18, -0.018, 0.018);
     this._lagX = damp(this._lagX, lagTargetX, 17, clampedDt);
     this._lagY = damp(this._lagY, lagTargetY, 17, clampedDt);
 
-    const aw = this.aimWeight;
     this.root.position.set(
-      THREE.MathUtils.lerp(this._hipOffset.x, this._adsOffset.x, aw) + swayX + this._lagX,
-      THREE.MathUtils.lerp(this._hipOffset.y, this._adsOffset.y, aw) + swayY + this._lagY + this.recoilKick * 0.005,
-      THREE.MathUtils.lerp(this._hipOffset.z, this._adsOffset.z, aw) + this.recoilKick * 0.036
+      this._hipOffset.x + swayX + this._lagX,
+      this._hipOffset.y + swayY + this._lagY + this.recoilKick * 0.005,
+      this._hipOffset.z + this.recoilKick * 0.036
     );
     this.root.rotation.set(
-      THREE.MathUtils.lerp(-0.04, 0.0, aw) + this.recoilKick * 0.032 - this._lagY * 0.85,
-      THREE.MathUtils.lerp(0.08, 0.0, aw) + this._lagX * 0.9,
+      -0.04 + this.recoilKick * 0.032 - this._lagY * 0.85,
+      0.08 + this._lagX * 0.9,
       -this._lagX * 1.4
     );
 
@@ -577,12 +560,8 @@ export class WeaponSystem {
       this.actions.fire.play();
     }
     this._playGunshotSound();
-    if (this.camera.addRecoilPitch) {
-      this.camera.addRecoilPitch(this.aimWeight > 0.5 ? 0.0075 : 0.012);
-    }
-    if (this.camera.addShake) {
-      this.camera.addShake(this.aimWeight > 0.5 ? 0.006 : 0.01);
-    }
+    this.camera.addRecoilPitch?.(0.012);
+    this.camera.addShake?.(0.01);
 
     const { zombieHit, animalHit, worldHitPoint } = this._traceAimRay(world, zombieManager, true, animalManager);
     const entityHit = zombieHit || animalHit;

@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { createModernDoor } from './DoorBuilder.js';
 
 const TARGET_COAST_Y = 0.88;
 
@@ -565,6 +566,8 @@ export class CityExpansion {
     this.boundingBox = new THREE.Box3();
     this._districtBoxes = {};
     this._disposables = [];
+    this.casaHomeDoor = null;
+    this.casaShowcaseCar = null;
 
     this._init(assets);
   }
@@ -582,6 +585,9 @@ export class CityExpansion {
     this._mountStraitBridges(assets?.bridge1?.scene, assets?.bridge2?.scene);
     if (assets?.casa?.scene) {
       this._mountCasaCity(assets.casa.scene);
+    }
+    if (assets?.casaBugatti?.scene && this.casaHomeDoor) {
+      this._mountCasaShowcaseCar(assets.casaBugatti.scene);
     }
     // Natural sandy beach paths connecting districts are built directly into OceanSystem's 2m terrain skirt
     // to eliminate saw-tooth intersections and texture seams.
@@ -866,6 +872,7 @@ export class CityExpansion {
     }
 
     this._buildMergedDesertTerrain(desertMat, districtBounds, { uMin, uMax, vMin, vMax });
+    this._sealPersianHouseInteriors(cityMeshes, districtBounds);
 
     this._districtBoxes.persian = {
       minX: districtBounds.min.x,
@@ -873,6 +880,67 @@ export class CityExpansion {
       minZ: districtBounds.min.z,
       maxZ: districtBounds.max.z
     };
+  }
+
+  _sealPersianHouseInteriors(cityMeshes, bounds) {
+    const minX = Math.floor(bounds.min.x) - 1, minZ = Math.floor(bounds.min.z) - 1;
+    const nx = Math.ceil(bounds.max.x - minX) + 2, nz = Math.ceil(bounds.max.z - minZ) + 2;
+    const isRoof = new Uint8Array(nx * nz), roofY = new Float32Array(nx * nz).fill(Infinity);
+    const baseY = PERSIAN_SPEC.baseY, beX = PERSIAN_BASEMENT_ENTRANCE.x, beZ = PERSIAN_BASEMENT_ENTRANCE.z;
+    const vA = new THREE.Vector3(), vB = new THREE.Vector3(), vC = new THREE.Vector3();
+    const stamp = (x, z, ym) => {
+      const ix = Math.floor(x - minX), iz = Math.floor(z - minZ);
+      if (ix < 0 || ix >= nx || iz < 0 || iz >= nz || (x - beX) ** 2 + (z - beZ) ** 2 < 6.25) return;
+      const c = iz * nx + ix;
+      isRoof[c] = 1;
+      if (ym < roofY[c]) roofY[c] = ym;
+    };
+
+    for (const { cls, geo } of cityMeshes) {
+      if (cls.isVisualClutter || cls.isGround || !geo?.attributes?.position) continue;
+      const pos = geo.attributes.position, idx = geo.index, count = idx ? idx.count : pos.count;
+      for (let i = 0; i < count; i += 3) {
+        vA.fromBufferAttribute(pos, idx ? idx.getX(i) : i);
+        vB.fromBufferAttribute(pos, idx ? idx.getX(i + 1) : i + 1);
+        vC.fromBufferAttribute(pos, idx ? idx.getX(i + 2) : i + 2);
+        const my = (vA.y + vB.y + vC.y) / 3;
+        if (my < baseY + 0.9 || my > baseY + 11.0) continue;
+        const ux = vB.x - vA.x, uy = vB.y - vA.y, uz = vB.z - vA.z;
+        const vx = vC.x - vA.x, vy = vC.y - vA.y, vz = vC.z - vA.z;
+        const nxv = uy * vz - uz * vy, nyv = uz * vx - ux * vz, nzv = ux * vy - uy * vx;
+        if (nyv * nyv < 0.04 * (nxv * nxv + nyv * nyv + nzv * nzv)) continue;
+        const ym = Math.max(vA.y, vB.y, vC.y);
+        const steps = Math.min(16, Math.max(1, Math.ceil(Math.max(Math.hypot(ux, uz), Math.hypot(vx, vz), Math.hypot(vC.x - vB.x, vC.z - vB.z)))));
+        for (let a = 0; a <= steps; a++) {
+          for (let b = 0; b <= steps - a; b++) {
+            const u = a / steps, v = b / steps, w = 1 - u - v;
+            stamp(vA.x * w + vB.x * u + vC.x * v, vA.z * w + vB.z * u + vC.z * v, ym);
+          }
+        }
+      }
+    }
+
+    const verts = [], yB = baseY - 0.55;
+    const quad = (x1, z1, x2, z2, yT) => yT > baseY + 0.35 && verts.push(x1, yB, z1, x2, yB, z2, x2, yT, z2, x1, yB, z1, x2, yT, z2, x1, yT, z1);
+    for (let iz = 1; iz < nz - 1; iz++) {
+      for (let ix = 1; ix < nx - 1; ix++) {
+        const i = iz * nx + ix;
+        if (!isRoof[i]) continue;
+        const yT = Math.min(baseY + 2.65, roofY[i] - 0.08), x0 = minX + ix, z0 = minZ + iz;
+        if (!isRoof[i - 1]) quad(x0, z0, x0, z0 + 1, yT);
+        if (!isRoof[i + 1]) quad(x0 + 1, z0 + 1, x0 + 1, z0, yT);
+        if (!isRoof[i - nx]) quad(x0 + 1, z0, x0, z0, yT);
+        if (!isRoof[i + nx]) quad(x0, z0 + 1, x0 + 1, z0 + 1, yT);
+      }
+    }
+    if (!verts.length) return;
+    const col = new THREE.Mesh(new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(verts, 3)));
+    col.name = 'PersianCity_houseSeals';
+    col.matrixAutoUpdate = false;
+    col.updateMatrix();
+    col.updateMatrixWorld(true);
+    this.obstacleMeshes.push(col);
+    this._disposables.push(col.geometry);
   }
 
   /**
@@ -2191,7 +2259,72 @@ export class CityExpansion {
       minZ: -615,
       maxZ: 675
     };
+
+    // Mount Casa Safe House entrance flush inside the BABIES LÄMMER arched brown wooden doorway
+    const door = createModernDoor({ width: 0.54, height: 0.88, isInteriorExit: false, classic: true });
+    const doorYaw = Math.atan2(-0.165, -0.986);
+    door.position.set(-632.96, 1.76, -1110.03);
+    door.rotation.y = doorYaw;
+    door.traverse((n) => { n.matrixAutoUpdate = false; n.updateMatrix(); });
+    this.group.add(door);
+    this.casaHomeDoor = {
+      x: -632.96,
+      z: -1110.03,
+      spawnX: -633.18,
+      spawnY: 1.78,
+      spawnZ: -1111.32,
+      spawnYaw: doorYaw,
+      radius: 1.45
+    };
   }
+
+  _nearXZ(pt, pos) {
+    if (!pt || !pos) return false;
+    const dx = pos.x - pt.x, dz = pos.z - pt.z;
+    return dx * dx + dz * dz <= pt.radius * pt.radius;
+  }
+
+  isNearCasaHomeReturn(heroPos) { return this._nearXZ(this.casaHomeDoor, heroPos); }
+
+  _mountCasaShowcaseCar(carScene) {
+    const carX = -633.67, carZ = -1114.27;
+    const yaw = this.casaHomeDoor.spawnYaw + Math.PI * 0.5;
+    this.group.updateMatrixWorld(true);
+    const hits = new THREE.Raycaster(
+      new THREE.Vector3(carX, 20, carZ),
+      new THREE.Vector3(0, -1, 0)
+    ).intersectObjects(this.casaStreetMeshes.length ? this.casaStreetMeshes : this.groundMeshes, false);
+    const roadY = hits.length ? hits[0].point.y : 1.78;
+
+    carScene.name = 'CasaShowcaseBugatti';
+    carScene.scale.setScalar(0.73);
+    carScene.position.set(carX, roadY, carZ);
+    carScene.rotation.y = yaw;
+    carScene.traverse((n) => {
+      n.matrixAutoUpdate = false;
+      n.updateMatrix();
+      if (n.isMesh) {
+        n.castShadow = !n.material?.transparent;
+        n.receiveShadow = true;
+      }
+    });
+    this.group.add(carScene);
+
+    // 12-triangle proxy collider in obstacleMeshes so BVH skips 87k visual car tris
+    const colGeo = new THREE.BoxGeometry(0.70, 0.38, 1.62);
+    const col = new THREE.Mesh(colGeo);
+    col.visible = false;
+    col.position.set(carX, roadY + 0.19, carZ);
+    col.rotation.y = yaw;
+    col.matrixAutoUpdate = false;
+    col.updateMatrix();
+    col.updateMatrixWorld(true);
+    this.obstacleMeshes.push(col);
+    this._disposables.push(colGeo);
+    this.casaShowcaseCar = { x: carX, z: carZ, radius: 1.75 };
+  }
+
+  isNearCasaShowcaseCar(heroPos) { return this._nearXZ(this.casaShowcaseCar, heroPos); }
 
   containsPoint(pos) {
     if (!pos) return null;

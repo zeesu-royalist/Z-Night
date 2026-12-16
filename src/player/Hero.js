@@ -820,7 +820,15 @@ export class Hero {
     const worldY = this.world.getSupportHeight
       ? this.world.getSupportHeight(pos.x, pos.z, 0.24, queryRefY, pos.y)
       : this.world.getGroundHeight(pos.x, pos.z, queryRefY, true);
-    if (worldY !== null) return worldY;
+    if (worldY !== null) {
+      if (!this.isInWater && this.world === os?.city && this.world.getGroundHeight) {
+        const topY = this.world.getGroundHeight(pos.x, pos.z, pos.y + 1.45, false);
+        if (topY !== null && topY > pos.y + 0.14 && topY - worldY >= 0.32 && topY - pos.y <= 1.25) {
+          return topY;
+        }
+      }
+      return worldY;
+    }
     if (!this.isInWater && this.world.getGroundHeight) {
       const skyY = this.world.getGroundHeight(pos.x, pos.z, 60, false);
       if (skyY !== null && skyY > pos.y) return skyY;

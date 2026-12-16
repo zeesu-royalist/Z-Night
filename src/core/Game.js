@@ -129,6 +129,8 @@ export class Game {
     this.islandManager = null;
     this.oceanSystem = null;
     this.safeHouse = null;
+    this.casaSafeHouse = null;
+    this.activeHome = null;
     this.carManager = null;
     this.bikeManager = null;
     this.helicopterManager = null;
@@ -321,6 +323,20 @@ export class Game {
         label: 'Safe House Interior'
       },
       {
+        key: 'casa_home',
+        url: '/models/homes/free_loft_18_mini_office_v.optimization.glb',
+        weight: 1,
+        bytes: 832000,
+        label: 'Casa Loft Office Interior'
+      },
+      {
+        key: 'casa_bugatti',
+        url: '/models/cars/bugatti_bolide_free_3d___low_poly_-_low_details.glb',
+        weight: 1,
+        bytes: 663500,
+        label: 'Casa Bugatti Bolide Showcase'
+      },
+      {
         key: 'city',
         url: '/models/city/city_3d_model.glb',
         weight: 12,
@@ -509,6 +525,7 @@ export class Game {
         key: 'm4_rifle',
         url: '/models/gun/m4_fps.glb',
         weight: 1,
+        bytes: 411500,
         label: 'M4 FPS Carbine & Arms'
       },
       {
@@ -642,9 +659,13 @@ export class Game {
   setupWorld(assets) {
     const scene = this.sceneManager.getScene();
 
-    // 1. Initialize Safe House Interior (starting zone)
+    // 1. Initialize Safe House Interiors (main SafeHouse + Casa City Cobalt Loft)
     const homeGLTF = assets.get('home');
-    this.safeHouse = new SafeHouse(scene, homeGLTF, this.renderer.maxAnisotropy);
+    this.safeHouse = new SafeHouse(scene, homeGLTF, this.renderer.maxAnisotropy, 'main');
+    const casaHomeGLTF = assets.get('casa_home');
+    this.casaSafeHouse = casaHomeGLTF ? new SafeHouse(scene, casaHomeGLTF, this.renderer.maxAnisotropy, 'cobalt') : null;
+    this.casaSafeHouse?.setActive(false);
+    this.activeHome = this.safeHouse;
 
     // 2. Initialize City + adjacent West Airport + South Forest Island into a single unified SpatialBVH
     const cityGLTF = assets.get('city');
@@ -662,6 +683,7 @@ export class Game {
         lakeside: assets.get('lakeside_map'),
         persian: assets.get('persian_map'),
         casa: assets.get('casa_map'),
+        casaBugatti: assets.get('casa_bugatti'),
         bridge1: assets.get('bridge_1'),
         bridge2: assets.get('bridge_2'),
       },
@@ -968,7 +990,6 @@ export class Game {
     this.input.endFrame();
 
     const fadeEl = this.ui.zoneFade;
-    if (fadeEl) fadeEl.classList.add('active');
     const loadingBasementAssets = targetZone === 'basement' &&
       this.undergroundLab &&
       (
@@ -978,7 +999,12 @@ export class Game {
         !this.undergroundLab.prisonNecromorphMixer ||
         !this.spiderMonsterManager?.isLoaded
       );
-    if (loadingBasementAssets) fadeEl?.classList.add('loading');
+    if (fadeEl) {
+      fadeEl.dataset.label = loadingBasementAssets
+        ? 'LOADING BASEMENT CHARACTER...'
+        : (targetZone === 'city' ? 'LOADING CITY...' : 'LOADING...');
+      fadeEl.classList.add('active', 'loading');
+    }
 
     setTimeout(async () => {
       if (targetZone === 'basement' && this.undergroundLab) {
@@ -1001,6 +1027,7 @@ export class Game {
       if (targetZone === 'city') {
         this.spiderMonsterManager?.deactivateAll();
         this.safeHouse.setActive(false);
+        this.casaSafeHouse?.setActive(false);
         this.undergroundLab?.setActiveStage(null);
         this.undergroundLab?.setEntranceVisible(true);
         this.city.setActive(true);
@@ -1026,8 +1053,13 @@ export class Game {
         this.lighting.setZone('city', atmo);
         this.renderer.instance.toneMappingExposure = atmo.exposure;
 
-        const spawn = opts?.spawnAt ? opts.spawnAt.clone() : this.city.getStreetSpawnPoint();
-        const yaw = opts?.yaw ?? -Math.PI / 2;
+        const casaExit = this.activeHome === this.casaSafeHouse ? this.cityExpansion?.casaHomeDoor : null;
+        const spawn = opts?.spawnAt
+          ? opts.spawnAt.clone()
+          : (casaExit
+            ? new this.hero.group.position.constructor(casaExit.spawnX, this.city.getGroundHeight(casaExit.spawnX, casaExit.spawnZ, 50) ?? casaExit.spawnY, casaExit.spawnZ)
+            : this.city.getStreetSpawnPoint());
+        const yaw = opts?.yaw ?? (casaExit ? casaExit.spawnYaw : -Math.PI / 2);
         this.hero.setWorld(this.city, spawn, yaw);
         this.heroineManager?.onZoneTransition('city', this.city, spawn, yaw);
         this.medicineManager.isNight = Boolean(atmo.isNight);
@@ -1066,7 +1098,10 @@ export class Game {
         if (this.zombieManager) this.zombieManager.setSuspended(true);
         this.animalManager?.setSuspended(true);
         this.undergroundLab?.setEntranceVisible(false);
-        this.safeHouse.setActive(!isUnderground);
+        const homeTarget = (!isUnderground && opts?.house === 'casa' && this.casaSafeHouse) ? this.casaSafeHouse : this.safeHouse;
+        this.activeHome = homeTarget;
+        this.safeHouse.setActive(!isUnderground && homeTarget === this.safeHouse);
+        this.casaSafeHouse?.setActive(!isUnderground && homeTarget === this.casaSafeHouse);
         this.undergroundLab?.setActiveStage(isBasement ? 'basement' : (isLab ? 'lab' : null));
         this.activeZone = isBasement ? 'basement' : (isLab ? 'lab' : 'home');
         this.sceneManager.setZone('home', this.dayNight.state);
@@ -1075,7 +1110,7 @@ export class Game {
 
         let indoorEntry;
         let entryYaw = -Math.PI / 2;
-        const targetWorld = isUnderground ? this.undergroundLab : this.safeHouse;
+        const targetWorld = isUnderground ? this.undergroundLab : homeTarget;
         if (isBasement) {
           indoorEntry = this.undergroundLab.getSpawnPoint('basement', Boolean(opts?.fromLab));
           entryYaw = opts?.fromLab
@@ -1086,8 +1121,8 @@ export class Game {
           indoorEntry = this.undergroundLab.getSpawnPoint('lab');
           entryYaw = this.undergroundLab.labSpawnYaw;
         } else {
-          const ep = this.safeHouse.exitPosition;
-          indoorEntry = ep.clone().set(ep.x - 0.42, this.safeHouse.getGroundHeight(ep.x - 0.42, ep.z, 0.8), ep.z);
+          indoorEntry = homeTarget.getEntryPoint();
+          entryYaw = homeTarget.spawnYaw;
         }
         this.hero.setWorld(targetWorld, indoorEntry, entryYaw);
         if (isBasement) {
@@ -1113,8 +1148,10 @@ export class Game {
 
       this._updatePromptHUD(null, '', '');
       this._updateTimeHUD(this.dayNight.state);
-      if (fadeEl) fadeEl.classList.remove('active', 'loading');
       this.isTransitioning = false;
+      if (fadeEl) {
+        requestAnimationFrame(() => requestAnimationFrame(() => fadeEl.classList.remove('active', 'loading')));
+      }
     }, 240);
   }
 
@@ -1202,7 +1239,6 @@ export class Game {
     );
 
     let fireNow = false;
-    let aimZoomNow = false;
     let reloadNow = false;
 
     if (onFootCombatZone && this.input) {
@@ -1213,7 +1249,6 @@ export class Game {
 
       if (this.isAimMode) {
         fireNow = this.input.isFirePressed();
-        aimZoomNow = this.input.isAimPressed();
         reloadNow = this.input.consumeKeyPress('KeyR');
       }
     } else {
@@ -1285,8 +1320,9 @@ export class Game {
       if (!this.isDead && !this.isWon && this.health < this.maxHealth) {
         this.health = Math.min(this.maxHealth, this.health + dt * 2.5);
       }
-      if (this.hero && this.safeHouse.isNearExit(this.hero.getPosition())) {
-        doorPrompt = '<kbd>E</kbd> Exit Safe House to City';
+      const curHome = this.activeHome || this.safeHouse;
+      if (this.hero && curHome.isNearExit(this.hero.getPosition())) {
+        doorPrompt = curHome === this.casaSafeHouse ? '<kbd>E</kbd> Exit Casa Loft to City' : '<kbd>E</kbd> Exit Safe House to City';
         if (this.input.consumeKeyPress('KeyE')) {
           this.transitionZone('city');
         }
@@ -1366,8 +1402,15 @@ export class Game {
         if (!activeMgr && !vehicleState.inVehicle && !vehicleState.promptLabel && this.city.isNearSafeHouseReturn(this.hero.getPosition())) {
           doorPrompt = '<kbd>E</kbd> Enter Safe House';
           if (this.input.consumeKeyPress('KeyE')) {
-            this.transitionZone('home');
+            this.transitionZone('home', { house: 'main' });
           }
+        } else if (!activeMgr && !vehicleState.inVehicle && !vehicleState.promptLabel && this.casaSafeHouse && this.cityExpansion?.isNearCasaHomeReturn(this.hero.getPosition())) {
+          doorPrompt = '<kbd>E</kbd> Enter Casa Cobalt Loft';
+          if (this.input.consumeKeyPress('KeyE')) {
+            this.transitionZone('home', { house: 'casa' });
+          }
+        } else if (!activeMgr && !vehicleState.inVehicle && !vehicleState.promptLabel && this.cityExpansion?.isNearCasaShowcaseCar(this.hero.getPosition())) {
+          doorPrompt = 'You have to pay to it';
         } else if (!activeMgr && !vehicleState.inVehicle && !vehicleState.promptLabel && this.undergroundLab?.isNearBeachEntrance(this.hero.getPosition())) {
           if (this.undergroundLab.isAtBasementPortal(this.hero.getPosition())) {
             this.transitionZone('basement');
@@ -1473,7 +1516,7 @@ export class Game {
 
     // 3. Update Camera (3rd-person normal roam vs persistent FPS M4 Aiming Mode)
     const activeWorld = this.activeZone === 'home'
-      ? this.safeHouse
+      ? (this.activeHome || this.safeHouse)
       : ((this.activeZone === 'basement' || this.activeZone === 'lab') ? this.undergroundLab : this.city);
     const activeCar = (this.activeZone === 'city' && this.carManager) ? this.carManager.activeCar : null;
     const activeBike = (this.activeZone === 'city' && this.bikeManager) ? this.bikeManager.activeBike : null;
@@ -1485,7 +1528,6 @@ export class Game {
     const inVehicleNow = Boolean(vehicleState && vehicleState.inVehicle);
     const m4ActiveNow = Boolean(onFootCombatZone && !inVehicleNow && this.isAimMode);
     if ((inVehicleNow || inVehicleBeforeTick) && this.isAimMode) this.isAimMode = false;
-    const isAimingNow = Boolean(m4ActiveNow && aimZoomNow);
 
     if (m4ActiveNow !== shootingActive) {
       if (this.input) this.input.setFirstPersonControl(m4ActiveNow);
@@ -1494,7 +1536,7 @@ export class Game {
         this.hero.group.visible = !m4ActiveNow;
       }
     }
-    this.camera.update(dt, this.hero, this.input, activeWorld, activeVehicle, isAimingNow, useCameraHeading);
+    this.camera.update(dt, this.hero, this.input, activeWorld, activeVehicle, useCameraHeading);
 
     if (this.mobileControls) {
       let interactLabel = '';
@@ -1502,7 +1544,7 @@ export class Game {
       if (doorPrompt) {
         interactLabel = this.activeZone === 'home'
           ? 'EXIT HOUSE'
-          : (this.activeZone === 'basement' ? 'EXIT BASEMENT' : (doorPrompt.includes('Basement') ? 'ENTER BASEMENT' : 'ENTER HOUSE'));
+          : (this.activeZone === 'basement' ? 'EXIT BASEMENT' : (doorPrompt.includes('Basement') ? 'ENTER BASEMENT' : (doorPrompt.includes('Enter') ? 'ENTER HOUSE' : '')));
       } else if (labPrompt && labPrompt.includes('<kbd>E</kbd>')) {
         interactLabel = 'DELIVER';
       } else if (inVehicleNow && vehicleState) {
@@ -1541,7 +1583,6 @@ export class Game {
         inVehicle: inVehicleNow,
         isAircraft: Boolean(vehicleState && vehicleState.isAircraft),
         isAimMode: m4ActiveNow,
-        isAimZooming: isAimingNow,
         canReload,
         interactLabel,
         interactDimmed
@@ -1643,7 +1684,6 @@ export class Game {
         zombieManager: weaponZombieManager,
         animalManager: weaponAnimalManager,
         firePressed: m4ActiveNow && fireNow,
-        aimPressed: isAimingNow,
         reloadPressed: m4ActiveNow && reloadNow,
         isNight: atmo.isNight,
         onHitFeedback: (fb) => this._onWeaponHit(fb)
@@ -2035,7 +2075,7 @@ export class Game {
     this._updateHealthHUD();
     this._updateFoodHUD();
     this._updateMedicineBoxHUD();
-    this.transitionZone('home');
+    this.transitionZone('home', { house: 'main' });
   }
 
   _onWeaponHit(fb) {
@@ -2074,11 +2114,6 @@ export class Game {
       if (this._hudCache.crosshairVisible !== shootingActive) {
         this._hudCache.crosshairVisible = shootingActive;
         this.ui.crosshair.classList.toggle('hidden', !shootingActive);
-      }
-      const nextAiming = Boolean(shootingActive && this.input && this.input.isAimPressed());
-      if (this._hudCache.crosshairAiming !== nextAiming) {
-        this._hudCache.crosshairAiming = nextAiming;
-        this.ui.crosshair.classList.toggle('aiming', nextAiming);
       }
       const nextOnTarget = Boolean(
         shootingActive &&
@@ -2436,7 +2471,7 @@ export class Game {
     if (!this.hero || this.isDead || this.isWon || this.isTransitioning) return false;
 
     if (this.activeZone !== 'city') {
-      const sp = (this.activeZone === 'home' ? this.safeHouse : (this.undergroundLab || this.safeHouse))?.spawnPoint;
+      const sp = (this.activeZone === 'home' ? (this.activeHome || this.safeHouse) : (this.undergroundLab || this.safeHouse))?.spawnPoint;
       if (!sp) return false;
       this.hero.isJumping = false;
       this.hero.verticalVelocity = 0;
@@ -2500,7 +2535,7 @@ export class Game {
       this.camera?.snapTo(this.hero.group.position, this.hero.facingYaw);
     }
 
-    this._showSurvivalToast('RELOADED ONTO NEAREST ROAD', true, 1800);
+    this._showSurvivalToast('RETURNED TO ROAD SURFACE', true, 1600);
     return true;
   }
 
@@ -2543,6 +2578,7 @@ export class Game {
     if (this.planeManager) this.planeManager.dispose();
     if (this.boatManager) this.boatManager.dispose();
     if (this.safeHouse) this.safeHouse.dispose();
+    if (this.casaSafeHouse) this.casaSafeHouse.dispose();
     if (this.islandManager) this.islandManager.dispose();
     if (this.cityExpansion) this.cityExpansion.dispose();
     if (this.airport) this.airport.dispose();
