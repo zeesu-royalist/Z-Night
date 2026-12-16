@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { prepareCleanGeometry, mergeCleanGeometries } from '../systems/AssetLoader.js';
 import { createContactShadowMesh } from '../systems/ContactShadow.js';
+import { resolveCircleVsBox, resolveBoxVsBox } from './City.js';
 
 const DUCATI_PAINTS = [
   { hex: 0xc8191e, metalness: 0.34, roughness: 0.38, clearcoat: 0.85, clearcoatRoughness: 0.06 }, // Rosso Corsa Red
@@ -63,6 +64,15 @@ export class BikeManager {
     this._slopeNormal = new THREE.Vector3();
     this._vA = new THREE.Vector3();
     this._vB = new THREE.Vector3();
+    this._collectVehiclePush = (p, outDelta) => {
+      const bike = this.activeBike;
+      if (!bike) return;
+      if (this.carManager) this.carManager.resolveCarCollisions(p, 0, null, outDelta, bike);
+      this.resolveBikeCollisions(p, 0, bike, outDelta, bike);
+    };
+    this._clampOceanBounds = (p) => {
+      if (this.oceanSystem?.mesh?.visible) this.oceanSystem.clampSwimmerBounds(p);
+    };
   }
 
   setOceanSystem(oceanSystem) {
@@ -483,19 +493,19 @@ export class BikeManager {
     bike.group.quaternion.multiplyQuaternions(bike.smoothSlopeQuat, this._yawQuat);
   }
 
-  resolveBikeCollisions(pos, entityRadius, ignoreBike = null) {
+  resolveBikeCollisions(pos, entityRadius, ignoreBike = null, outDelta = null, moverObb = null) {
+    const mHw = moverObb ? moverObb.halfWidth * 0.88 : 0;
+    const mHl = moverObb ? moverObb.halfLength * 0.93 : 0;
     for (let i = 0; i < this.bikes.length; i++) {
       const bike = this.bikes[i];
       if (!bike.placed || !bike.group.visible || bike === ignoreBike) continue;
-      const dx = pos.x - bike.group.position.x;
-      const dz = pos.z - bike.group.position.z;
-      const minDist = entityRadius + bike.radius;
-      const dSq = dx * dx + dz * dz;
-      if (dSq < minDist * minDist && dSq > 1e-6) {
-        const d = Math.sqrt(dSq);
-        const push = minDist - d;
-        pos.x += (dx / d) * push;
-        pos.z += (dz / d) * push;
+      const bp = bike.group.position;
+      const bHw = bike.halfWidth * 0.88;
+      const bHl = bike.halfLength * 0.93;
+      if (moverObb) {
+        resolveBoxVsBox(pos, moverObb.yaw, mHw, mHl, bp.x, bp.z, bike.yaw, bHw, bHl, outDelta);
+      } else {
+        resolveCircleVsBox(pos, entityRadius, bp.x, bp.z, bike.yaw, bHw, bHl, outDelta);
       }
     }
   }
@@ -525,16 +535,12 @@ export class BikeManager {
     this.activeBike = null;
 
     const bp = bike.group.position;
-    const cosY = Math.cos(bike.yaw);
-    const sinY = Math.sin(bike.yaw);
-    const sideOffset = Math.max(0.46, bike.halfWidth + 0.28);
-
-    let exitX = bp.x + cosY * sideOffset;
-    let exitZ = bp.z - sinY * sideOffset;
-    if (!this._isSpotClear(exitX, bp.y, exitZ, 0.25)) {
-      exitX = bp.x - cosY * sideOffset;
-      exitZ = bp.z + sinY * sideOffset;
-    }
+    const { x: exitX, z: exitZ } = this.city.resolveGroundExitPoint(
+      bp.x, bp.y, bp.z, bike.yaw,
+      Math.max(0.46, bike.halfWidth + 0.28), bike.halfLength + 0.35,
+      (x, y, z, r) => this._isSpotClear(x, y, z, r),
+      this.oceanSystem
+    );
 
     const groundY = this.city.getGroundHeight(exitX, exitZ, Math.max(bp.y + 0.9, 3.0));
     hero.exitVehicleAt(exitX, groundY !== null ? groundY : bp.y, exitZ, bike.yaw);
@@ -655,16 +661,15 @@ export class BikeManager {
 
     const moveDist = bike.speed * dt;
     this._moveDelta.set(Math.sin(bike.yaw) * moveDist, 0, Math.cos(bike.yaw) * moveDist);
-    this.city.resolveHorizontalCollision(bike.group.position, this._moveDelta, bike.radius * 0.85);
-    if (Math.abs(moveDist) > 1e-4 && Math.hypot(this._moveDelta.x, this._moveDelta.z) < Math.abs(moveDist) * 0.4) {
-      bike.speed *= 0.4;
-    }
-
-    bike.group.position.x += this._moveDelta.x;
-    bike.group.position.z += this._moveDelta.z;
-    if (this.oceanSystem?.mesh?.visible) this.oceanSystem.clampSwimmerBounds(bike.group.position);
-    if (this.carManager) this.carManager.resolveCarCollisions(bike.group.position, bike.radius * 0.85);
-    this.resolveBikeCollisions(bike.group.position, bike.radius * 0.85, bike);
+    const stepRes = this.city.resolveConstrainedStep(
+      bike.group.position,
+      this._moveDelta,
+      Math.max(0.28, bike.radius * 0.75),
+      this._collectVehiclePush,
+      this._clampOceanBounds
+    );
+    if (stepRes.wallBlocked) bike.speed *= 0.4;
+    else if (stepRes.vehiclePushed) bike.speed *= 0.90;
 
     const bx = bike.group.position.x;
     const by = bike.group.position.y;

@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { prepareCleanGeometry, mergeCleanGeometries } from '../systems/AssetLoader.js';
 import { createContactShadowMesh } from '../systems/ContactShadow.js';
 import { SpatialBVH } from '../systems/SpatialBVH.js';
+import { resolveCircleVsBox, resolveBoxVsBox } from './City.js';
 
 /**
  * CarManager
@@ -20,6 +21,7 @@ export class CarManager {
     this.scene = scene;
     this.city = city;
     this.oceanSystem = null;
+    this.bikeManager = null;
     this.maxAnisotropy = maxAnisotropy;
 
     this.templates = []; // Extracted normalized car prototypes (25 total)
@@ -46,6 +48,19 @@ export class CarManager {
     this._slopeNormal = new THREE.Vector3();
     this._vA = new THREE.Vector3();
     this._vB = new THREE.Vector3();
+    this._collectVehiclePush = (p, outDelta) => {
+      const car = this.activeCar;
+      if (!car) return;
+      this.resolveCarCollisions(p, 0, car, outDelta, car);
+      if (this.bikeManager) this.bikeManager.resolveBikeCollisions(p, 0, null, outDelta, car);
+    };
+    this._clampOceanBounds = (p) => {
+      if (this.oceanSystem?.mesh?.visible) this.oceanSystem.clampSwimmerBounds(p);
+    };
+  }
+
+  setBikeManager(bikeManager) {
+    this.bikeManager = bikeManager;
   }
 
   _rand() {
@@ -989,9 +1004,11 @@ export class CarManager {
    * @param {number} entityRadius
    * @param {object|null} [ignoreCar]
    */
-  resolveCarCollisions(pos, entityRadius, ignoreCar = null) {
+  resolveCarCollisions(pos, entityRadius, ignoreCar = null, outDelta = null, moverObb = null) {
     const cx = Math.floor(pos.x / this.carCellSize);
     const cz = Math.floor(pos.z / this.carCellSize);
+    const mHw = moverObb ? moverObb.halfWidth * 0.90 : 0;
+    const mHl = moverObb ? moverObb.halfLength * 0.93 : 0;
 
     for (let ox = -1; ox <= 1; ox++) {
       for (let oz = -1; oz <= 1; oz++) {
@@ -1001,18 +1018,13 @@ export class CarManager {
         for (let i = 0; i < bucket.length; i++) {
           const car = bucket[i];
           if (car === ignoreCar) continue;
-
           const cp = car.group.position;
-          const dx = pos.x - cp.x;
-          const dz = pos.z - cp.z;
-          const minDist = entityRadius + car.radius;
-          const distSq = dx * dx + dz * dz;
-
-          if (distSq < minDist * minDist && distSq > 1e-6) {
-            const dist = Math.sqrt(distSq);
-            const push = minDist - dist;
-            pos.x += (dx / dist) * push;
-            pos.z += (dz / dist) * push;
+          const cHw = car.halfWidth * 0.92;
+          const cHl = car.halfLength * 0.94;
+          if (moverObb) {
+            resolveBoxVsBox(pos, moverObb.yaw, mHw, mHl, cp.x, cp.z, car.yaw, cHw, cHl, outDelta);
+          } else {
+            resolveCircleVsBox(pos, entityRadius, cp.x, cp.z, car.yaw, cHw, cHl, outDelta);
           }
         }
       }
@@ -1053,19 +1065,14 @@ export class CarManager {
     this._freezeCarMatrices(car, true);
     this.activeCar = null;
 
-    // Compute safe driver-side exit point (fallback to passenger side if blocked)
+    // Pick clear exit side around car (shared helper prevents spawning inside adjacent walls)
     const cp = car.group.position;
-    const cosY = Math.cos(car.yaw);
-    const sinY = Math.sin(car.yaw);
-    const sideOffset = car.halfWidth + 0.35;
-
-    let exitX = cp.x + cosY * sideOffset;
-    let exitZ = cp.z - sinY * sideOffset;
-
-    if (!this._isSpotClear(exitX, cp.y, exitZ, 0.3)) {
-      exitX = cp.x - cosY * sideOffset;
-      exitZ = cp.z + sinY * sideOffset;
-    }
+    const { x: exitX, z: exitZ } = this.city.resolveGroundExitPoint(
+      cp.x, cp.y, cp.z, car.yaw,
+      car.halfWidth + 0.35, car.halfLength + 0.45,
+      (x, y, z, r) => this._isSpotClear(x, y, z, r),
+      this.oceanSystem
+    );
 
     const groundY = this.city.getGroundHeight(exitX, exitZ, Math.max(cp.y + 0.9, 3.0));
     hero.exitVehicleAt(exitX, groundY !== null ? groundY : cp.y, exitZ, car.yaw);
@@ -1213,23 +1220,18 @@ export class CarManager {
     car.pitchVel += ((longPitch - car.pitchAngle) * 74.0 - car.pitchVel * 11.0) * simDt;
     car.pitchAngle += car.pitchVel * simDt;
 
-    // Move along car heading with building wall-sliding + other car collisions
+    // Coupled wall-sliding + tight OBB car/bike collisions (zero invisible side forcefield & zero wall tunneling)
     const moveDist = car.speed * dt;
     this._moveDelta.set(Math.sin(car.yaw) * moveDist, 0, Math.cos(car.yaw) * moveDist);
-    this.city.resolveHorizontalCollision(car.group.position, this._moveDelta, car.radius * 0.78);
-
-    // Damp speed if colliding squarely with a wall
-    const actualDist = Math.hypot(this._moveDelta.x, this._moveDelta.z);
-    if (Math.abs(moveDist) > 1e-4 && actualDist < Math.abs(moveDist) * 0.4) {
-      car.speed *= 0.4;
-    }
-
-    car.group.position.x += this._moveDelta.x;
-    car.group.position.z += this._moveDelta.z;
-    if (this.oceanSystem?.mesh?.visible) {
-      this.oceanSystem.clampSwimmerBounds(car.group.position);
-    }
-    this.resolveCarCollisions(car.group.position, car.radius * 0.75, car);
+    const stepRes = this.city.resolveConstrainedStep(
+      car.group.position,
+      this._moveDelta,
+      Math.max(0.46, car.halfWidth * 1.12),
+      this._collectVehiclePush,
+      this._clampOceanBounds
+    );
+    if (stepRes.wallBlocked) car.speed *= 0.38;
+    else if (stepRes.vehiclePushed) car.speed *= 0.90;
     this._updateCarGridCell(car);
 
     // Wheelbase-filtered ground height & damped slope alignment (smooth over ramps/curbs/coastal slopes)

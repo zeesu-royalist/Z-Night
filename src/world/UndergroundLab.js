@@ -1,34 +1,39 @@
 import * as THREE from 'three';
-import { SpatialBVH } from '../systems/SpatialBVH.js';
+import { SpatialBVH, clampCameraDistance } from '../systems/SpatialBVH.js';
 import { createContactShadowMesh } from '../systems/ContactShadow.js';
 import { PERSIAN_BASEMENT_ENTRANCE } from './CityExpansion.js';
 
 const BASEMENT_SCALE = 0.46;
 const LAB_SCALE = 0.52;
 const LAB_RAW_DECK_Y = 2.55;
-const PRISON_DANCER_URL = '/models/hero/lisa02.glb';
-const PRISON_DANCER_BYTES = 15_408_148;
-const PRISON_DANCER_HEIGHT = 0.68;
-const PRISON_DANCER_X = 0.00;
-const PRISON_DANCER_Z = 16.35;
-const PRISON_DANCER_YAW = Math.PI * 0.85;
-const ZARIA_DANCER_URL = '/models/hero/zaria_hughes.glb';
-const ZARIA_DANCER_HEIGHT = 0.68;
-const ZARIA_DANCER_X = 3.09;
-const ZARIA_DANCER_Z = 25.86;
-const ZARIA_DANCER_YAW = 0;
-const CELL_DANCER_URL = '/models/hero/10player_model.glb';
-const CELL_DANCER_BYTES = 6_800_184;
-const CELL_DANCER_HEIGHT = 0.68;
-const CELL_DANCER_X = 6.7;
-const CELL_DANCER_Z = 19.04;
-const CELL_DANCER_YAW = 0;
-const PRISON_NECROMORPH_URL = '/models/zombies/zombie_monster_slasher_necromorph.glb';
-const PRISON_NECROMORPH_BYTES = 4_974_796;
-const PRISON_NECROMORPH_HEIGHT = 1.12;
-const PRISON_NECROMORPH_X = 1.79;
-const PRISON_NECROMORPH_Z = 20.4;
-const PRISON_NECROMORPH_YAW = Math.PI / 2;
+const PROBE_HEIGHTS = [0.28, 0.46];
+const PROBE_OFFSETS = [0, 1, -1];
+const SUPPORT_DIR_X = [0, 1, -1, 0, 0];
+const SUPPORT_DIR_Z = [0, 0, 0, 1, -1];
+const SUPPORT_SCRATCH_V = new THREE.Vector3();
+
+const BASEMENT_CHARACTER_SPECS = [
+  {
+    rootKey: 'prisonDancerRoot', mixerKey: 'prisonDancerMixer',
+    url: '/models/hero/lisa02.glb', estimatedBytes: 15_408_148, targetHeight: 0.68,
+    x: 0.00, z: 16.35, yaw: Math.PI * 0.85, modelYOffset: -0.035, name: 'BasementPrisonDancer'
+  },
+  {
+    rootKey: 'zariaDancerRoot', mixerKey: 'zariaDancerMixer',
+    url: '/models/hero/zaria_hughes.glb', estimatedBytes: 45_300_000, targetHeight: 0.68,
+    x: 3.09, z: 25.86, yaw: 0, modelYOffset: 0, name: 'BasementZariaDancer'
+  },
+  {
+    rootKey: 'cellDancerRoot', mixerKey: 'cellDancerMixer',
+    url: '/models/hero/10player_model.glb', estimatedBytes: 6_800_184, targetHeight: 0.68,
+    x: 6.7, z: 19.04, yaw: 0, modelYOffset: 0, name: 'BasementCellDancer'
+  },
+  {
+    rootKey: 'prisonNecromorphRoot', mixerKey: 'prisonNecromorphMixer',
+    url: '/models/zombies/zombie_monster_slasher_necromorph.glb', estimatedBytes: 4_974_796, targetHeight: 1.12,
+    x: 1.79, z: 20.4, yaw: Math.PI / 2, modelYOffset: 0, name: 'BasementPrisonNecromorph'
+  }
+];
 
 const HIT_TIERS = [
   [0.92, 0.24 * 0.24, true],
@@ -53,98 +58,6 @@ function moveTowardActor(root, tx, tz, speed, dt, lab) {
   root.position.x += md.x;
   root.position.z += md.z;
   return dist;
-}
-
-function removeChairLikeComponents(root) {
-  root.traverse((n) => {
-    if (!n.isMesh || !n.geometry?.attributes?.position) return;
-    if (!(n.name || '').includes('1_Material')) return;
-
-    const pos = n.geometry.attributes.position;
-    const index = n.geometry.index;
-    if (!index) return;
-    const triangleCount = index.count / 3;
-    if (!Number.isInteger(triangleCount) || triangleCount < 1) return;
-
-    const parent = new Int32Array(pos.count);
-    for (let i = 0; i < parent.length; i++) parent[i] = i;
-    const find = (a) => {
-      while (parent[a] !== a) {
-        parent[a] = parent[parent[a]];
-        a = parent[a];
-      }
-      return a;
-    };
-    const union = (a, b) => {
-      a = find(a);
-      b = find(b);
-      if (a !== b) parent[b] = a;
-    };
-
-    for (let i = 0; i < index.count; i += 3) {
-      const a = index.getX(i);
-      const b = index.getX(i + 1);
-      const c = index.getX(i + 2);
-      union(a, b);
-      union(b, c);
-    }
-
-    const bounds = new Map();
-    const v = new THREE.Vector3();
-    for (let i = 0; i < pos.count; i++) {
-      const rootIndex = find(i);
-      v.fromBufferAttribute(pos, i).applyMatrix4(n.matrixWorld);
-      let box = bounds.get(rootIndex);
-      if (!box) {
-        box = {
-          minX: v.x,
-          maxX: v.x,
-          minY: v.y,
-          maxY: v.y,
-          minZ: v.z,
-          maxZ: v.z
-        };
-        bounds.set(rootIndex, box);
-      } else {
-        box.minX = Math.min(box.minX, v.x);
-        box.maxX = Math.max(box.maxX, v.x);
-        box.minY = Math.min(box.minY, v.y);
-        box.maxY = Math.max(box.maxY, v.y);
-        box.minZ = Math.min(box.minZ, v.z);
-        box.maxZ = Math.max(box.maxZ, v.z);
-      }
-    }
-
-    const removedComponents = new Set();
-    for (const [rootIndex, box] of bounds) {
-      const sizeX = box.maxX - box.minX;
-      const sizeY = box.maxY - box.minY;
-      const sizeZ = box.maxZ - box.minZ;
-      if (
-        sizeX >= 0.25 &&
-        sizeX <= 1.65 &&
-        sizeY >= 0.25 &&
-        sizeY <= 1.55 &&
-        sizeZ >= 0.25 &&
-        sizeZ <= 1.65 &&
-        box.minY >= -1.2 &&
-        box.maxY <= 1.75
-      ) {
-        removedComponents.add(rootIndex);
-      }
-    }
-
-    if (removedComponents.size === 0) return;
-    const kept = [];
-    for (let i = 0; i < index.count; i += 3) {
-      const a = index.getX(i);
-      const b = index.getX(i + 1);
-      const c = index.getX(i + 2);
-      const remove = removedComponents.has(find(a));
-      if (!remove) kept.push(a, b, c);
-    }
-    n.geometry.setIndex(kept);
-  });
 }
 
 function normalizeCharacterTextureChannels(root) {
@@ -281,8 +194,8 @@ function buildInteriorBVHs(
  * UndergroundLab
  * 3-stage underground progression without interior gates:
  * 1) Beach Bunker Entrance (`basement_entrance.glb`) on Casa Beach shore
- * 2) Underground Basement (`basement.glb`) with a broken-wall breach into the Lab
- * 3) Compact Hero-scaled Sci-Fi Lab (`sf_bridge_console.glb`) with a broken-wall breach back to Basement & Cure Console
+ * 2) Underground Basement (`basement.glb`) with a portal leading into the Lab
+ * 3) Compact Hero-scaled Sci-Fi Lab (`sf_bridge_console.glb`) with elevator lift entry/exit & Cure Console
  */
 export class UndergroundLab {
   constructor(scene, assets, city, _oceanSystem, maxAnisotropy = 4, assetLoader = null) {
@@ -291,21 +204,14 @@ export class UndergroundLab {
     this.maxAnisotropy = maxAnisotropy;
     this.assetLoader = assetLoader;
     this.prisonDancerRoot = null;
-    this.prisonDancerModel = null;
     this.prisonDancerMixer = null;
-    this._prisonDancerLoadPromise = null;
     this.zariaDancerRoot = null;
-    this.zariaDancerModel = null;
     this.zariaDancerMixer = null;
-    this._zariaDancerLoadPromise = null;
     this.cellDancerRoot = null;
-    this.cellDancerModel = null;
     this.cellDancerMixer = null;
-    this._cellDancerLoadPromise = null;
     this.prisonNecromorphRoot = null;
-    this.prisonNecromorphModel = null;
     this.prisonNecromorphMixer = null;
-    this._prisonNecromorphLoadPromise = null;
+    this._charLoadPromises = new Map();
     this.portalMixer = null;
     this.jailGates = [];
     this.closedJailGateBVH = null;
@@ -350,17 +256,18 @@ export class UndergroundLab {
     this.labGroup = new THREE.Group();
     this.labGroup.name = 'UndergroundLabInterior';
     this.labLights = [];
-    // sf_bridge_console.glb lift/elevator opening, visible in the center of the room.
-    this.labLiftPosition = new THREE.Vector3(0.15, 0.0, -3.04);
-    this.labSpawn = new THREE.Vector3(0.15, 0.02, -2.62);
-    this.labSpawnYaw = 0;
-    this.labExitPos = this.labLiftPosition.clone();
+    // sf_bridge_console.glb real elevator/lift enclosure on West (-X) raised deck
+    this.labLiftPosition = new THREE.Vector3(-2.82, 0.028, -1.70);
+    this.labSpawn = new THREE.Vector3(-2.72, 0.03, -1.70);
+    this.labSpawnYaw = Math.PI * 0.5;
     this.consolePosition = new THREE.Vector3(0.15, 0.0, 0.0);
     this.labFloorBVH = null;
     this.labObstacleBVH = null;
     this.labWeaponObstacleBVH = null;
     this.weaponObstacleBVH = null;
-    this.labBounds = { minX: -4.20, maxX: 3.90, minZ: -4.10, maxZ: 4.10 };
+    this.labBounds = { minX: -3.20, maxX: 3.15, minZ: -3.05, maxZ: 3.05 };
+    this._basementCamBounds = { minX: -6.50, maxX: 9.90, minY: 0.14, maxY: 2.65, minZ: -10.45, maxZ: 25.95 };
+    this._labCamBounds = { minX: -3.08, maxX: 2.95, minY: -0.25, maxY: 1.06, minZ: -2.92, maxZ: 2.92 };
 
     this.floorBVH = null;
     this.obstacleBVH = null;
@@ -486,6 +393,8 @@ export class UndergroundLab {
       });
       this._tuneMaterials(room, true);
       this.basementGroup.add(room);
+      const roomBox = box.setFromObject(room);
+      this._basementCamBounds.maxY = Math.min(2.85, roomBox.max.y - 0.28);
 
       const { floorBVH, obstacleBVH } = buildInteriorBVHs(
         room,
@@ -554,22 +463,10 @@ export class UndergroundLab {
       lab.scale.setScalar(LAB_SCALE);
       lab.position.y = -LAB_RAW_DECK_Y * LAB_SCALE;
       lab.updateMatrixWorld(true);
-      removeChairLikeComponents(lab);
       lab.traverse((n) => {
-        if (n.isMesh) {
-          const meshName = (n.name || '').toLowerCase();
-          if (
-            meshName.includes('chair') ||
-            meshName.includes('seat') ||
-            meshName.includes('stool') ||
-            meshName.includes('bench') ||
-            meshName.includes('armrest')
-          ) {
-            n.visible = false;
-          }
-          n.castShadow = true;
-          n.receiveShadow = true;
-        }
+        if (!n.isMesh) return;
+        n.castShadow = true;
+        n.receiveShadow = true;
       });
       this._tuneMaterials(lab, true);
       this.labGroup.add(lab);
@@ -583,28 +480,31 @@ export class UndergroundLab {
       this.labObstacleBVH = null;
     }
 
-    // Lift entrance/exit; replace the old east-wall broken passage.
+    // Lift entrance/exit beacon ring inside the elevator enclosure
     const liftMarker = new THREE.Mesh(
-      new THREE.RingGeometry(0.38, 0.52, 28).rotateX(-Math.PI / 2),
+      new THREE.RingGeometry(0.28, 0.38, 24).rotateX(-Math.PI / 2),
       new THREE.MeshBasicMaterial({
         color: 0x38bdf8,
         side: THREE.DoubleSide,
         transparent: true,
-        opacity: 0.82,
+        opacity: 0.78,
         depthWrite: false
       })
     );
-    liftMarker.position.set(this.labLiftPosition.x, 0.025, this.labLiftPosition.z);
+    liftMarker.position.set(this.labLiftPosition.x, this.labLiftPosition.y + 0.008, this.labLiftPosition.z);
     this.labGroup.add(liftMarker);
 
-    const hemi = new THREE.HemisphereLight(0xdbeafe, 0x1e293b, 1.25);
-    const centerGlow = new THREE.PointLight(0x38bdf8, 2.8, 11.0, 1.2);
-    centerGlow.position.set(0.15, 1.30, 0.0);
-    const eastFill = new THREE.PointLight(0xfde68a, 1.9, 8.5, 1.4);
-    eastFill.position.set(2.7, 1.20, 0.0);
-    const westFill = new THREE.PointLight(0x93c5fd, 1.7, 9.0, 1.3);
-    westFill.position.set(-2.0, 1.20, 0.0);
-    this.labLights.push(hemi, centerGlow, eastFill, westFill);
+    const lightSpecs = [
+      [0x38bdf8, 2.8, 11.0, 1.2, 0.15, 1.30, 0.0],
+      [0xfde68a, 1.9, 8.5, 1.4, 2.7, 1.20, 0.0],
+      [0x93c5fd, 1.7, 9.0, 1.3, -2.0, 1.20, 0.0]
+    ];
+    this.labLights.push(new THREE.HemisphereLight(0xdbeafe, 0x1e293b, 1.25));
+    for (const [color, intensity, dist, decay, lx, ly, lz] of lightSpecs) {
+      const pt = new THREE.PointLight(color, intensity, dist, decay);
+      pt.position.set(lx, ly, lz);
+      this.labLights.push(pt);
+    }
     for (const l of this.labLights) this.labGroup.add(l);
 
     this.labGroup.visible = false;
@@ -615,9 +515,7 @@ export class UndergroundLab {
     this.entranceGroup.visible = Boolean(visible);
   }
 
-  _loadBasementCharacter({
-    url, estimatedBytes, targetSize, sizingMode = 'height', x, z, yaw, name, modelYOffset = 0, standUpright = false
-  }) {
+  _loadBasementCharacter({ url, estimatedBytes, targetHeight, x, z, yaw, name, modelYOffset = 0 }) {
     return this.assetLoader
       .loadGLTF(url, null, estimatedBytes)
       .then((gltf) => {
@@ -629,54 +527,28 @@ export class UndergroundLab {
         removeStaticCharacterAnimationTracks(model, danceClip);
 
         const mixer = new THREE.AnimationMixer(model);
-        const animationAction = mixer.clipAction(danceClip);
-        animationAction.setLoop(THREE.LoopRepeat, Infinity);
-        animationAction.play();
+        const action = mixer.clipAction(danceClip);
+        action.setLoop(THREE.LoopRepeat, Infinity);
+        action.play();
         mixer.update(0);
 
         const holder = new THREE.Group();
         holder.add(model);
-        if (standUpright) {
-          holder.rotation.x = Math.PI * 0.5;
-          holder.updateMatrixWorld(true);
-          let headBone = null, footBone = null;
-          model.traverse((b) => {
-            if (/head/i.test(b.name)) headBone = b;
-            if (/foot/i.test(b.name)) footBone = b;
-          });
-          if (headBone && footBone) {
-            const hv = new THREE.Vector3(), fv = new THREE.Vector3();
-            headBone.getWorldPosition(hv);
-            footBone.getWorldPosition(fv);
-            if (hv.y < fv.y) holder.rotation.x = -Math.PI * 0.5;
-          }
-        }
         holder.updateMatrixWorld(true);
         const bounds = new THREE.Box3().setFromObject(holder);
-        const modelSize = bounds.getSize(new THREE.Vector3());
-        const sourceSize = sizingMode === 'longest'
-          ? Math.max(modelSize.x, modelSize.y, modelSize.z)
-          : modelSize.y;
-        if (!Number.isFinite(sourceSize) || sourceSize <= 0) {
+        const sourceHeight = bounds.getSize(SUPPORT_SCRATCH_V).y;
+        if (!Number.isFinite(sourceHeight) || sourceHeight <= 0) {
           throw new Error(`The basement character "${name}" has invalid model dimensions.`);
         }
 
-        const scale = targetSize / sourceSize;
-        holder.scale.setScalar(scale);
+        holder.scale.setScalar(targetHeight / sourceHeight);
         holder.updateMatrixWorld(true);
-        const scaledBounds = new THREE.Box3().setFromObject(holder);
-        const scaledCenter = scaledBounds.getCenter(new THREE.Vector3());
-        holder.position.set(
-          standUpright ? -scaledCenter.x : 0,
-          modelYOffset - scaledBounds.min.y,
-          standUpright ? -scaledCenter.z : 0
-        );
+        bounds.setFromObject(holder);
+        holder.position.set(0, modelYOffset - bounds.min.y, 0);
 
         const characterRoot = new THREE.Group();
         characterRoot.name = name;
-        const hasCellFloor = this.basementFloorBVH?.raycast(
-          x, 0.45, z, 0, -1, 0, 0, 1.0, this._hit
-        );
+        const hasCellFloor = this.basementFloorBVH?.raycast(x, 0.45, z, 0, -1, 0, 0, 1.0, this._hit);
         characterRoot.position.set(x, hasCellFloor ? this._hit.y : 0, z);
         characterRoot.rotation.y = yaw;
 
@@ -692,7 +564,7 @@ export class UndergroundLab {
         this.basementGroup.add(characterRoot);
 
         this.assetLoader.cache.delete(url);
-        return { root: characterRoot, model, mixer };
+        return { root: characterRoot, mixer };
       })
       .catch((error) => {
         this.assetLoader.cache.delete(url);
@@ -706,103 +578,20 @@ export class UndergroundLab {
     }
 
     const pending = [];
-    if (!this.prisonDancerMixer) {
-      if (!this._prisonDancerLoadPromise) {
-        this._prisonDancerLoadPromise = this._loadBasementCharacter({
-          url: PRISON_DANCER_URL,
-          estimatedBytes: PRISON_DANCER_BYTES,
-          targetSize: PRISON_DANCER_HEIGHT,
-          sizingMode: 'height',
-          x: PRISON_DANCER_X,
-          z: PRISON_DANCER_Z,
-          yaw: PRISON_DANCER_YAW,
-          modelYOffset: -0.035,
-          name: 'BasementPrisonDancer'
-        })
-          .then((dancer) => {
-            this.prisonDancerRoot = dancer.root;
-            this.prisonDancerModel = dancer.model;
-            this.prisonDancerMixer = dancer.mixer;
+    for (const spec of BASEMENT_CHARACTER_SPECS) {
+      if (this[spec.mixerKey]) continue;
+      let promise = this._charLoadPromises.get(spec.mixerKey);
+      if (!promise) {
+        promise = this._loadBasementCharacter(spec)
+          .then((loaded) => {
+            this[spec.rootKey] = loaded.root;
+            this[spec.mixerKey] = loaded.mixer;
           })
-          .finally(() => {
-            this._prisonDancerLoadPromise = null;
-          });
+          .finally(() => this._charLoadPromises.delete(spec.mixerKey));
+        this._charLoadPromises.set(spec.mixerKey, promise);
       }
-      pending.push(this._prisonDancerLoadPromise);
+      pending.push(promise);
     }
-
-    if (!this.zariaDancerMixer) {
-      if (!this._zariaDancerLoadPromise) {
-        this._zariaDancerLoadPromise = this._loadBasementCharacter({
-          url: ZARIA_DANCER_URL,
-          estimatedBytes: 45_300_000,
-          targetSize: ZARIA_DANCER_HEIGHT,
-          sizingMode: 'height',
-          x: ZARIA_DANCER_X,
-          z: ZARIA_DANCER_Z,
-          yaw: ZARIA_DANCER_YAW,
-          name: 'BasementZariaDancer'
-        })
-          .then((dancer) => {
-            this.zariaDancerRoot = dancer.root;
-            this.zariaDancerModel = dancer.model;
-            this.zariaDancerMixer = dancer.mixer;
-          })
-          .finally(() => {
-            this._zariaDancerLoadPromise = null;
-          });
-      }
-      pending.push(this._zariaDancerLoadPromise);
-    }
-
-    if (!this.cellDancerMixer) {
-      if (!this._cellDancerLoadPromise) {
-        this._cellDancerLoadPromise = this._loadBasementCharacter({
-          url: CELL_DANCER_URL,
-          estimatedBytes: CELL_DANCER_BYTES,
-          targetSize: CELL_DANCER_HEIGHT,
-          sizingMode: 'height',
-          x: CELL_DANCER_X,
-          z: CELL_DANCER_Z,
-          yaw: CELL_DANCER_YAW,
-          name: 'BasementCellDancer'
-        })
-          .then((dancer) => {
-            this.cellDancerRoot = dancer.root;
-            this.cellDancerModel = dancer.model;
-            this.cellDancerMixer = dancer.mixer;
-          })
-          .finally(() => {
-            this._cellDancerLoadPromise = null;
-          });
-      }
-      pending.push(this._cellDancerLoadPromise);
-    }
-
-    if (!this.prisonNecromorphMixer) {
-      if (!this._prisonNecromorphLoadPromise) {
-        this._prisonNecromorphLoadPromise = this._loadBasementCharacter({
-          url: PRISON_NECROMORPH_URL,
-          estimatedBytes: PRISON_NECROMORPH_BYTES,
-          targetSize: PRISON_NECROMORPH_HEIGHT,
-          sizingMode: 'height',
-          x: PRISON_NECROMORPH_X,
-          z: PRISON_NECROMORPH_Z,
-          yaw: PRISON_NECROMORPH_YAW,
-          name: 'BasementPrisonNecromorph'
-        })
-          .then((character) => {
-            this.prisonNecromorphRoot = character.root;
-            this.prisonNecromorphModel = character.model;
-            this.prisonNecromorphMixer = character.mixer;
-          })
-          .finally(() => {
-            this._prisonNecromorphLoadPromise = null;
-          });
-      }
-      pending.push(this._prisonNecromorphLoadPromise);
-    }
-
     return Promise.all(pending).then(() => undefined);
   }
 
@@ -845,10 +634,10 @@ export class UndergroundLab {
     for (const g of this.jailGates) { g.mesh.position.y = g.baseY; g.mesh.visible = true; }
     this._centerGirls = [];
     this.jailZombies = [];
-    if (this.prisonDancerRoot) { this.prisonDancerRoot.position.set(PRISON_DANCER_X, 0, PRISON_DANCER_Z); this.prisonDancerRoot.rotation.set(0, PRISON_DANCER_YAW, 0); }
-    if (this.zariaDancerRoot) { this.zariaDancerRoot.position.set(ZARIA_DANCER_X, 0, ZARIA_DANCER_Z); this.zariaDancerRoot.rotation.set(0, ZARIA_DANCER_YAW, 0); }
-    if (this.cellDancerRoot) { this.cellDancerRoot.position.set(CELL_DANCER_X, 0, CELL_DANCER_Z); this.cellDancerRoot.rotation.set(0, CELL_DANCER_YAW, 0); }
-    if (this.prisonNecromorphRoot) { this.prisonNecromorphRoot.position.set(PRISON_NECROMORPH_X, 0, PRISON_NECROMORPH_Z); this.prisonNecromorphRoot.rotation.set(0, PRISON_NECROMORPH_YAW, 0); }
+    for (const spec of BASEMENT_CHARACTER_SPECS) {
+      const root = this[spec.rootKey];
+      if (root) { root.position.set(spec.x, 0, spec.z); root.rotation.set(0, spec.yaw, 0); }
+    }
   }
 
   raycastJailZombieHit(rayOrigin, rayDir, minDist = 0.25, maxDist = 68.0) {
@@ -951,22 +740,12 @@ export class UndergroundLab {
     this.labGroup.visible = showLab;
     for (const l of this.labLights) l.visible = showLab;
 
-    if (stage === 'lab') {
-      this.floorBVH = this.labFloorBVH;
-      this.obstacleBVH = this.labObstacleBVH;
-      this.weaponObstacleBVH = this.labWeaponObstacleBVH;
-      this.activeBounds = this.labBounds;
-    } else if (stage === 'basement') {
-      this.floorBVH = this.basementFloorBVH;
-      this.obstacleBVH = this.basementObstacleBVH;
-      this.weaponObstacleBVH = this.basementWeaponObstacleBVH;
-      this.activeBounds = this.basementBounds;
-    } else {
-      this.floorBVH = null;
-      this.obstacleBVH = null;
-      this.weaponObstacleBVH = null;
-      this.activeBounds = null;
-    }
+    const isLab = stage === 'lab';
+    const isBasement = stage === 'basement';
+    this.floorBVH = isLab ? this.labFloorBVH : (isBasement ? this.basementFloorBVH : null);
+    this.obstacleBVH = isLab ? this.labObstacleBVH : (isBasement ? this.basementObstacleBVH : null);
+    this.weaponObstacleBVH = isLab ? this.labWeaponObstacleBVH : (isBasement ? this.basementWeaponObstacleBVH : null);
+    this.activeBounds = isLab ? this.labBounds : (isBasement ? this.basementBounds : null);
   }
 
   updateExterior(dt) {
@@ -975,11 +754,15 @@ export class UndergroundLab {
     this._beaconRing.scale.setScalar(0.92 + Math.sin(this._pulse) * 0.12);
   }
 
-  isNearBeachEntrance(pos) {
+  _isWithinXZ(pos, target, radius) {
     if (!pos) return false;
-    const dx = pos.x - this.entrancePos.x;
-    const dz = pos.z - this.entrancePos.z;
-    return dx * dx + dz * dz <= 2.35 * 2.35 && Math.abs(pos.y - this.entrancePos.y) <= 2.2;
+    const dx = pos.x - target.x;
+    const dz = pos.z - target.z;
+    return dx * dx + dz * dz <= radius * radius;
+  }
+
+  isNearBeachEntrance(pos) {
+    return this._isWithinXZ(pos, this.entrancePos, 2.35) && Math.abs(pos.y - this.entrancePos.y) <= 2.2;
   }
 
   isAtBasementPortal(pos) {
@@ -995,39 +778,25 @@ export class UndergroundLab {
   }
 
   isNearBasementExit(pos) {
-    if (!pos) return false;
-    const dx = pos.x - this.basementExitPos.x;
-    const dz = pos.z - this.basementExitPos.z;
-    return dx * dx + dz * dz <= 0.95 * 0.95;
+    return this._isWithinXZ(pos, this.basementExitPos, 0.95);
   }
 
   isNearBasementLabBreach(pos, radius = 0.72) {
-    if (!pos) return false;
-    const dx = pos.x - this.basementLabBreachPos.x;
-    const dz = pos.z - this.basementLabBreachPos.z;
-    return dx * dx + dz * dz <= radius * radius;
+    return this._isWithinXZ(pos, this.basementLabBreachPos, radius);
   }
 
   isNearLabExit(pos, radius = 0.72) {
-    if (!pos) return false;
-    const dx = pos.x - this.labExitPos.x;
-    const dz = pos.z - this.labExitPos.z;
-    return dx * dx + dz * dz <= radius * radius;
+    return this._isWithinXZ(pos, this.labLiftPosition, radius);
   }
 
   isNearConsole(pos) {
-    if (!pos) return false;
-    const dx = pos.x - this.consolePosition.x;
-    const dz = pos.z - this.consolePosition.z;
-    return dx * dx + dz * dz <= 2.30 * 2.30;
+    return this._isWithinXZ(pos, this.consolePosition, 2.30);
   }
 
   getSpawnPoint(stage = 'basement', fromLab = false) {
-    if (stage === 'lab') {
-      const y = this.getGroundHeight(this.labSpawn.x, this.labSpawn.z, 1.0);
-      return new THREE.Vector3(this.labSpawn.x, y, this.labSpawn.z);
-    }
-    const base = fromLab ? this.basementReturnFromLab : this.basementSpawn;
+    const base = stage === 'lab'
+      ? this.labSpawn
+      : (fromLab ? this.basementReturnFromLab : this.basementSpawn);
     const y = this.getGroundHeight(base.x, base.z, 1.0);
     return new THREE.Vector3(base.x, y, base.z);
   }
@@ -1042,11 +811,9 @@ export class UndergroundLab {
     const maxStepY = currentFootY + 0.36;
     const rayY = Math.min(referenceY, currentFootY + 0.42);
     const r = Math.max(0.10, footRadius * 0.65);
-    const ox = [0, r, -r, 0, 0];
-    const oz = [0, 0, 0, r, -r];
     let best = null;
-    for (let i = 0; i < ox.length; i++) {
-      if (this.floorBVH.raycast(x + ox[i], rayY, z + oz[i], 0, -1, 0, 0, 3.2, this._hit)) {
+    for (let i = 0; i < 5; i++) {
+      if (this.floorBVH.raycast(x + SUPPORT_DIR_X[i] * r, rayY, z + SUPPORT_DIR_Z[i] * r, 0, -1, 0, 0, 3.2, this._hit)) {
         if (this._hit.y <= maxStepY && (best === null || this._hit.y > best)) {
           best = this._hit.y;
         }
@@ -1057,44 +824,28 @@ export class UndergroundLab {
   }
 
   getCameraSafeDistance(origin, direction, maxDistance) {
-    if (!this.obstacleBVH) return maxDistance;
-    const hit = this.obstacleBVH.raycast(
-      origin.x,
-      origin.y,
-      origin.z,
-      direction.x,
-      direction.y,
-      direction.z,
-      0.12,
-      maxDistance,
-      this._hit
-    );
-    return hit ? Math.max(0.45, this._hit.distance - 0.16) : maxDistance;
+    const bounds = this.activeStage === 'lab' ? this._labCamBounds : this._basementCamBounds;
+    return clampCameraDistance(origin, direction, maxDistance, bounds, this.obstacleBVH || this.weaponObstacleBVH, this._hit);
+  }
+
+  _isInOpening(x, z) {
+    if (this.activeStage === 'basement') {
+      return x >= -7.62 && x <= -5.62 && z >= 2.30 && z <= 4.02;
+    }
+    if (this.activeStage === 'lab') {
+      return x >= -3.22 && x <= -2.15 && z >= -2.06 && z <= -1.34;
+    }
+    return false;
   }
 
   resolveHorizontalCollision(currentPos, moveDelta, radius = 0.18) {
     const moveLen = Math.hypot(moveDelta.x, moveDelta.z);
-    const isInOpening = (point) => {
-      if (this.activeStage === 'basement') {
-        return point.x >= -7.62 && point.x <= -5.62 &&
-          point.z >= 2.30 && point.z <= 4.02;
-      }
-      if (this.activeStage === 'lab') {
-        return point.x >= -1.05 && point.x <= 1.35 &&
-          point.z >= -3.72 && point.z <= -2.05;
-      }
-      return false;
-    };
-    const openingAtMoveDestination = isInOpening({
-      x: currentPos.x + moveDelta.x,
-      z: currentPos.z + moveDelta.z
-    });
-    const ignoreOpeningCollision = isInOpening(currentPos) || openingAtMoveDestination;
+    const ignoreOpeningCollision =
+      this._isInOpening(currentPos.x, currentPos.z) ||
+      this._isInOpening(currentPos.x + moveDelta.x, currentPos.z + moveDelta.z);
 
     if (this.obstacleBVH && moveLen >= 1e-5 && !ignoreOpeningCollision) {
       const sideOffset = Math.max(0.12, radius * 0.65);
-      const probeHeights = [0.28, 0.46];
-      const origins = [0, 1, -1];
       for (let pass = 0; pass < 2; pass++) {
         const curLen = Math.hypot(moveDelta.x, moveDelta.z);
         if (curLen < 1e-5) break;
@@ -1107,11 +858,11 @@ export class UndergroundLab {
         let bestNx = 0;
         let bestNz = 0;
 
-        for (let oi = 0; oi < origins.length; oi++) {
-          const ox = currentPos.x + px * origins[oi];
-          const oz = currentPos.z + pz * origins[oi];
-          for (let hi = 0; hi < probeHeights.length; hi++) {
-            const py = currentPos.y + probeHeights[hi];
+        for (let oi = 0; oi < PROBE_OFFSETS.length; oi++) {
+          const ox = currentPos.x + px * PROBE_OFFSETS[oi];
+          const oz = currentPos.z + pz * PROBE_OFFSETS[oi];
+          for (let hi = 0; hi < PROBE_HEIGHTS.length; hi++) {
+            const py = currentPos.y + PROBE_HEIGHTS[hi];
             if (this.obstacleBVH.raycast(ox, py, oz, dx, 0, dz, 0, maxProbe, this._hit) && this._hit.distance < bestDist) {
               bestDist = this._hit.distance;
               bestNx = this._hit.nx;
@@ -1157,33 +908,31 @@ export class UndergroundLab {
     if (this.activeBounds) {
       const b = this.activeBounds;
       const playerRadius = Math.max(0.12, radius);
-      const minX = b.minX + playerRadius;
-      const maxX = b.maxX - playerRadius;
-      const minZ = b.minZ + playerRadius;
-      const maxZ = b.maxZ - playerRadius;
-      let nextX = currentPos.x + moveDelta.x;
-      let nextZ = currentPos.z + moveDelta.z;
-      nextX = THREE.MathUtils.clamp(nextX, minX, maxX);
-      nextZ = THREE.MathUtils.clamp(nextZ, minZ, maxZ);
+      let nextX = THREE.MathUtils.clamp(currentPos.x + moveDelta.x, b.minX + playerRadius, b.maxX - playerRadius);
+      let nextZ = THREE.MathUtils.clamp(currentPos.z + moveDelta.z, b.minZ + playerRadius, b.maxZ - playerRadius);
+      if (this.activeStage === 'lab' && nextX < -2.44) {
+        if (currentPos.x < -2.44 || (currentPos.z >= -2.06 && currentPos.z <= -1.34)) {
+          nextZ = THREE.MathUtils.clamp(nextZ, -1.96, -1.44);
+        } else if (nextZ > -2.20 && nextZ < -1.20) {
+          nextX = -2.44;
+        }
+      }
       moveDelta.x = nextX - currentPos.x;
       moveDelta.z = nextZ - currentPos.z;
     }
+    const destX = currentPos.x + moveDelta.x;
+    const destZ = currentPos.z + moveDelta.z;
     if (
       this.floorBVH &&
-      !isInOpening({
-        x: currentPos.x + moveDelta.x,
-        z: currentPos.z + moveDelta.z
-      }) &&
+      !this._isInOpening(destX, destZ) &&
       (Math.abs(moveDelta.x) > 1e-5 || Math.abs(moveDelta.z) > 1e-5)
     ) {
-      const testX = currentPos.x + moveDelta.x;
-      const testZ = currentPos.z + moveDelta.z;
       const rayY = currentPos.y + 0.42;
-      if (!this.floorBVH.raycast(testX, rayY, testZ, 0, -1, 0, 0, 2.5, this._hit)) {
-        if (!this.floorBVH.raycast(testX, currentPos.y + 0.42, currentPos.z, 0, -1, 0, 0, 2.5, this._hit)) {
+      if (!this.floorBVH.raycast(destX, rayY, destZ, 0, -1, 0, 0, 2.5, this._hit)) {
+        if (!this.floorBVH.raycast(destX, rayY, currentPos.z, 0, -1, 0, 0, 2.5, this._hit)) {
           moveDelta.x = 0;
         }
-        if (!this.floorBVH.raycast(currentPos.x, currentPos.y + 0.42, testZ, 0, -1, 0, 0, 2.5, this._hit)) {
+        if (!this.floorBVH.raycast(currentPos.x, rayY, destZ, 0, -1, 0, 0, 2.5, this._hit)) {
           moveDelta.z = 0;
         }
       }

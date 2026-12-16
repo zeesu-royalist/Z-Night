@@ -339,3 +339,23 @@ export class SpatialBVH {
     this.nodeUsed = 0;
   }
 }
+
+/**
+ * Shared O(1) interior room slab clamp + optional BVH raycast for indoor camera containment.
+ */
+export function clampCameraDistance(origin, d, maxDistance, bounds, bvh, hit, minDist = 0.24) {
+  let t = maxDistance;
+  if (bounds) {
+    if (d.x > 1e-5) t = Math.min(t, (bounds.maxX - origin.x) / d.x);
+    else if (d.x < -1e-5) t = Math.min(t, (bounds.minX - origin.x) / d.x);
+    if (d.y > 1e-5) t = Math.min(t, (bounds.maxY - origin.y) / d.y);
+    else if (d.y < -1e-5) t = Math.min(t, (bounds.minY - origin.y) / d.y);
+    if (d.z > 1e-5) t = Math.min(t, (bounds.maxZ - origin.z) / d.z);
+    else if (d.z < -1e-5) t = Math.min(t, (bounds.minZ - origin.z) / d.z);
+    t = Math.max(minDist, t);
+  }
+  if (!bvh) return t;
+  return bvh.raycast(origin.x, origin.y, origin.z, d.x, d.y, d.z, 0.10, t, hit)
+    ? Math.max(minDist, Math.min(t, hit.distance - 0.16))
+    : t;
+}

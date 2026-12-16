@@ -2,6 +2,15 @@ import * as THREE from 'three';
 import { SpatialBVH } from '../systems/SpatialBVH.js';
 import { createModernDoor } from './DoorBuilder.js';
 
+const CARDINAL_X = [1, -1, 0, 0];
+const CARDINAL_Z = [0, 0, 1, -1];
+const ORIGINS_3 = [0, 1, -1];
+const PROBE_HEIGHTS = [0.24, 0.45, 0.65, 0.95];
+const GUARD_HEIGHTS = [0.30, 0.72, 1.05];
+const RING8_X = [1, -1, 0, 0, 0.7071, -0.7071, 0.7071, -0.7071];
+const RING8_Z = [0, 0, 1, -1, 0.7071, 0.7071, -0.7071, -0.7071];
+const ROAD_SCAN_RADII = [4, 8, 13, 20, 30, 45];
+
 /**
  * City
  * Integrates the abandoned-city 3D model into the world with:
@@ -32,8 +41,10 @@ export class City {
     this._isIslandFn = null;
     this._isExpansionFn = null;
 
-    // Reusable hit struct (zero per-frame allocations)
+    // Reusable hit struct & scratch vectors (zero per-frame allocations)
     this._hit = { distance: 0, x: 0, y: 0, z: 0, nx: 0, ny: 1, nz: 0 };
+    this._pushDelta = new THREE.Vector3();
+    this._stepResult = { wallBlocked: false, vehiclePushed: false };
 
     // Street spawn right outside the Safe House building entrance on main E-W avenue
     this.spawnCoords = { x: -0.8, z: 3.35 };
@@ -356,7 +367,6 @@ export class City {
 
     if (this.obstacleBVH) {
       const sideOffset = Math.max(0.14, radius * 0.65);
-      const probeHeights = [0.24, 0.45, 0.65, 0.95];
       for (let pass = 0; pass < 2; pass++) {
         const curLen = Math.hypot(moveDelta.x, moveDelta.z);
         if (curLen < 1e-5) break;
@@ -369,15 +379,14 @@ export class City {
         let bestDist = Infinity;
         let bestNx = 0;
         let bestNz = 0;
-        const origins = [0, 1, -1];
 
-        for (let oi = 0; oi < origins.length; oi++) {
-          const ox = currentPos.x + px * origins[oi];
-          const oz = currentPos.z + pz * origins[oi];
-          for (let hi = 0; hi < probeHeights.length; hi++) {
+        for (let oi = 0; oi < 3; oi++) {
+          const ox = currentPos.x + px * ORIGINS_3[oi];
+          const oz = currentPos.z + pz * ORIGINS_3[oi];
+          for (let hi = 0; hi < 4; hi++) {
             const hit = this.obstacleBVH.raycast(
               ox,
-              currentPos.y + probeHeights[hi],
+              currentPos.y + PROBE_HEIGHTS[hi],
               oz,
               dx,
               0,
@@ -465,6 +474,191 @@ export class City {
   }
 
   /**
+   * Anti-tunneling segment check + 4-way radial wall buffer & interior-roof lock.
+   * Ensures fast speed or parked-car pinches never push a mover across exterior building walls.
+   * @private
+   */
+  _guardWallCrossing(prevX, prevZ, pos, radius, wasOpenSky, thorough = true) {
+    if (!this.obstacleBVH) return false;
+    let blocked = false;
+    const minBuf = Math.max(0.28, radius * 0.56);
+
+    // 1. Continuous segment check along prev -> pos (full wings only when fast/pinched, lean center otherwise)
+    const dx = pos.x - prevX;
+    const dz = pos.z - prevZ;
+    const segLen = Math.hypot(dx, dz);
+    if (segLen > 1e-4) {
+      const dirX = dx / segLen;
+      const dirZ = dz / segLen;
+      const wing = thorough ? Math.min(0.24, radius * 0.42) : 0;
+      const px = -dirZ * wing;
+      const pz = dirX * wing;
+      const probeLen = segLen + minBuf;
+      let earliest = Infinity;
+      const oMin = thorough ? -1 : 0;
+      const oMax = thorough ? 1 : 0;
+      const hCount = thorough ? 3 : 2;
+      for (let oi = oMin; oi <= oMax; oi++) {
+        const ox = prevX + px * oi;
+        const oz = prevZ + pz * oi;
+        for (let hi = 0; hi < hCount; hi++) {
+          if (this.obstacleBVH.raycast(ox, pos.y + GUARD_HEIGHTS[hi], oz, dirX, 0, dirZ, 0, probeLen, this._hit)) {
+            if (this._hit.distance < earliest) earliest = this._hit.distance;
+          }
+        }
+      }
+      if (earliest < probeLen) {
+        const safe = Math.max(0, earliest - minBuf);
+        pos.x = safe < 0.02 ? prevX : prevX + dirX * safe;
+        pos.z = safe < 0.02 ? prevZ : prevZ + dirZ * safe;
+        blocked = true;
+      }
+    }
+
+    // 2. 4-way radial skin depenetration at bumper height
+    const py = pos.y + 0.50;
+    for (let i = 0; i < 4; i++) {
+      if (this.obstacleBVH.raycast(pos.x, py, pos.z, CARDINAL_X[i], 0, CARDINAL_Z[i], 0, minBuf, this._hit)) {
+        const push = Math.min(0.30, minBuf - this._hit.distance);
+        if (push > 1e-4) {
+          pos.x -= CARDINAL_X[i] * push;
+          pos.z -= CARDINAL_Z[i] * push;
+          blocked = true;
+        }
+      }
+    }
+
+    // 3. Reject crossing from open street under a building roof (<3.2m)
+    if (wasOpenSky && this.obstacleBVH.raycast(pos.x, pos.y + 0.35, pos.z, 0, 1, 0, 0, 3.2, this._hit)) {
+      pos.x = prevX;
+      pos.z = prevZ;
+      return true;
+    }
+    return blocked;
+  }
+
+  /**
+   * Coupled wall-sliding + wall-constrained vehicle push solver with swept anti-tunneling.
+   */
+  resolveConstrainedStep(pos, moveDelta, radius, collectVehiclePushFn = null, boundsClampFn = null) {
+    const res = this._stepResult;
+    res.wallBlocked = false;
+    res.vehiclePushed = false;
+
+    const prevX = pos.x;
+    const prevZ = pos.z;
+    const wasOpenSky = !this.obstacleBVH || !this.obstacleBVH.raycast(prevX, pos.y + 0.35, prevZ, 0, 1, 0, 0, 3.2, this._hit);
+
+    // 1. Sub-step fast motion (> 0.65 * radius) so high speed never jumps past walls
+    const reqLen = Math.hypot(moveDelta.x, moveDelta.z);
+    let fastSteps = 1;
+    if (reqLen > 1e-5) {
+      fastSteps = reqLen > Math.max(0.26, radius * 0.65) ? 2 : 1;
+      const inv = 1 / fastSteps;
+      const stepX = moveDelta.x * inv;
+      const stepZ = moveDelta.z * inv;
+      for (let s = 0; s < fastSteps; s++) {
+        moveDelta.set(stepX, 0, stepZ);
+        this.resolveHorizontalCollision(pos, moveDelta, radius);
+        if (Math.hypot(moveDelta.x, moveDelta.z) < reqLen * inv * 0.45) res.wallBlocked = true;
+        pos.x += moveDelta.x;
+        pos.z += moveDelta.z;
+      }
+    }
+    if (boundsClampFn) boundsClampFn(pos);
+
+    // 2. Coupled parked car/bike separation constrained against walls BEFORE applying (up to 2 iterations when squeezed)
+    if (collectVehiclePushFn) {
+      const maxPush = Math.max(0.35, radius * 0.85);
+      for (let iter = 0; iter < 2; iter++) {
+        this._pushDelta.set(0, 0, 0);
+        collectVehiclePushFn(pos, this._pushDelta);
+        const pLen = Math.hypot(this._pushDelta.x, this._pushDelta.z);
+        if (pLen < 1e-4) break;
+        res.vehiclePushed = true;
+        if (pLen > maxPush) {
+          const k = maxPush / pLen;
+          this._pushDelta.x *= k;
+          this._pushDelta.z *= k;
+        }
+        this.resolveHorizontalCollision(pos, this._pushDelta, radius);
+        pos.x += this._pushDelta.x;
+        pos.z += this._pushDelta.z;
+        if (boundsClampFn) boundsClampFn(pos);
+      }
+    }
+
+    if (this._guardWallCrossing(prevX, prevZ, pos, radius, wasOpenSky, fastSteps > 1 || res.vehiclePushed || res.wallBlocked)) {
+      res.wallBlocked = true;
+    }
+    return res;
+  }
+
+  /**
+   * Pick a clear ground exit point around a car/bike (driver -> passenger -> front -> rear -> open road).
+   */
+  resolveGroundExitPoint(cx, cy, cz, yaw, sideOffset, endOffset, isSpotClearFn, oceanSystem = null) {
+    const cosY = Math.cos(yaw);
+    const sinY = Math.sin(yaw);
+    const pts = [
+      cx + cosY * sideOffset, cz - sinY * sideOffset,
+      cx - cosY * sideOffset, cz + sinY * sideOffset,
+      cx + sinY * endOffset,  cz + cosY * endOffset,
+      cx - sinY * endOffset,  cz - cosY * endOffset
+    ];
+    for (let i = 0; i < 8; i += 2) {
+      if (isSpotClearFn(pts[i], cy, pts[i + 1], 0.34)) return { x: pts[i], z: pts[i + 1] };
+    }
+    return this.findNearestOpenRoad(cx, cy, cz, 0.55, oceanSystem);
+  }
+
+  /**
+   * Verify (x, y, z) has open sky overhead and no nearby building/obstacle walls within clearRadius.
+   */
+  isOpenExteriorSpot(x, y, z, clearRadius = 1.0, oceanSystem = null) {
+    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) return false;
+    if (x < this.boundingBox.min.x + 5 || x > this.boundingBox.max.x - 5 ||
+        z < this.boundingBox.min.z + 5 || z > this.boundingBox.max.z - 5) {
+      return false;
+    }
+    if (oceanSystem?.mesh?.visible && oceanSystem.isExteriorSeaPoint(x, z)) return false;
+    if (!this.obstacleBVH) return true;
+    if (this.obstacleBVH.raycast(x, 80, z, 0, -1, 0, 0, Math.max(1, 80 - (y + 0.14)), this._hit)) return false;
+
+    const py = y + 0.45;
+    for (let i = 0; i < 8; i++) {
+      if (this.obstacleBVH.raycast(x, py, z, RING8_X[i], 0, RING8_Z[i], 0, clearRadius, this._hit)) return false;
+    }
+    return true;
+  }
+
+  /**
+   * Find the nearest guaranteed open road position around (originX, originY, originZ).
+   */
+  findNearestOpenRoad(originX, originY, originZ, clearRadius = 1.25, oceanSystem = null, isVehicleClearFn = null) {
+    const seaLevel = oceanSystem?.mesh?.visible ? oceanSystem.seaLevel : -999;
+    const angles = 12;
+    for (let pIdx = 0; pIdx < 2; pIdx++) {
+      const reqWallClear = pIdx === 0 ? Math.max(clearRadius, 2.35) : clearRadius;
+      for (let rIdx = 0; rIdx < ROAD_SCAN_RADII.length; rIdx++) {
+        const r = ROAD_SCAN_RADII[rIdx];
+        for (let aIdx = 0; aIdx < angles; aIdx++) {
+          const ang = (aIdx / angles) * Math.PI * 2;
+          const tx = originX + Math.cos(ang) * r;
+          const tz = originZ + Math.sin(ang) * r;
+          const gy = this.getGroundHeight(tx, tz, 60, false);
+          if (gy === null || gy < seaLevel + 0.08 || Math.abs(gy - originY) > 18) continue;
+          if (!this.isOpenExteriorSpot(tx, gy, tz, reqWallClear, oceanSystem)) continue;
+          if (isVehicleClearFn && !isVehicleClearFn(tx, gy, tz)) continue;
+          return { x: tx, y: gy, z: tz };
+        }
+      }
+    }
+    const street = this.getStreetSpawnPoint();
+    return { x: street.x, y: street.y, z: street.z };
+  }
+
+  /**
    * O(log N) BVH camera occlusion check between pivot and desired camera position.
    * @param {THREE.Vector3} origin
    * @param {THREE.Vector3} direction
@@ -502,5 +696,98 @@ export class City {
       this.obstacleBVH.dispose();
       this.obstacleBVH = null;
     }
+  }
+}
+
+/**
+ * Push a circle (px, pz, rad) cleanly out of a 2D Oriented Bounding Box (bx, bz, bYaw, bHw, bHl).
+ * Zero allocations; eliminates giant circular side-forcefields on narrow car/bike doors.
+ */
+export function resolveCircleVsBox(pos, rad, bx, bz, bYaw, bHw, bHl, outDelta = null) {
+  const dx = pos.x - bx;
+  const dz = pos.z - bz;
+  const maxR = bHw + bHl + rad;
+  if (dx * dx + dz * dz >= maxR * maxR) return;
+
+  const sinY = Math.sin(bYaw);
+  const cosY = Math.cos(bYaw);
+  const lat = dx * cosY - dz * sinY;
+  const fwd = dx * sinY + dz * cosY;
+  const cLat = Math.max(-bHw, Math.min(bHw, lat));
+  const cFwd = Math.max(-bHl, Math.min(bHl, fwd));
+  const nLat = lat - cLat;
+  const nFwd = fwd - cFwd;
+  const dSq = nLat * nLat + nFwd * nFwd;
+  if (dSq >= rad * rad) return;
+
+  let lpx = 0;
+  let lpz = 0;
+  if (dSq > 1e-8) {
+    const d = Math.sqrt(dSq);
+    const push = rad - d;
+    lpx = (nLat / d) * push;
+    lpz = (nFwd / d) * push;
+  } else {
+    const penLat = bHw - Math.abs(lat);
+    const penFwd = bHl - Math.abs(fwd);
+    if (penLat <= penFwd) lpx = (lat >= 0 ? 1 : -1) * (penLat + rad);
+    else lpz = (fwd >= 0 ? 1 : -1) * (penFwd + rad);
+  }
+  const wx = lpx * cosY + lpz * sinY;
+  const wz = -lpx * sinY + lpz * cosY;
+  if (outDelta) {
+    outDelta.x += wx;
+    outDelta.z += wz;
+  } else {
+    pos.x += wx;
+    pos.z += wz;
+  }
+}
+
+/**
+ * Exact 2D OBB Separating Axis Theorem separation push of box A out of box B.
+ */
+export function resolveBoxVsBox(posA, aYaw, aHw, aHl, bx, bz, bYaw, bHw, bHl, outDelta = null) {
+  const dx = posA.x - bx;
+  const dz = posA.z - bz;
+  const maxR = aHw + aHl + bHw + bHl;
+  if (dx * dx + dz * dz >= maxR * maxR) return;
+
+  const sA = Math.sin(aYaw), cA = Math.cos(aYaw);
+  const sB = Math.sin(bYaw), cB = Math.cos(bYaw);
+  // Side (r) & Forward (f) axes for A and B
+  const axesX0 = cA, axesZ0 = -sA, axesX1 = sA, axesZ1 = cA;
+  const axesX2 = cB, axesZ2 = -sB, axesX3 = sB, axesZ3 = cB;
+
+  let minOverlap = Infinity;
+  let minAx = 0;
+  let minAz = 0;
+
+  for (let k = 0; k < 4; k++) {
+    const ux = k === 0 ? axesX0 : (k === 1 ? axesX1 : (k === 2 ? axesX2 : axesX3));
+    const uz = k === 0 ? axesZ0 : (k === 1 ? axesZ1 : (k === 2 ? axesZ2 : axesZ3));
+    const extA = aHw * Math.abs(cA * ux - sA * uz) + aHl * Math.abs(sA * ux + cA * uz);
+    const extB = bHw * Math.abs(cB * ux - sB * uz) + bHl * Math.abs(sB * ux + cB * uz);
+    const ov = extA + extB - Math.abs(dx * ux + dz * uz);
+    if (ov <= 0) return;
+    if (ov < minOverlap) {
+      minOverlap = ov;
+      minAx = ux;
+      minAz = uz;
+    }
+  }
+
+  if (dx * minAx + dz * minAz < 0) {
+    minAx = -minAx;
+    minAz = -minAz;
+  }
+  const wx = minAx * minOverlap;
+  const wz = minAz * minOverlap;
+  if (outDelta) {
+    outDelta.x += wx;
+    outDelta.z += wz;
+  } else {
+    posA.x += wx;
+    posA.z += wz;
   }
 }

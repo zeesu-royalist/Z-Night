@@ -96,6 +96,7 @@ export class Game {
       heroineDialogueSpeaker: document.getElementById('heroine-dialogue-speaker'),
       heroineDialogueText: document.getElementById('heroine-dialogue-text'),
       heroineDanceBtn: document.getElementById('heroine-dance-btn'),
+      recoverRoadBtn: document.getElementById('recover-road-btn'),
       medboxHud: document.getElementById('medbox-hud'),
       medboxLabel: document.getElementById('medbox-label'),
       minimapWrap: document.getElementById('minimap-wrap'),
@@ -204,6 +205,7 @@ export class Game {
       heroineArrowVisible: null,
       heroineAngle: 999,
       heroineDanceState: '',
+      recoverVisible: null,
       medboxVisible: null,
       medboxState: '',
       medboxLabel: ''
@@ -469,7 +471,7 @@ export class Game {
       },
       {
         key: 'lab_console',
-        url: '/models/city/sf_bridge_console.glb',
+        url: '/models/city/sf_bridge_console.glb?v=2',
         weight: 1,
         label: 'Bio-Cure Lab Console'
       },
@@ -694,6 +696,7 @@ export class Game {
 
     this.bikeManager = new BikeManager(scene, this.city, this.renderer.maxAnisotropy, this.carManager);
     this.bikeManager.init(assets);
+    this.carManager.setBikeManager(this.bikeManager);
 
     this.helicopterManager = new HelicopterManager(scene, this.city, this.airport, this.renderer.maxAnisotropy);
     this.helicopterManager.init({
@@ -928,6 +931,13 @@ export class Game {
     if (this.ui.respawnBtn) {
       this.ui.respawnBtn.addEventListener('click', () => this.respawnPlayer());
     }
+    if (this.ui.recoverRoadBtn) {
+      this.ui.recoverRoadBtn.addEventListener('pointerdown', (e) => e.stopPropagation());
+      this.ui.recoverRoadBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this.recoverToOpenRoad();
+      });
+    }
 
     // 5. Initialize SWAT Hero inside Safe House
     const heroGLTF = assets.get('hero');
@@ -1072,6 +1082,7 @@ export class Game {
             ? this.undergroundLab.basementReturnYaw
             : this.undergroundLab.basementSpawnYaw;
         } else if (isLab) {
+          this._labLiftArmed = false;
           indoorEntry = this.undergroundLab.getSpawnPoint('lab');
           entryYaw = this.undergroundLab.labSpawnYaw;
         } else {
@@ -1311,25 +1322,30 @@ export class Game {
       }
       this._updatePromptHUD(null, doorPrompt, labPrompt);
     } else if (this.activeZone === 'lab' && !this.isDead && !this.isWon) {
+      const lab = this.undergroundLab;
       const hp = this.hero?.getPosition();
-      if (hp && this.undergroundLab?.isNearLabExit(hp, 0.72) && (this._breachCooldown || 0) <= 0) {
-        this.transitionZone('basement', { fromLab: true });
-      } else if (hp && this.undergroundLab?.isNearLabExit(hp, 1.20)) {
-        labPrompt = 'Lift &bull; Walk Closer to Return to Basement';
-      } else if (hp && this.undergroundLab?.isNearConsole(hp)) {
-        const have = this.medicineBoxMission?.collectedCount ?? 0;
-        const need = this.medicineBoxMission?.totalBoxes ?? 4;
-        if (this.prisonMissionDone) {
-          labPrompt = 'Cure Lab Console &bull; Mission Complete!';
-        } else if (this._cureDelivered) {
-          labPrompt = 'Jails Open! Return to Basement & Kill the Escaped Zombie!';
-        } else if (have >= need) {
-          labPrompt = '<kbd>E</kbd> Drop 4 Medicine Boxes at Console';
+      if (hp && lab) {
+        if (!lab.isNearLabExit(hp, 0.86)) this._labLiftArmed = true;
+        if (lab.isNearLabExit(hp, 0.48) && this._labLiftArmed && (this._breachCooldown || 0) <= 0) {
+          this.transitionZone('basement', { fromLab: true });
+        } else if (lab.isNearLabExit(hp, 0.92)) {
+          doorPrompt = '<kbd>E</kbd> Return to Basement via Lift';
           if (this.input.consumeKeyPress('KeyE')) {
-            this._deliverCureAndUnlockJails();
+            this.transitionZone('basement', { fromLab: true });
           }
-        } else {
-          labPrompt = `Cure Lab Console &bull; Find All 4 Medicine Boxes First (${have}/${need})`;
+        } else if (lab.isNearConsole(hp)) {
+          const have = this.medicineBoxMission?.collectedCount ?? 0;
+          const need = this.medicineBoxMission?.totalBoxes ?? 4;
+          if (this.prisonMissionDone) {
+            labPrompt = 'Cure Lab Console &bull; Mission Complete!';
+          } else if (this._cureDelivered) {
+            labPrompt = 'Jails Open! Return to Basement & Kill the Escaped Zombie!';
+          } else if (have >= need) {
+            labPrompt = '<kbd>E</kbd> Drop 4 Medicine Boxes at Console';
+            if (this.input.consumeKeyPress('KeyE')) this._deliverCureAndUnlockJails();
+          } else {
+            labPrompt = `Cure Lab Console &bull; Find All 4 Medicine Boxes First (${have}/${need})`;
+          }
         }
       }
       this._updatePromptHUD(null, doorPrompt, labPrompt);
@@ -2252,6 +2268,17 @@ export class Game {
   }
 
   _updatePromptHUD(vehicleState, doorPrompt, foodPrompt = '') {
+    if (this.ui.recoverRoadBtn) {
+      const inNonRoadCraft = Boolean(
+        this.activeZone === 'city' &&
+        (this.helicopterManager?.activeHeli || this.planeManager?.activePlane || this.boatManager?.activeBoat)
+      );
+      const showRecover = !this.isDead && !this.isWon && !this.isTransitioning && !inNonRoadCraft;
+      if (this._hudCache.recoverVisible !== showRecover) {
+        this._hudCache.recoverVisible = showRecover;
+        this.ui.recoverRoadBtn.classList.toggle('hidden', !showRecover);
+      }
+    }
     if (!this.ui.vehiclePrompt || !this.ui.vehiclePromptText) return;
 
     let nextPrompt = '';
@@ -2396,6 +2423,85 @@ export class Game {
     if (event.code === 'KeyR' && (this.isDead || this.isWon)) {
       this.respawnPlayer();
     }
+    // [G] Instant Reload / Unstuck back onto nearest open road
+    if (event.code === 'KeyG' && !this.isDead && !this.isWon && !this.isTransitioning && !this.mapSystem?.isOpen) {
+      this.recoverToOpenRoad();
+    }
+  }
+
+  /**
+   * Relocate active car/bike (or Hero on foot) cleanly onto nearest clear open road.
+   */
+  recoverToOpenRoad() {
+    if (!this.hero || this.isDead || this.isWon || this.isTransitioning) return false;
+
+    if (this.activeZone !== 'city') {
+      const sp = (this.activeZone === 'home' ? this.safeHouse : (this.undergroundLab || this.safeHouse))?.spawnPoint;
+      if (!sp) return false;
+      this.hero.isJumping = false;
+      this.hero.verticalVelocity = 0;
+      this.hero.currentSpeed = 0;
+      this.hero.group.position.set(sp.x, sp.y ?? 0, sp.z);
+      this.camera?.snapTo(this.hero.group.position, this.hero.facingYaw);
+      this._showSurvivalToast('RELOADED TO SAFE ENTRANCE', true, 1800);
+      return true;
+    }
+
+    const activeCar = this.carManager?.activeCar || null;
+    const activeBike = this.bikeManager?.activeBike || null;
+    const targetVeh = activeCar || activeBike;
+    if (!targetVeh && (this.helicopterManager?.activeHeli || this.planeManager?.activePlane || this.boatManager?.activeBoat)) {
+      return false;
+    }
+
+    const refPos = targetVeh ? targetVeh.group.position : this.hero.getPosition();
+    const clearRadius = activeCar ? Math.max(1.25, activeCar.radius + 0.35) : (activeBike ? 1.05 : 0.78);
+    const road = this.city.findNearestOpenRoad(
+      refPos.x, refPos.y, refPos.z, clearRadius, this.oceanSystem,
+      (tx, ty, tz) => {
+        if (!this.carManager) return true;
+        this.hero._pushDelta.set(tx, ty, tz);
+        this.city._pushDelta.set(0, 0, 0);
+        this.carManager.resolveCarCollisions(this.hero._pushDelta, clearRadius * 0.75, activeCar, this.city._pushDelta);
+        return this.city._pushDelta.x * this.city._pushDelta.x + this.city._pushDelta.z * this.city._pushDelta.z <= 0.01;
+      }
+    );
+
+    if (targetVeh) {
+      targetVeh.speed = 0;
+      targetVeh.steerAngle = 0;
+      targetVeh.pitchAngle = 0;
+      targetVeh.pitchVel = 0;
+      targetVeh.inWater = false;
+      targetVeh.group.position.set(road.x, road.y + (activeCar ? 0.03 : 0.02), road.z);
+      if (activeCar) {
+        activeCar.rollAngle = 0;
+        activeCar.rollVel = 0;
+        this.carManager._updateCarGridCell(activeCar);
+        this.carManager._alignCarToSlope(activeCar, 1, road.y, road.y);
+      } else {
+        activeBike.leanAngle = -0.085;
+        activeBike.leanVel = 0;
+        activeBike.bounceY = 0;
+        activeBike.bounceVel = 0;
+        this.bikeManager._alignToSlope(activeBike, 1, road.y, road.y);
+      }
+      this.camera?.snapTo(targetVeh.group.position, targetVeh.yaw);
+    } else {
+      this.hero.isJumping = false;
+      this.hero.verticalVelocity = 0;
+      this.hero.currentSpeed = 0;
+      this.hero.isInWater = false;
+      this.hero.isSwimming = false;
+      this.hero.group.position.set(road.x, road.y + 0.02, road.z);
+      if (this.heroineManager?.state === 'FOLLOWING' && !this.heroineManager._inVehicleAttached) {
+        this.heroineManager._placeNearHero(this.city, this.hero.group.position, this.hero.facingYaw, true);
+      }
+      this.camera?.snapTo(this.hero.group.position, this.hero.facingYaw);
+    }
+
+    this._showSurvivalToast('RELOADED ONTO NEAREST ROAD', true, 1800);
+    return true;
   }
 
   /**

@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { prepareCleanGeometry, mergeCleanGeometries } from '../systems/AssetLoader.js';
-import { SpatialBVH } from '../systems/SpatialBVH.js';
+import { SpatialBVH, clampCameraDistance } from '../systems/SpatialBVH.js';
 import { createModernDoor } from './DoorBuilder.js';
 
 /**
@@ -58,6 +58,12 @@ export class SafeHouse {
     this.model.position.y = -box.min.y;
     this.model.updateMatrixWorld(true);
     this.boundingBox.setFromObject(this.model);
+    const b = this.boundingBox;
+    this._camBounds = {
+      minX: b.min.x + 0.20, maxX: b.max.x - 0.18,
+      minY: b.min.y + 0.14, maxY: Math.min(b.max.y - 0.28, 0.88),
+      minZ: b.min.z + 0.20, maxZ: b.max.z - 0.20
+    };
 
     const floorMeshes = [];
     const obstacleMeshes = [];
@@ -301,21 +307,7 @@ export class SafeHouse {
   }
 
   getCameraSafeDistance(origin, direction, maxDistance) {
-    if (!this.obstacleBVH) return maxDistance;
-
-    const hit = this.obstacleBVH.raycast(
-      origin.x,
-      origin.y,
-      origin.z,
-      direction.x,
-      direction.y,
-      direction.z,
-      0.12,
-      maxDistance,
-      this._hit
-    );
-
-    return hit ? Math.max(0.45, this._hit.distance - 0.16) : maxDistance;
+    return clampCameraDistance(origin, direction, maxDistance, this._camBounds, this.obstacleBVH, this._hit);
   }
 
   /**

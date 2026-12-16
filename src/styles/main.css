@@ -541,6 +541,39 @@ html.force-landscape #game-viewport {
   transform: translateY(-6px);
 }
 
+/* Instant Unstuck / Reload to Nearest Open Road Button */
+.recover-road-btn {
+  position: absolute;
+  bottom: 18px;
+  left: 214px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  pointer-events: auto;
+  cursor: pointer;
+  background: rgba(13, 17, 23, 0.86);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  border: 1px solid rgba(56, 189, 248, 0.55);
+  border-radius: 999px;
+  padding: 6px 11px;
+  font: 700 11px var(--font-mono);
+  color: #e0f2fe;
+  letter-spacing: 0.4px;
+  z-index: 32;
+  transition: opacity 0.18s ease, transform 0.15s ease, background 0.15s ease;
+}
+.recover-road-btn:hover { background: rgba(14, 116, 144, 0.85); }
+.recover-road-btn kbd {
+  background: rgba(56, 189, 248, 0.18);
+  border: 1px solid rgba(56, 189, 248, 0.48);
+  border-radius: 3px;
+  padding: 0 5px;
+  font-size: 10px;
+  color: #7dd3fc;
+}
+.recover-road-btn.hidden { opacity: 0; pointer-events: none; transform: translateY(6px); }
+
 /* Smooth black fade when entering/exiting Safe House */
 .zone-fade {
   position: absolute;
@@ -1632,6 +1665,20 @@ html.force-landscape #game-viewport {
   .heroine-dance-btn.hidden {
     transform: translateY(-6px);
   }
+
+  .recover-road-btn {
+    top: calc(max(10px, env(safe-area-inset-top)) + 36px);
+    right: calc(max(12px, env(safe-area-inset-right)) + 136px);
+    bottom: auto;
+    left: auto;
+    padding: 4px 10px;
+    font-size: 9px;
+    gap: 4px;
+    background: rgba(13, 17, 23, 0.52);
+  }
+  .recover-road-btn svg { width: 11px; height: 11px; }
+  .recover-road-btn kbd { display: none; }
+  .recover-road-btn.hidden { transform: translateY(-6px); }
 
   .food-toast {
     bottom: auto;

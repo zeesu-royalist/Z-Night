@@ -1,5 +1,4 @@
 import * as THREE from 'three';
-import { createContactShadowMesh } from '../systems/ContactShadow.js';
 
 const BOARD_DISTANCE_SQ = 3.1 * 3.1;
 const MAX_EXIT_AGL = 1.9;
@@ -463,13 +462,6 @@ export class HelicopterManager {
       }
     }
 
-    // Ground-projected dynamic ContactShadow (scales & softens with altitude AGL)
-    const contactShadow = createContactShadowMesh(this._size.x * 1.05, this._size.z * 0.95, 0.70);
-    contactShadow.name = `${id}_ContactShadow`;
-    contactShadow.position.y = 0.015;
-    group.add(contactShadow);
-    this._disposables.push(contactShadow.geometry, contactShadow.material);
-
     const groundY = this.city?.getGroundHeight(pad.position.x, pad.position.z, 80) ?? pad.position.y;
     group.position.set(pad.position.x, groundY, pad.position.z);
     group.rotation.y = initialYaw;
@@ -482,7 +474,6 @@ export class HelicopterManager {
       isAircraft: true,
       group,
       bodyPivot,
-      contactShadow,
       mixer,
       mainRotorPivot,
       tailRotorPivot,
@@ -583,12 +574,6 @@ export class HelicopterManager {
     bodyGeo.computeBoundingBox();
     const bSize = bodyGeo.boundingBox.getSize(new THREE.Vector3());
 
-    const contactShadow = createContactShadowMesh(bSize.x * 1.15, bSize.z * 0.98, 0.62);
-    contactShadow.name = `${id}_ContactShadow`;
-    contactShadow.position.y = 0.015;
-    group.add(contactShadow);
-    this._disposables.push(contactShadow.geometry, contactShadow.material);
-
     const sinC = Math.sin(carrier.yaw);
     const cosC = Math.cos(carrier.yaw);
     const wx = carrier.group.position.x + sinC * localZ + cosC * localX;
@@ -606,7 +591,6 @@ export class HelicopterManager {
       isAircraft: true,
       group,
       bodyPivot,
-      contactShadow,
       mixer: null,
       mainRotorPivot,
       coaxLowerPivot,
@@ -841,9 +825,6 @@ export class HelicopterManager {
     heli.squatVel = 0;
     heli.bodyPivot.rotation.set(support.slopePitch, 0, support.slopeRoll);
     heli.bodyPivot.position.y = 0;
-    heli.contactShadow.position.y = 0.015;
-    heli.contactShadow.scale.setScalar(1);
-    heli.contactShadow.material.opacity = 0.70;
     heli.isDriven = false;
     heli.rpmTarget = 0;
     this.activeHeli = null;
@@ -1125,13 +1106,6 @@ export class HelicopterManager {
     } else {
       heli.bodyPivot.position.y = THREE.MathUtils.lerp(heli.bodyPivot.position.y, heli.squatOffset, 1 - Math.exp(-12 * dt));
     }
-
-    // 8. Ground-projected dynamic contact shadow
-    heli.contactShadow.position.y = -(hp.y - heli.groundY) + 0.015;
-    const aglFactor = Math.min(1, heli.agl / 32);
-    const shadowScale = 1 + aglFactor * 0.9;
-    heli.contactShadow.scale.set(shadowScale, shadowScale, 1);
-    heli.contactShadow.material.opacity = 0.70 * (1 - aglFactor * 0.88);
 
     hero.group.position.copy(hp);
   }

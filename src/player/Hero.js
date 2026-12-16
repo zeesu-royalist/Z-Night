@@ -102,6 +102,7 @@ export class Hero {
     // Pre-allocated scratch objects (zero per-frame allocations)
     this._moveDir = new THREE.Vector3();
     this._moveDelta = new THREE.Vector3();
+    this._pushDelta = new THREE.Vector3();
     this._worldPos = new THREE.Vector3();
 
     this.init();
@@ -841,8 +842,16 @@ export class Hero {
       this.oceanSystem.clampSwimmerBounds(this.group.position);
     }
 
-    if (carManager) carManager.resolveCarCollisions(this.group.position, this.collisionRadius);
-    if (bikeManager) bikeManager.resolveBikeCollisions(this.group.position, this.collisionRadius);
+    this._pushDelta.set(0, 0, 0);
+    if (carManager) carManager.resolveCarCollisions(this.group.position, this.collisionRadius, null, this._pushDelta);
+    if (bikeManager) bikeManager.resolveBikeCollisions(this.group.position, this.collisionRadius, null, this._pushDelta);
+    if (this._pushDelta.x * this._pushDelta.x + this._pushDelta.z * this._pushDelta.z > 1e-8) {
+      if (this.world.resolveHorizontalCollision) {
+        this.world.resolveHorizontalCollision(this.group.position, this._pushDelta, this.collisionRadius);
+      }
+      this.group.position.x += this._pushDelta.x;
+      this.group.position.z += this._pushDelta.z;
+    }
     if (helicopterManager) helicopterManager.resolveCollisions(this.group.position, this.collisionRadius);
     if (planeManager) planeManager.resolveCollisions(this.group.position, this.collisionRadius);
 
