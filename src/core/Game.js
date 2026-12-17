@@ -1715,7 +1715,7 @@ export class Game {
       : `+${detail.healed}% HEALTH &bull; Medicine`;
     this._showSurvivalToast(text, true, 2200);
   }
-
+//
   _onMedicineBoxProgress(collectedCount, totalBoxes) {
     const complete = collectedCount >= totalBoxes;
     if (this.weaponSystem?._audioCtx) {
