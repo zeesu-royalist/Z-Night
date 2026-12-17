@@ -50,19 +50,11 @@ export class Game {
       loadingStatus: document.getElementById('loading-status'),
       loadingPct: document.getElementById('loading-pct'),
       debugPanel: document.getElementById('debug-panel'),
-      fpsValue: document.getElementById('fps-value'),
-      callsValue: document.getElementById('calls-value'),
-      trianglesValue: document.getElementById('triangles-value'),
-      stateValue: document.getElementById('hero-state-value'),
+      infoToggleBtn: document.getElementById('info-toggle-btn'),
       bottomStatus: document.getElementById('bottom-status-text'),
       vehiclePrompt: document.getElementById('vehicle-prompt'),
       vehiclePromptText: document.getElementById('vehicle-prompt-text'),
       zoneFade: document.getElementById('zone-fade'),
-      timeHud: document.getElementById('time-hud'),
-      dayCountValue: document.getElementById('day-count-value'),
-      clockValue: document.getElementById('clock-value'),
-      timePhaseValue: document.getElementById('time-phase-value'),
-      nightThreatBadge: document.getElementById('night-threat-badge'),
       phaseBanner: document.getElementById('phase-banner'),
       foodValue: document.getElementById('food-value'),
       foodBar: document.getElementById('food-bar'),
@@ -84,14 +76,8 @@ export class Game {
       weaponHud: document.getElementById('weapon-hud'),
       ammoMag: document.getElementById('ammo-mag'),
       ammoReserve: document.getElementById('ammo-reserve'),
-      killsBadge: document.getElementById('kills-badge'),
       reloadTrack: document.getElementById('reload-track'),
       reloadBar: document.getElementById('reload-bar'),
-      heroineHud: document.getElementById('heroine-hud'),
-      heroineLabel: document.getElementById('heroine-label'),
-      heroineMeta: document.getElementById('heroine-meta'),
-      heroineArrow: document.getElementById('heroine-arrow'),
-      heroineDist: document.getElementById('heroine-dist'),
       heroineDialogue: document.getElementById('heroine-dialogue'),
       heroineDialogueSpeaker: document.getElementById('heroine-dialogue-speaker'),
       heroineDialogueText: document.getElementById('heroine-dialogue-text'),
@@ -169,30 +155,19 @@ export class Game {
     this.isRunning = false;
     this.animationFrameId = null;
 
-    // FPS calculation & dirty-check HUD cache
-    this.frameCount = 0;
-    this.lastFpsUpdate = 0;
+    // Dirty-check HUD cache
     this._phaseBannerTimer = null;
     this._foodToastTimer = null;
     this._dialogueTimer = null;
     this._hudCache = {
-      fps: -1,
-      calls: -1,
-      tris: '',
-      state: '',
       prompt: '',
       subZone: '',
-      clock: '',
-      day: -1,
-      phase: '',
-      nightBadge: '',
       food: -1,
       rations: -1,
       medkits: -1,
       health: -1,
       ammoMag: -1,
       ammoReserve: -1,
-      kills: -1,
       reloading: false,
       reloadPct: -1,
       crosshairVisible: null,
@@ -200,12 +175,6 @@ export class Game {
       crosshairOnTarget: null,
       weaponHudVisible: null,
       waterSubmerged: false,
-      heroineVisible: null,
-      heroineState: '',
-      heroineLabel: '',
-      heroineDist: '',
-      heroineArrowVisible: null,
-      heroineAngle: 999,
       heroineDanceState: '',
       recoverVisible: null,
       medboxVisible: null,
@@ -261,16 +230,14 @@ export class Game {
       this.camera = new Camera(this.canvas);
       this.onResize();
       this.input = new InputManager(this.canvas);
-      this.mobileControls = new MobileControls(this.input, {
-        onToggleStats: () => {
-          if (MobileControls.isMobileScreen()) {
-            const open = document.body.classList.toggle('mobile-stats-open');
-            this.mobileControls.statsBtn?.classList.toggle('active', open);
-          } else {
-            this.ui.debugPanel?.classList.toggle('hidden');
-          }
-        }
-      });
+      this.mobileControls = new MobileControls(this.input);
+      if (this.ui.infoToggleBtn) {
+        this.ui.infoToggleBtn.addEventListener('pointerdown', (e) => e.stopPropagation());
+        this.ui.infoToggleBtn.addEventListener('click', () => this._toggleInfoPanel());
+      }
+      if (this.ui.debugPanel) {
+        this.ui.debugPanel.addEventListener('pointerdown', (e) => e.stopPropagation());
+      }
       if (this.ui.vehiclePrompt) {
         this.ui.vehiclePrompt.addEventListener('pointerdown', (e) => {
           e.preventDefault();
@@ -280,7 +247,7 @@ export class Game {
       }
       this.lighting = new Lighting(this.sceneManager.getScene());
       this.assetLoader = new AssetLoader();
-      this.dayNight = new DayNightCycle({ cycleDurationSeconds: 240, startHour: 8.0 });
+      this.dayNight = new DayNightCycle({ cycleDurationSeconds: 360, startHour: 8.0 });
       this.dayNight.onPhaseChange((phase, _prev, state) => this._handleTimePhaseChange(phase, state));
 
       // 2. Window event listeners
@@ -474,24 +441,6 @@ export class Game {
         label: 'Persian City Bunker Hatch'
       },
       {
-        key: 'basement_room',
-        url: '/models/city/basement.glb',
-        weight: 1,
-        label: 'Underground Basement'
-      },
-      {
-        key: 'basement_portal',
-        url: '/models/city/uxr_circle_rotating_ring.glb',
-        weight: 1,
-        label: 'Underground Basement'
-      },
-      {
-        key: 'lab_console',
-        url: '/models/city/sf_bridge_console.glb?v=2',
-        weight: 1,
-        label: 'Bio-Cure Lab Console'
-      },
-      {
         key: 'corpse_hl2',
         url: '/models/dead%20body/corpse_hl2.glb',
         weight: 1,
@@ -674,7 +623,8 @@ export class Game {
     this.city.attachExternalEnvironment(
       this.airport.groundMeshes,
       this.airport.obstacleMeshes,
-      this.airport.boundingBox
+      this.airport.boundingBox,
+      false
     );
     this.cityExpansion = new CityExpansion(
       scene,
@@ -692,7 +642,8 @@ export class Game {
     this.city.attachExternalEnvironment(
       this.cityExpansion.groundMeshes,
       this.cityExpansion.obstacleMeshes,
-      this.cityExpansion.boundingBox
+      this.cityExpansion.boundingBox,
+      false
     );
     this.city.setExpansionTester((x, z) => this.cityExpansion?.containsPoint({ x, z }) || null);
     this.islandManager = new IslandManager(
@@ -835,7 +786,7 @@ export class Game {
         this.ui.heroineDanceBtn.addEventListener('click', (e) => {
           e.stopPropagation();
           if (this.heroineManager?.toggleDance(this.hero?.getPosition())) {
-            this._updateHeroineHUD();
+            this._updateHeroineDanceButton();
           }
         });
       }
@@ -946,7 +897,6 @@ export class Game {
     this.activeZone = 'home';
     this.sceneManager.setZone('home', this.dayNight.state);
     this.lighting.setZone('home', this.dayNight.state);
-    this._updateTimeHUD(this.dayNight.state);
     this._updateFoodHUD();
     this._updateHealthHUD();
 
@@ -993,6 +943,7 @@ export class Game {
     const loadingBasementAssets = targetZone === 'basement' &&
       this.undergroundLab &&
       (
+        !this.undergroundLab._roomsLoaded ||
         !this.undergroundLab.prisonDancerMixer ||
         !this.undergroundLab.zariaDancerMixer ||
         !this.undergroundLab.cellDancerMixer ||
@@ -1001,7 +952,7 @@ export class Game {
       );
     if (fadeEl) {
       fadeEl.dataset.label = loadingBasementAssets
-        ? 'LOADING BASEMENT CHARACTER...'
+        ? 'LOADING BASEMENT...'
         : (targetZone === 'city' ? 'LOADING CITY...' : 'LOADING...');
       fadeEl.classList.add('active', 'loading');
     }
@@ -1009,8 +960,9 @@ export class Game {
     setTimeout(async () => {
       if (targetZone === 'basement' && this.undergroundLab) {
         try {
+          const roomsPromise = this.undergroundLab.ensureBasementRoomsLoaded();
           await Promise.all([
-            this.undergroundLab.ensureBasementCharactersLoaded(),
+            roomsPromise.then(() => this.undergroundLab.ensureBasementCharactersLoaded()),
             this.spiderMonsterManager.ensureLoaded()
           ]);
         } catch (error) {
@@ -1147,7 +1099,6 @@ export class Game {
       }
 
       this._updatePromptHUD(null, '', '');
-      this._updateTimeHUD(this.dayNight.state);
       this.isTransitioning = false;
       if (fadeEl) {
         requestAnimationFrame(() => requestAnimationFrame(() => fadeEl.classList.remove('active', 'loading')));
@@ -1161,7 +1112,6 @@ export class Game {
   start() {
     this.isRunning = true;
     this.lastTime = performance.now();
-    this.lastFpsUpdate = performance.now();
 
     if (this.ui.loadingScreen) {
       setTimeout(() => {
@@ -1391,9 +1341,9 @@ export class Game {
         const managers = [this.carManager, this.bikeManager, this.helicopterManager, this.planeManager, this.boatManager];
         const activeMgr = inBikeBeforeTick ? this.bikeManager
           : inHeliBeforeTick ? this.helicopterManager
-          : inPlaneBeforeTick ? this.planeManager
-          : inBoatBeforeTick ? this.boatManager
-          : null;
+            : inPlaneBeforeTick ? this.planeManager
+              : inBoatBeforeTick ? this.boatManager
+                : null;
 
         vehicleState = activeMgr
           ? activeMgr.update(dt, this.input, this.hero, this.camera, false)
@@ -1708,7 +1658,7 @@ export class Game {
       this.ui.waterVignette?.classList.remove('active');
     }
 
-    this.sceneManager.updateSkyPosition(this.camera.instance.position);
+    this.sceneManager.updateSkyPosition(this.camera.instance.position, dt);
 
     // 5. Render 3D Scene
     this.renderer.render(this.sceneManager.getScene(), this.camera.instance);
@@ -1728,10 +1678,9 @@ export class Game {
         isDead: this.isDead
       });
     }
-    if (atmo.dirty) this._updateTimeHUD(atmo);
     this._updateFoodHUD();
     this._updateHealthHUD();
-    this._updateHeroineHUD(activeVehicle);
+    this._updateHeroineDanceButton(activeVehicle);
     this._updateMedicineBoxHUD();
     this._updateWeaponHUD(
       onFootCombatZone,
@@ -1740,7 +1689,6 @@ export class Game {
       weaponZombieManager,
       weaponAnimalManager
     );
-    this.updateStats(timestamp, vehicleState);
     if (this.input) this.input.endFrame();
   }
 
@@ -1778,47 +1726,6 @@ export class Game {
     this._phaseBannerTimer = setTimeout(() => {
       if (this.ui.phaseBanner) this.ui.phaseBanner.classList.add('hidden');
     }, 3600);
-  }
-
-  _updateTimeHUD(atmo) {
-    if (!atmo || !this.ui.timeHud) return;
-
-    if (this._hudCache.clock !== atmo.clockText && this.ui.clockValue) {
-      this._hudCache.clock = atmo.clockText;
-      this.ui.clockValue.textContent = atmo.clockText;
-    }
-
-    if (this._hudCache.day !== atmo.dayCount && this.ui.dayCountValue) {
-      this._hudCache.day = atmo.dayCount;
-      this.ui.dayCountValue.textContent = `DAY ${atmo.dayCount < 10 ? '0' : ''}${atmo.dayCount}`;
-    }
-
-    if (this._hudCache.phase !== atmo.phase) {
-      this._hudCache.phase = atmo.phase;
-      this.ui.timeHud.dataset.phase = atmo.phase;
-      if (this.ui.timePhaseValue) {
-        this.ui.timePhaseValue.textContent = atmo.phase;
-      }
-    }
-
-    if (this.ui.nightThreatBadge) {
-      const mode = !atmo.isNight
-        ? 'HIDDEN'
-        : (this.activeZone === 'home' || this.activeZone === 'basement' || this.activeZone === 'lab' ? 'SAFE' : 'RISK');
-      if (this._hudCache.nightBadge !== mode) {
-        this._hudCache.nightBadge = mode;
-        const badge = this.ui.nightThreatBadge;
-        if (mode === 'HIDDEN') {
-          badge.className = 'night-threat hidden';
-        } else if (mode === 'SAFE') {
-          badge.textContent = 'SANCTUARY';
-          badge.className = 'night-threat safe';
-        } else {
-          badge.textContent = 'NIGHT RISK';
-          badge.className = 'night-threat';
-        }
-      }
-    }
   }
 
   _showSurvivalToast(html, isHeal = false, duration = 2200) {
@@ -1970,7 +1877,7 @@ export class Game {
   _deliverCureAndUnlockJails() {
     if (this._cureDelivered || this.isDead) return;
     this._cureDelivered = true;
-    this.undergroundLab?.ensureBasementCharactersLoaded().catch(() => {});
+    this.undergroundLab?.ensureBasementCharactersLoaded().catch(() => { });
     this.undergroundLab?.openBasementJails();
     this.weaponSystem?._playTone?.('sine', 440, 660, 0.2, 0.06);
     this._updateMedicineBoxHUD();
@@ -1984,7 +1891,6 @@ export class Game {
     if (this.prisonMissionDone || this.isDead) return;
     this.prisonMissionDone = true;
     if (this.heroineManager) this.heroineManager.state = 'FOLLOWING';
-    this._updateHeroineHUD();
     this._updateMedicineBoxHUD();
     this.weaponSystem?._playTone?.('sine', 523, 1046, 0.25, 0.075);
     // Keep free-roam gameplay running seamlessly without Game Over / Restart lock
@@ -2004,7 +1910,6 @@ export class Game {
     if (this.heroineManager) {
       this.heroineManager.state = 'FOLLOWING';
     }
-    this._updateHeroineHUD();
     this._updateMedicineBoxHUD();
     if (this.weaponSystem?._audioCtx) {
       this.weaponSystem._playTone('sine', 523, 1046, 0.25, 0.075);
@@ -2018,8 +1923,7 @@ export class Game {
     }
     if (this.ui.gameoverStats && this.dayNight) {
       const d = this.dayNight.state.dayCount;
-      const kills = this.weaponSystem?.kills || 0;
-      this.ui.gameoverStats.textContent = `Cure Synthesized • 4/4 Medicine Boxes • ${d} ${d === 1 ? 'Day' : 'Days'} • ${kills} Kills`;
+      this.ui.gameoverStats.textContent = `Cure Synthesized • 4/4 Medicine Boxes • ${d} ${d === 1 ? 'Day' : 'Days'}`;
     }
     if (this.ui.respawnBtn) {
       this.ui.respawnBtn.innerHTML = 'Play Again <kbd>R</kbd>';
@@ -2132,7 +2036,7 @@ export class Game {
     }
     if (!onFootCombatZone) return;
 
-    const { magAmmo, reserveAmmo, kills, isReloading, reloadTimer } = this.weaponSystem;
+    const { magAmmo, reserveAmmo, isReloading, reloadTimer } = this.weaponSystem;
     if (this._hudCache.ammoMag !== magAmmo && this.ui.ammoMag) {
       this._hudCache.ammoMag = magAmmo;
       this.ui.ammoMag.textContent = String(magAmmo);
@@ -2141,10 +2045,6 @@ export class Game {
     if (this._hudCache.ammoReserve !== reserveAmmo && this.ui.ammoReserve) {
       this._hudCache.ammoReserve = reserveAmmo;
       this.ui.ammoReserve.textContent = String(reserveAmmo);
-    }
-    if (this._hudCache.kills !== kills && this.ui.killsBadge) {
-      this._hudCache.kills = kills;
-      this.ui.killsBadge.textContent = `${kills} ${kills === 1 ? 'KILL' : 'KILLS'}`;
     }
     if (this.ui.reloadTrack && this.ui.reloadBar) {
       if (isReloading) {
@@ -2219,60 +2119,16 @@ export class Game {
     }
   }
 
-  _updateHeroineHUD(activeVehicle = null) {
-    if (!this.heroineManager || !this.ui.heroineHud) return;
-    const isLostInHome = (this.activeZone === 'home' || this.activeZone === 'basement' || this.activeZone === 'lab') && this.heroineManager.state === 'LOST';
-    if (this.ui.heroineDanceBtn) {
-      const canDance = this.heroineManager.canOfferDance(this.hero?.getPosition(), this.activeZone, Boolean(activeVehicle), this.isAimMode, this.isDead);
-      const nextDanceState = !canDance ? 'hidden' : (this.heroineManager.isDancing ? 'dancing' : 'ready');
-      if (this._hudCache.heroineDanceState !== nextDanceState) {
-        this._hudCache.heroineDanceState = nextDanceState;
-        this.ui.heroineDanceBtn.classList.toggle('hidden', nextDanceState === 'hidden');
-        this.ui.heroineDanceBtn.classList.toggle('dancing', nextDanceState === 'dancing');
-        if (nextDanceState !== 'hidden') {
-          this.ui.heroineDanceBtn.innerHTML = nextDanceState === 'dancing' ? '&#9724; Stop Dance' : '&#128131; Dance';
-        }
-      }
-    }
-    const shouldShow = !this.isDead && !isLostInHome;
-    if (this._hudCache.heroineVisible !== shouldShow) {
-      this._hudCache.heroineVisible = shouldShow;
-      this.ui.heroineHud.classList.toggle('hidden', !shouldShow);
-    }
-    if (!shouldShow) return;
-
-    const info = this.heroineManager.getHudStatus(this.hero, this.camera ? this.camera.yaw : 0, activeVehicle);
-    if (this._hudCache.heroineState !== info.state) {
-      this._hudCache.heroineState = info.state;
-      this.ui.heroineHud.dataset.state = info.state;
-    }
-
-    const labelText = info.state === 'LOST' ? 'FIND HEROINE' : 'HEROINE';
-    if (this._hudCache.heroineLabel !== labelText && this.ui.heroineLabel) {
-      this._hudCache.heroineLabel = labelText;
-      this.ui.heroineLabel.textContent = labelText;
-    }
-
-    const distText = info.state === 'FOLLOWING' && (info.inVehicle || info.distanceM <= 4)
-      ? 'WITH YOU'
-      : `${info.distanceM}m`;
-    if (this._hudCache.heroineDist !== distText && this.ui.heroineDist) {
-      this._hudCache.heroineDist = distText;
-      this.ui.heroineDist.textContent = distText;
-    }
-
-    if (this.ui.heroineArrow) {
-      const showArrow = info.state === 'LOST' || (!info.inVehicle && info.distanceM > 4);
-      if (this._hudCache.heroineArrowVisible !== showArrow) {
-        this._hudCache.heroineArrowVisible = showArrow;
-        this.ui.heroineArrow.style.display = showArrow ? 'inline-block' : 'none';
-      }
-      if (showArrow) {
-        const deg = Math.round((info.angleRad * 180) / Math.PI);
-        if (Math.abs(deg - this._hudCache.heroineAngle) >= 2) {
-          this._hudCache.heroineAngle = deg;
-          this.ui.heroineArrow.style.transform = `rotate(${deg}deg)`;
-        }
+  _updateHeroineDanceButton(activeVehicle = null) {
+    if (!this.heroineManager || !this.ui.heroineDanceBtn) return;
+    const canDance = this.heroineManager.canOfferDance(this.hero?.getPosition(), this.activeZone, Boolean(activeVehicle), this.isAimMode, this.isDead);
+    const nextDanceState = !canDance ? 'hidden' : (this.heroineManager.isDancing ? 'dancing' : 'ready');
+    if (this._hudCache.heroineDanceState !== nextDanceState) {
+      this._hudCache.heroineDanceState = nextDanceState;
+      this.ui.heroineDanceBtn.classList.toggle('hidden', nextDanceState === 'hidden');
+      this.ui.heroineDanceBtn.classList.toggle('dancing', nextDanceState === 'dancing');
+      if (nextDanceState !== 'hidden') {
+        this.ui.heroineDanceBtn.innerHTML = nextDanceState === 'dancing' ? '&#9724; Stop Dance' : '&#128131; Dance';
       }
     }
   }
@@ -2366,46 +2222,14 @@ export class Game {
     }
   }
 
-  /**
-   * Update FPS, rendering stats, and Hero locomotion state.
-   * @param {DOMHighResTimeStamp} timestamp
-   */
-  updateStats(timestamp, vehicleState = null) {
-    this.frameCount++;
-
-    if (timestamp - this.lastFpsUpdate < 250) return;
-
-    const fps = Math.round((this.frameCount * 1000) / (timestamp - this.lastFpsUpdate));
-    this.frameCount = 0;
-    this.lastFpsUpdate = timestamp;
-
-    if (this._hudCache.fps !== fps && this.ui.fpsValue) {
-      this._hudCache.fps = fps;
-      this.ui.fpsValue.textContent = fps;
-    }
-
-    const renderStats = this.renderer.getStats();
-    if (this._hudCache.calls !== renderStats.calls && this.ui.callsValue) {
-      this._hudCache.calls = renderStats.calls;
-      this.ui.callsValue.textContent = renderStats.calls;
-    }
-
-    const trisText = renderStats.triangles > 1000
-      ? `${(renderStats.triangles / 1000).toFixed(1)}k`
-      : String(renderStats.triangles);
-    if (this._hudCache.tris !== trisText && this.ui.trianglesValue) {
-      this._hudCache.tris = trisText;
-      this.ui.trianglesValue.textContent = trisText;
-    }
-
-    if (this.ui.stateValue && this.hero) {
-      const stateText = vehicleState && vehicleState.inVehicle
-        ? (vehicleState.isAircraft ? 'FLY' : (vehicleState.isBoat ? 'SAIL' : (vehicleState.isBike ? 'RIDE' : 'DRIVE')))
-        : (this.hero.isSwimming ? 'SWIM' : (!this.hero.isMoving ? 'IDLE' : (this.hero.currentSpeed > 3.3 ? 'SPRINT' : 'RUN')));
-      if (this._hudCache.state !== stateText) {
-        this._hudCache.state = stateText;
-        this.ui.stateValue.textContent = stateText;
-      }
+  _toggleInfoPanel() {
+    const panel = this.ui.debugPanel;
+    if (!panel) return;
+    const isHidden = panel.classList.toggle('hidden');
+    const open = !isHidden;
+    if (this.ui.infoToggleBtn) {
+      this.ui.infoToggleBtn.classList.toggle('active', open);
+      this.ui.infoToggleBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
     }
   }
 
@@ -2437,11 +2261,9 @@ export class Game {
     if (this.weaponSystem && !this.weaponSystem._audioCtx) {
       this.weaponSystem.prewarmAudio();
     }
-    // [H] Toggle Debug Panel (kept separate so [F] stays dedicated to shooting)
+    // [H] Toggle Liquid-Glass Info Panel (Engine Metrics, Mission & Controls)
     if (event.code === 'KeyH') {
-      if (this.ui.debugPanel) {
-        this.ui.debugPanel.classList.toggle('hidden');
-      }
+      this._toggleInfoPanel();
     }
     // [M] Toggle Interactive World Map & Waypoint Marker UI
     if (event.code === 'KeyM' && !this.isDead && !this.isWon) {
@@ -2568,6 +2390,7 @@ export class Game {
     if (this.heroineManager) this.heroineManager.dispose();
     if (this.weaponSystem) this.weaponSystem.dispose();
     if (this.zombieManager) this.zombieManager.dispose();
+    if (this.spiderMonsterManager) this.spiderMonsterManager.dispose();
     if (this.animalManager) this.animalManager.dispose();
     if (this.corpseManager) this.corpseManager.dispose();
     if (this.foodManager) this.foodManager.dispose();

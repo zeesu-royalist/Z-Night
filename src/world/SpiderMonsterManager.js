@@ -479,4 +479,33 @@ export class SpiderMonsterManager {
     }
     return true;
   }
+
+  dispose() {
+    for (const spider of this.pool) {
+      if (spider?.mixer) {
+        spider.mixer.stopAllAction();
+        spider.mixer.uncacheRoot(spider.root);
+      }
+    }
+    this.group.traverse((obj) => {
+      if (!obj.isMesh) return;
+      obj.geometry?.dispose?.();
+      const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+      for (const m of mats) {
+        if (!m) continue;
+        m.map?.dispose?.();
+        m.normalMap?.dispose?.();
+        m.roughnessMap?.dispose?.();
+        m.metalnessMap?.dispose?.();
+        m.emissiveMap?.dispose?.();
+        m.dispose?.();
+      }
+    });
+    this.group.parent?.remove(this.group);
+    this.pool.length = 0;
+    this.isLoaded = false;
+    this.isActive = false;
+    this._loadPromise = null;
+    this._activeCount = 0;
+  }
 }

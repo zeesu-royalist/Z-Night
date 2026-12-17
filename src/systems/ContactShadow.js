@@ -1,6 +1,8 @@
 import * as THREE from 'three';
 
 let sharedShadowTex = null;
+const sharedGeoCache = new Map();
+const sharedMatCache = new Map();
 
 /**
  * Generate and cache a single soft radial contact-shadow texture
@@ -32,22 +34,47 @@ export function getContactShadowTexture() {
 }
 
 /**
- * Create a lightweight grounded contact-shadow quad mesh.
+ * Create a lightweight grounded contact-shadow quad mesh with shared geometry/material caching.
  * @param {number} width
  * @param {number} depth
  * @param {number} [opacity=0.75]
+ * @param {boolean} [shareMaterial=true]
  * @returns {THREE.Mesh}
  */
-export function createContactShadowMesh(width, depth, opacity = 0.75) {
-  const geo = new THREE.PlaneGeometry(width, depth);
-  const mat = new THREE.MeshBasicMaterial({
-    map: getContactShadowTexture(),
-    transparent: true,
-    opacity,
-    depthWrite: false,
-    polygonOffset: true,
-    polygonOffsetFactor: -1
-  });
+export function createContactShadowMesh(width, depth, opacity = 0.75, shareMaterial = true) {
+  const geoKey = `${width.toFixed(2)}_${depth.toFixed(2)}`;
+  let geo = sharedGeoCache.get(geoKey);
+  if (!geo) {
+    geo = new THREE.PlaneGeometry(width, depth);
+    sharedGeoCache.set(geoKey, geo);
+  }
+
+  let mat;
+  if (shareMaterial) {
+    const matKey = opacity.toFixed(2);
+    mat = sharedMatCache.get(matKey);
+    if (!mat) {
+      mat = new THREE.MeshBasicMaterial({
+        map: getContactShadowTexture(),
+        transparent: true,
+        opacity,
+        depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -1
+      });
+      sharedMatCache.set(matKey, mat);
+    }
+  } else {
+    mat = new THREE.MeshBasicMaterial({
+      map: getContactShadowTexture(),
+      transparent: true,
+      opacity,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -1
+    });
+  }
+
   const mesh = new THREE.Mesh(geo, mat);
   mesh.rotation.x = -Math.PI / 2;
   mesh.position.y = 0.012;

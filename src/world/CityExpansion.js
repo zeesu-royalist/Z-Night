@@ -634,7 +634,7 @@ export class CityExpansion {
       { minX: 113.6, maxX: 116.7, minZ: 383.8, maxZ: 385.15 }
     ];
 
-    this._ingestMergedDistrict(sceneObj, 'Ind', (name) => {
+    const indMeshes = this._ingestMergedDistrict(sceneObj, 'Ind', (name) => {
       const isShackWood = name.includes('wood_planks') || name.includes('soft_wood');
       const isGround =
         name.includes('seamless_asphalt') ||
@@ -663,13 +663,64 @@ export class CityExpansion {
         isGround,
         isVisualClutter,
         isShadowCaster,
-        isThinSheet: isVisualClutter,
+        isThinSheet: name.includes('wire') || name.includes('lattice'),
         extractCliffCollider: isShackWood,
         cliffSkipBoxes: isShackWood ? shackStairClearBoxes : null,
         scalePivot: shackMats.has(name) ? shackScale : null,
         carveGates: name.includes('concrete_fence_v1') ? industrialGateOpenings : null
       };
     });
+
+    const tunedIndMats = new Set();
+    for (const entry of indMeshes) {
+      const mat = entry.mesh.material;
+      if (!mat || tunedIndMats.has(mat)) continue;
+      tunedIndMats.add(mat);
+      if (mat.map) {
+        mat.map.anisotropy = this.maxAnisotropy;
+        mat.map.minFilter = THREE.LinearMipmapLinearFilter;
+        mat.map.magFilter = THREE.LinearFilter;
+      }
+      const tag = `${entry.mesh.name || ''} ${entry.matName || ''}`.toLowerCase();
+      if (
+        tag.includes('oil_tank') || tag.includes('pipe') || tag.includes('support_set') ||
+        tag.includes('generator') || tag.includes('dumpster') || tag.includes('fan_v') ||
+        tag.includes('conditioner') || tag.includes('corrugate') || tag.includes('barrel')
+      ) {
+        mat.roughness = 0.44;
+        mat.metalness = 0.42;
+        mat.envMapIntensity = 0.85;
+      } else if (tag.includes('cargo_container') || tag.includes('hangar')) {
+        mat.roughness = 0.56;
+        mat.metalness = 0.24;
+        mat.envMapIntensity = 0.72;
+      } else if (tag.includes('seamless_asphalt') || tag.includes('road_with_pavements')) {
+        mat.roughness = 0.74;
+        mat.metalness = 0.04;
+        mat.envMapIntensity = 0.52;
+      } else if (tag.includes('concrete') || tag.includes('road_block')) {
+        mat.roughness = 0.86;
+        mat.metalness = 0.0;
+        mat.envMapIntensity = 0.44;
+      } else if (tag.includes('wood') || tag.includes('palet') || tag.includes('bags_on_pallet')) {
+        mat.roughness = 0.82;
+        mat.metalness = 0.0;
+        mat.envMapIntensity = 0.45;
+      } else if (tag.includes('lattice') || tag.includes('wire')) {
+        mat.roughness = 0.55;
+        mat.metalness = 0.30;
+        mat.envMapIntensity = 0.65;
+      } else if (tag.includes('push_glow') || tag.includes('display_2')) {
+        mat.roughness = 0.40;
+        mat.metalness = 0.10;
+        mat.envMapIntensity = 0.70;
+      } else {
+        mat.roughness = 0.68;
+        mat.metalness = 0.08;
+        mat.envMapIntensity = 0.56;
+      }
+      mat.needsUpdate = true;
+    }
 
     // Invisible walkable ramps and solid deck/roof plates for the raised wooden shack (+Y upward normals)
     const addQuad = (arr, x0, y0, z0, x1, y1, z1, x2, y2, z2, x3, y3, z3) => {
@@ -850,10 +901,39 @@ export class CityExpansion {
     });
 
     const districtBounds = new THREE.Box3();
+    const tunedPersianMats = new Set();
     let uMin = Infinity, uMax = -Infinity, vMin = Infinity, vMax = -Infinity;
     const invSqrt2 = Math.SQRT1_2;
     const vTmp = new THREE.Vector3();
     for (const entry of cityMeshes) {
+      const mat = entry.mesh.material;
+      if (mat && !tunedPersianMats.has(mat)) {
+        tunedPersianMats.add(mat);
+        if (mat.map) {
+          mat.map.anisotropy = this.maxAnisotropy;
+          mat.map.minFilter = THREE.LinearMipmapLinearFilter;
+          mat.map.magFilter = THREE.LinearFilter;
+        }
+        const tag = `${entry.mesh.name || ''} ${entry.matName || ''}`.toLowerCase();
+        if (tag.includes('loamwalls')) {
+          mat.roughness = 0.88;
+          mat.metalness = 0.0;
+          mat.envMapIntensity = 0.48;
+        } else if (tag.includes('brickoldsharp')) {
+          mat.roughness = 0.82;
+          mat.metalness = 0.02;
+          mat.envMapIntensity = 0.52;
+        } else if (tag.includes('planks')) {
+          mat.roughness = 0.78;
+          mat.metalness = 0.0;
+          mat.envMapIntensity = 0.46;
+        } else if (tag.includes('fencing_lattice')) {
+          mat.roughness = 0.80;
+          mat.metalness = 0.04;
+          mat.envMapIntensity = 0.50;
+        }
+        mat.needsUpdate = true;
+      }
       districtBounds.expandByObject(entry.mesh);
       const posAttr = entry.mesh.geometry?.attributes?.position;
       if (!posAttr) continue;
@@ -1031,11 +1111,19 @@ export class CityExpansion {
     if (desertMat) {
       groundMat = desertMat.clone();
       groundMat.color.setRGB(0.8, 0.97, 1.18);
-      groundMat.roughness = 0.96;
+      groundMat.roughness = 0.94;
       groundMat.metalness = 0;
+      groundMat.envMapIntensity = 0.38;
+      groundMat.side = THREE.FrontSide;
+      if (groundMat.map) {
+        groundMat.map.anisotropy = this.maxAnisotropy;
+        groundMat.map.minFilter = THREE.LinearMipmapLinearFilter;
+        groundMat.map.magFilter = THREE.LinearFilter;
+      }
+      groundMat.needsUpdate = true;
       this._disposables.push(groundMat);
     } else {
-      groundMat = new THREE.MeshStandardMaterial({ color: 0xa58359, roughness: 0.94, metalness: 0.02 });
+      groundMat = new THREE.MeshStandardMaterial({ color: 0xa58359, roughness: 0.94, metalness: 0.02, envMapIntensity: 0.38 });
       this._disposables.push(groundMat);
     }
 
@@ -2087,22 +2175,23 @@ export class CityExpansion {
 
     const asphaltTex = this._getCitySurfaceTex('asphalt');
     const grassTex = this._getCitySurfaceTex('grass');
-    const makeMat = (color, roughness, doubleSide = false, map = null) => {
+    const makeMat = (color, roughness, doubleSide = false, map = null, metalness = 0.03, envMapIntensity = 0.5) => {
       const m = new THREE.MeshStandardMaterial({
         color,
         map,
         roughness,
-        metalness: 0.03,
+        metalness,
+        envMapIntensity,
         side: doubleSide ? THREE.DoubleSide : THREE.FrontSide
       });
       this._disposables.push(m);
       return m;
     };
-    const matStreet = makeMat(0x3b4048, 0.87, true, asphaltTex);
+    const matStreet = makeMat(0x343942, 0.70, false, asphaltTex, 0.05, 0.58);
     matStreet.name = 'casa_street';
-    const matLot = makeMat(0x525760, 0.91, true, asphaltTex);
-    const matYard = makeMat(0x52623c, 0.94, true, grassTex);
-    const matRoof = makeMat(0x61554b, 0.88, false, null);
+    const matLot = makeMat(0x4c515a, 0.78, false, asphaltTex, 0.02, 0.46);
+    const matYard = makeMat(0x52623c, 0.90, false, grassTex, 0.0, 0.35);
+    const matRoof = makeMat(0x61554b, 0.78, false, null, 0.03, 0.50);
 
     // Fine 224x224 urban base grid: flat olive green lawns inside blocks, clean 1-step drop under OceanSystem's 2m beach skirt
     const uMinX = -12.0, uMaxX = 21.5, uMinZ = -23.5, uMaxZ = 25.5;
@@ -2215,7 +2304,7 @@ export class CityExpansion {
     bUv.needsUpdate = true;
     baseGeo.setAttribute('color', new THREE.BufferAttribute(bColors, 3));
     baseGeo.computeVertexNormals();
-    const matBase = makeMat(0xffffff, 0.94, true, grassTex);
+    const matBase = makeMat(0xffffff, 0.90, false, grassTex, 0.0, 0.35);
     matBase.vertexColors = true;
     const baseMesh = new THREE.Mesh(baseGeo, matBase);
     baseMesh.name = 'Casa_urban_base';
@@ -2239,14 +2328,46 @@ export class CityExpansion {
         roleTag: isStreet ? 'S' : undefined,
         isVisualClutter: false,
         isShadowCaster: !isGround,
-        isDoubleSided: isGround
+        isDoubleSided: false
       };
     });
+    const tunedCasaMats = new Set();
     for (const entry of created) {
       if (entry.cls.isCasaStreet) {
         entry.mesh.userData.isCasaStreet = true;
         this.casaStreetMeshes.push(entry.mesh);
       }
+      const mat = entry.mesh.material;
+      if (!mat || tunedCasaMats.has(mat)) continue;
+      tunedCasaMats.add(mat);
+      if (mat.map) {
+        mat.map.anisotropy = this.maxAnisotropy;
+        mat.map.minFilter = THREE.LinearMipmapLinearFilter;
+        mat.map.magFilter = THREE.LinearFilter;
+      }
+      const tag = `${entry.mesh.name || ''} ${entry.matName || ''}`.toLowerCase();
+      if (tag.includes('street')) {
+        mat.roughness = 0.70;
+        mat.metalness = 0.05;
+        mat.envMapIntensity = 0.58;
+      } else if (tag.includes('parking') || tag.includes('concrete') || tag.includes('pavement') || tag.includes('curb')) {
+        mat.roughness = 0.82;
+        mat.metalness = 0.02;
+        mat.envMapIntensity = 0.45;
+      } else if (tag.includes('yard')) {
+        mat.roughness = 0.90;
+        mat.metalness = 0.0;
+        mat.envMapIntensity = 0.35;
+      } else if (tag.includes('roof')) {
+        mat.roughness = 0.78;
+        mat.metalness = 0.03;
+        mat.envMapIntensity = 0.50;
+      } else {
+        mat.roughness = 0.62;
+        mat.metalness = 0.06;
+        mat.envMapIntensity = 0.68;
+      }
+      mat.needsUpdate = true;
     }
 
     this._districtBoxes.casa = {

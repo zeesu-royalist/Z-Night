@@ -1120,7 +1120,8 @@ export class OceanSystem {
         uSunDir: { value: new THREE.Vector3(0.4, 0.8, 0.4).normalize() },
         uSunColor: { value: new THREE.Color(0xfff0cf) },
         uMoonDir: { value: new THREE.Vector3(-0.4, 0.7, -0.4).normalize() },
-        uNightFactor: { value: 0.0 }
+        uNightFactor: { value: 0.0 },
+        uHorizonWarmth: { value: 0.0 }
       }
     ]);
 
@@ -1169,6 +1170,7 @@ export class OceanSystem {
         uniform vec3 uSunColor;
         uniform vec3 uMoonDir;
         uniform float uNightFactor;
+        uniform float uHorizonWarmth;
 
         varying vec3 vWorldPos;
         varying float vWaveH;
@@ -1218,10 +1220,12 @@ export class OceanSystem {
           float f2 = f1 * f1;
           float fresnel = 0.03 + 0.97 * (f2 * f2);
           vec3 skyRefl = mix(uSkyHorizon, uDeepColor * 1.45, 0.22);
+          skyRefl = mix(skyRefl, uSunColor * 0.92, uHorizonWarmth * 0.28 * (1.0 - uNightFactor * 0.65));
           vec3 col = mix(waterBody, skyRefl, clamp(fresnel * 0.66, 0.0, 0.82));
 
-          vec3 lightDir = normalize(mix(uSunDir, uMoonDir, uNightFactor));
-          float lightUp = smoothstep(-0.08, 0.16, lightDir.y);
+          vec3 lightDir = normalize(uNightFactor > 0.55 ? uMoonDir : uSunDir);
+          float handoffFade = clamp(abs(uNightFactor - 0.55) / 0.22, 0.0, 1.0);
+          float lightUp = smoothstep(-0.08, 0.16, lightDir.y) * (0.25 + 0.75 * handoffFade);
           vec3 H = normalize(lightDir + V);
           float h1 = max(dot(N, H), 0.0);
           float h2 = h1 * h1;
@@ -1242,6 +1246,8 @@ export class OceanSystem {
           #include <tonemapping_fragment>
           #include <colorspace_fragment>
           #include <fog_fragment>
+          float horizonFade = smoothstep(460.0, 720.0, camDist);
+          gl_FragColor.rgb = mix(gl_FragColor.rgb, fogColor, horizonFade);
         }
       `
     });
@@ -1573,6 +1579,7 @@ export class OceanSystem {
       this._uniformsReady = true;
       const nf = atmo.nightFactor || 0;
       u.uNightFactor.value = nf;
+      u.uHorizonWarmth.value = atmo.horizonWarmth || 0;
       u.uShallowColor.value.copy(this._dayShallow).lerp(this._nightShallow, nf);
       u.uDeepColor.value.copy(this._dayDeep).lerp(this._nightDeep, nf);
       u.uSkyHorizon.value.copy(atmo.skyHorizon);

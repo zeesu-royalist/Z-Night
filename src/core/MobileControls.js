@@ -16,7 +16,6 @@ export class MobileControls {
     this.root = document.getElementById('mobile-controls');
     this.interactBtn = document.getElementById('mc-interact');
     this.interactLabel = document.getElementById('mc-interact-label');
-    this.statsBtn = document.getElementById('mc-stats');
 
     this.btnFwd = document.getElementById('mc-fwd');
     this.btnBack = document.getElementById('mc-back');
@@ -32,7 +31,6 @@ export class MobileControls {
 
     this.btnSprint = document.getElementById('mc-sprint');
     this.btnAim = document.getElementById('mc-aim');
-    this.btnAimLabel = document.getElementById('mc-aim-label');
     this.btnFire = document.getElementById('mc-fire');
     this.btnReload = document.getElementById('mc-reload');
 
@@ -44,7 +42,6 @@ export class MobileControls {
       interactText: '',
       interactVisible: false,
       interactDimmed: false,
-      aimActive: false,
       canReload: false,
       isAimMode: false
     };
@@ -72,6 +69,7 @@ export class MobileControls {
     const rawH = window.innerHeight || 720;
     const rotate = MobileControls.isMobileScreen() && rawH > rawW;
     document.documentElement.classList.toggle('force-landscape', rotate);
+    MobileControls._rotatedLandscape = rotate;
     return {
       width: rotate ? rawH : rawW,
       height: rotate ? rawW : rawH,
@@ -80,7 +78,7 @@ export class MobileControls {
   }
 
   static isRotatedLandscape() {
-    return document.documentElement.classList.contains('force-landscape');
+    return MobileControls._rotatedLandscape;
   }
 
   _bindAll() {
@@ -115,7 +113,9 @@ export class MobileControls {
     });
 
     this._bindTapButton(this.btnAim, () => {
-      this.input.triggerVirtualKeyPress('Space');
+      if (this._cache.isAimMode) {
+        this.input.triggerVirtualKeyPress('Space');
+      }
     });
     this._bindTapButton(this.btnReload, () => {
       this.input.triggerVirtualKeyPress('KeyR');
@@ -123,9 +123,6 @@ export class MobileControls {
     this._bindTapButton(this.interactBtn, () => {
       this.input.triggerVirtualKeyPress('KeyE');
       this.handlers.onInteract?.();
-    });
-    this._bindTapButton(this.statsBtn, () => {
-      this.handlers.onToggleStats?.();
     });
 
     const onBlur = () => this.clearHeldInputs();
@@ -145,14 +142,16 @@ export class MobileControls {
       e.stopPropagation();
       el.classList.remove('pressed');
     };
+    const onContextMenu = (e) => e.preventDefault();
     el.addEventListener('pointerdown', onDown);
     el.addEventListener('pointerup', onUp);
     el.addEventListener('pointercancel', onUp);
-    el.addEventListener('contextmenu', (e) => e.preventDefault());
+    el.addEventListener('contextmenu', onContextMenu);
     this._cleanups.push(() => {
       el.removeEventListener('pointerdown', onDown);
       el.removeEventListener('pointerup', onUp);
       el.removeEventListener('pointercancel', onUp);
+      el.removeEventListener('contextmenu', onContextMenu);
     });
   }
 
@@ -224,12 +223,13 @@ export class MobileControls {
       }
     };
 
+    const onContextMenu = (e) => e.preventDefault();
     el.addEventListener('pointerdown', onDown);
     el.addEventListener('pointermove', onMove);
     el.addEventListener('pointerup', onUp);
     el.addEventListener('pointercancel', onUp);
     el.addEventListener('lostpointercapture', releaseAll);
-    el.addEventListener('contextmenu', (e) => e.preventDefault());
+    el.addEventListener('contextmenu', onContextMenu);
 
     this._cleanups.push(() => {
       releaseAll();
@@ -238,6 +238,7 @@ export class MobileControls {
       el.removeEventListener('pointerup', onUp);
       el.removeEventListener('pointercancel', onUp);
       el.removeEventListener('lostpointercapture', releaseAll);
+      el.removeEventListener('contextmenu', onContextMenu);
     });
   }
 
@@ -297,17 +298,6 @@ export class MobileControls {
       this.root.dataset.mode = nextMode;
     }
 
-    if (this.btnAim) {
-      const aimOn = Boolean(ctx.isAimMode);
-      if (this._cache.aimActive !== aimOn) {
-        this._cache.aimActive = aimOn;
-        this.btnAim.classList.toggle('active', aimOn);
-        if (this.btnAimLabel) {
-          this.btnAimLabel.textContent = aimOn ? 'AIM OFF' : 'AIM';
-        }
-      }
-    }
-
     if (this.btnReload) {
       const canReload = Boolean(ctx.canReload);
       if (this._cache.canReload !== canReload) {
@@ -342,3 +332,7 @@ export class MobileControls {
     this._cleanups = [];
   }
 }
+
+MobileControls._rotatedLandscape = typeof document !== 'undefined'
+  ? document.documentElement.classList.contains('force-landscape')
+  : false;

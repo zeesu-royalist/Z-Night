@@ -63,6 +63,7 @@ export class BikeManager {
     this._yawQuat = new THREE.Quaternion();
     this._slopeNormal = new THREE.Vector3();
     this._vA = new THREE.Vector3();
+    this._state = { inVehicle: false, isBike: false, vehicleLabel: '', speedKmh: 0, promptLabel: null, customPrompt: '' };
     this._vB = new THREE.Vector3();
     this._collectVehiclePush = (p, outDelta) => {
       const bike = this.activeBike;
@@ -558,7 +559,15 @@ export class BikeManager {
   }
 
   update(dt, input, hero, camera, blockBoard = false) {
-    if (this.isSuspended) return { inVehicle: false, vehicleLabel: '', speedKmh: 0, promptLabel: null };
+    const state = this._state;
+    state.inVehicle = false;
+    state.isBike = false;
+    state.vehicleLabel = '';
+    state.speedKmh = 0;
+    state.promptLabel = null;
+    state.customPrompt = '';
+
+    if (this.isSuspended) return state;
 
     this._maybeAutoSpawnNearHero(dt, hero);
 
@@ -569,19 +578,17 @@ export class BikeManager {
 
     if (this.activeBike) {
       this._updateDrivenBike(dt, input, hero);
-      return {
-        inVehicle: true,
-        isBike: true,
-        vehicleLabel: this.activeBike.label,
-        speedKmh: Math.round(Math.abs(this.activeBike.speed) * 16),
-        promptLabel: null,
-        customPrompt: this.activeBike.inWater ? 'Water Too Deep &bull; <kbd>E</kbd> Exit to Swim' : ''
-      };
+      state.inVehicle = true;
+      state.isBike = true;
+      state.vehicleLabel = this.activeBike.label;
+      state.speedKmh = Math.round(Math.abs(this.activeBike.speed) * 16);
+      state.customPrompt = this.activeBike.inWater ? 'Water Too Deep &bull; <kbd>E</kbd> Exit to Swim' : '';
+      return state;
     }
 
     if (blockBoard) {
       this.nearestBike = null;
-      return { inVehicle: false, vehicleLabel: '', speedKmh: 0, promptLabel: null };
+      return state;
     }
 
     const hp = hero.getPosition();
@@ -597,8 +604,9 @@ export class BikeManager {
       }
     }
     this.nearestBike = bestBike;
-
-    return { inVehicle: false, isBike: Boolean(bestBike), vehicleLabel: '', speedKmh: 0, promptLabel: bestBike?.label || null };
+    state.isBike = Boolean(bestBike);
+    state.promptLabel = bestBike?.label || null;
+    return state;
   }
 
   _updateDrivenBike(dt, input, hero) {

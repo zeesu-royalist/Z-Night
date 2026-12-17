@@ -168,6 +168,9 @@ export class ZombieManager {
       this.pool.push(entity);
       this.group.add(entity.root);
     }
+
+    // Release temporary prototype graphs now that the pool clones own their instances
+    this.prototypes = [];
   }
 
   _buildPackPrototype(packScene, baseClip, childIndex, targetHeight) {
@@ -944,7 +947,7 @@ export class ZombieManager {
       const gy = this.city.getGroundHeight(z.pos.x, z.pos.z, z.pos.y + 1.25, false);
       z.lastGroundX = z.pos.x;
       z.lastGroundZ = z.pos.z;
-      if (Number.isFinite(gy) && gy >= 0.45 && gy <= z.pos.y + 1.5) {
+      if (Number.isFinite(gy) && gy >= 0.56 && gy <= z.pos.y + 1.5) {
         z.targetGroundY = gy;
       }
     }

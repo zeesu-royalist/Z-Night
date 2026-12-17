@@ -134,6 +134,8 @@ export class Hero {
           const mats = Array.isArray(child.material) ? child.material : [child.material];
           mats.forEach((mat) => {
             mat.depthWrite = true;
+            mat.envMapIntensity = 1.65;
+            if (mat.emissive) mat.emissive.setHex(0x161b24);
             mat.needsUpdate = true;
           });
         }

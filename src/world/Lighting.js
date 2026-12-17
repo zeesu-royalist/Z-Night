@@ -42,6 +42,7 @@ export class Lighting {
     this.sunLight.shadow.camera.bottom = -this.shadowDist;
     this.sunLight.shadow.bias = -0.0003;
     this.sunLight.shadow.normalBias = 0.035;
+    this.sunLight.shadow.radius = 2.2;
     scene.add(this.sunLight, this.sunLight.target);
   }
 

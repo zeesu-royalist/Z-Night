@@ -36,6 +36,9 @@ export class InputManager {
     this._lastTouchX = 0;
     this._lastTouchY = 0;
     this._pinchDist = 0;
+    this._viewportW = window.innerWidth || 1280;
+    this._viewportH = window.innerHeight || 720;
+    this._rotatedLandscape = document.documentElement.classList.contains('force-landscape');
     this.touchLookSensitivity = 0.0105;
 
     // Reusable movement axis output
@@ -62,6 +65,11 @@ export class InputManager {
     this.onTouchMove = this.onTouchMove.bind(this);
     this.onTouchEnd = this.onTouchEnd.bind(this);
     this.onBlur = this.onBlur.bind(this);
+    this.onResize = () => {
+      this._viewportW = window.innerWidth || 1280;
+      this._viewportH = window.innerHeight || 720;
+      this._rotatedLandscape = document.documentElement.classList.contains('force-landscape');
+    };
     this.onContextMenu = (e) => e.preventDefault();
     this.onBlockCopy = (e) => {
       e.preventDefault();
@@ -75,6 +83,7 @@ export class InputManager {
     window.addEventListener('keydown', this.onKeyDown);
     window.addEventListener('keyup', this.onKeyUp);
     window.addEventListener('blur', this.onBlur);
+    window.addEventListener('resize', this.onResize);
 
     this.domElement.addEventListener('mousedown', this.onMouseDown);
     window.addEventListener('mouseup', this.onMouseUp);
@@ -297,8 +306,8 @@ export class InputManager {
       return;
     }
 
-    const w = window.innerWidth || 1280;
-    const h = window.innerHeight || 720;
+    const w = this._viewportW;
+    const h = this._viewportH;
     this._cursorXNorm = Math.max(0, Math.min(1, event.clientX / w));
     this._cursorYNorm = Math.max(0, Math.min(1, event.clientY / h));
 
@@ -367,6 +376,7 @@ export class InputManager {
       this._lookTouchId = t.identifier;
       this._lastTouchX = t.clientX;
       this._lastTouchY = t.clientY;
+      this._rotatedLandscape = document.documentElement.classList.contains('force-landscape');
       this.isDragging = !this.fpsPointerMode;
       event.preventDefault();
     }
@@ -391,7 +401,7 @@ export class InputManager {
         const rawDy = Math.max(-85, Math.min(85, t.clientY - this._lastTouchY));
         this._lastTouchX = t.clientX;
         this._lastTouchY = t.clientY;
-        const rotated = document.documentElement.classList.contains('force-landscape');
+        const rotated = this._rotatedLandscape;
         const dx = rotated ? rawDy : rawDx;
         const dy = rotated ? -rawDx : rawDy;
         const sens = this.fpsPointerMode ? this.fpsSensitivity * 1.45 : this.touchLookSensitivity;
@@ -471,6 +481,7 @@ export class InputManager {
     window.removeEventListener('keydown', this.onKeyDown);
     window.removeEventListener('keyup', this.onKeyUp);
     window.removeEventListener('blur', this.onBlur);
+    window.removeEventListener('resize', this.onResize);
     this.domElement.removeEventListener('mousedown', this.onMouseDown);
     window.removeEventListener('mouseup', this.onMouseUp);
     window.removeEventListener('pointermove', this.onMouseMove);

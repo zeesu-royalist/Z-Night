@@ -29,9 +29,9 @@ export class Renderer {
 
   init() {
     this.instance.outputColorSpace = THREE.SRGBColorSpace;
-    // Cinematic ACES Filmic Tone Mapping with rich contrast
+    // Cinematic ACES Filmic Tone Mapping with controlled exposure to avoid washed-out highlights
     this.instance.toneMapping = THREE.ACESFilmicToneMapping;
-    this.instance.toneMappingExposure = 1.06;
+    this.instance.toneMappingExposure = 0.91;
 
     this.instance.shadowMap.enabled = true;
     this.instance.shadowMap.type = THREE.PCFShadowMap;

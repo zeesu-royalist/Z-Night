@@ -1,6 +1,8 @@
 import * as THREE from 'three';
 import { buildCarrierDeckBundle, sampleCarrierGridHeight, DECK_OBSTACLE } from './CarrierDeck.js';
 
+const CARRIER_LOCAL_OUT = { lx: 0, lz: 0 };
+
 const BOAT_SPECS = [
   {
     assetKey: 'boat_49',
@@ -405,7 +407,9 @@ export class BoatManager {
     const cosY = Math.cos(carrier.yaw);
     const rx = wx - cp.x;
     const rz = wz - cp.z;
-    return { lx: rx * cosY - rz * sinY, lz: rx * sinY + rz * cosY };
+    CARRIER_LOCAL_OUT.lx = rx * cosY - rz * sinY;
+    CARRIER_LOCAL_OUT.lz = rx * sinY + rz * cosY;
+    return CARRIER_LOCAL_OUT;
   }
 
   getCarrierDeckHeight(x, z, referenceY = 58) {
@@ -1043,12 +1047,16 @@ export class BoatManager {
     if (this.activeBoat) {
       if (input && input.consumeKeyPress('KeyE')) {
         this.exitActiveBoat(hero, camera);
-        this._syncCarrierDependencies();
+        if (!this.carrierBoat?.lodFar) {
+      this._syncCarrierDependencies();
+    }
         return state;
       }
 
       this._updateDrivenBoat(dt, this.activeBoat, input, hero);
+      if (!this.carrierBoat?.lodFar) {
       this._syncCarrierDependencies();
+    }
       state.inVehicle = true;
       state.isBoat = true;
       state.vehicleLabel = this.activeBoat.spec.label;
@@ -1057,7 +1065,9 @@ export class BoatManager {
       return state;
     }
 
-    this._syncCarrierDependencies();
+    if (!this.carrierBoat?.lodFar) {
+      this._syncCarrierDependencies();
+    }
     if (!hero.inVehicle && !hero.isMoving && this.carrierBoat && !this.carrierBoat.lodFar) {
       const deckY = this.getCarrierDeckHeight(hp.x, hp.z, hp.y + 0.8);
       if (deckY !== null && Math.abs(hp.y - deckY) < 0.35) {

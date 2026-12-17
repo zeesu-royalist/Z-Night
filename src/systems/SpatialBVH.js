@@ -101,6 +101,13 @@ export class SpatialBVH {
     // 3. Top-down recursive midpoint-split BVH construction
     this.nodeUsed = 1; // Node 0 = root
     this._subdivide(0, 0, totalTris, triVerts, triCentroids, triIndices, 0);
+
+    // Trim unused trailing node capacity (saves ~50-75% BVH node RAM after build)
+    if (this.nodeUsed < maxNodes) {
+      this.nodeBounds = this.nodeBounds.slice(0, this.nodeUsed * 6);
+      this.nodeLeftOrFirst = this.nodeLeftOrFirst.slice(0, this.nodeUsed);
+      this.nodeCount = this.nodeCount.slice(0, this.nodeUsed);
+    }
   }
 
   _updateBounds(nodeIdx, start, count, triVerts, triIndices) {

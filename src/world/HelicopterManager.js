@@ -226,6 +226,7 @@ function splitAndMountBellRotors(propMesh, mastHeadMesh, bodyPivot) {
 
   propMesh.parent?.remove(propMesh);
   propMesh.geometry.dispose();
+  if (mastHeadMesh) mastHeadMesh.geometry?.dispose?.();
 
   return { mainRotorPivot, tailRotorPivot, disposables };
 }
@@ -266,6 +267,11 @@ export class HelicopterManager {
     this._size = new THREE.Vector3();
     this._center = new THREE.Vector3();
     this._clearHit = { distance: 0, x: 0, y: 0, z: 0, nx: 0, ny: 1, nz: 0 };
+    this._supportOut = { groundY: 0, slopePitch: 0, slopeRoll: 0 };
+    this._state = {
+      inVehicle: false, isAircraft: false, vehicleLabel: '',
+      speedKmh: 0, altitudeM: 0, promptLabel: null, customPrompt: ''
+    };
     this._disposables = [];
   }
 
@@ -359,7 +365,7 @@ export class HelicopterManager {
       if (!node.isMesh) return;
       node.castShadow = true;
       node.receiveShadow = true;
-      node.frustumCulled = false;
+      node.frustumCulled = true;
 
       if (kind === 'bell') {
         if (node.name.includes('glass')) bellGlassNode = node;
@@ -746,10 +752,18 @@ export class HelicopterManager {
    * Sample terrain & rooftop support across the helicopter's skids and rear tail boom so landing
    * on sloped hills aligns pitch/roll cleanly to the ground and prevents tail/skid clipping.
    */
-  _sampleTerrainSupport(heli, x, z, refY) {
+  _sampleTerrainSupport(heli, x, z, refY, fastAirOnly = false) {
     const fallbackY = heli.groundY ?? 0;
     const yCenter = this._sampleTerrainHeightAt(x, z, refY);
     const base = yCenter !== null ? yCenter : fallbackY;
+    const out = this._supportOut;
+
+    if (fastAirOnly) {
+      out.groundY = base + 0.015;
+      out.slopePitch = 0;
+      out.slopeRoll = 0;
+      return out;
+    }
 
     const sinY = Math.sin(heli.yaw);
     const cosY = Math.cos(heli.yaw);
@@ -787,11 +801,10 @@ export class HelicopterManager {
     const avgSkids = (base + yNose + ySkidBack + yLeft + yRight) * 0.2;
     const maxReq = Math.max(base, avgSkids, reqFromNose, reqFromSkidBack, reqFromLeft, reqFromRight, reqFromTail);
 
-    return {
-      groundY: maxReq + 0.015,
-      slopePitch,
-      slopeRoll
-    };
+    out.groundY = maxReq + 0.015;
+    out.slopePitch = slopePitch;
+    out.slopeRoll = slopeRoll;
+    return out;
   }
 
   exitActiveHelicopter(hero, camera, forceExit = false) {
@@ -863,24 +876,46 @@ export class HelicopterManager {
    * @returns {{ inVehicle: boolean, isAircraft: boolean, vehicleLabel: string, speedKmh: number, altitudeM: number, promptLabel: string|null, customPrompt: string }}
    */
   update(dt, input, hero, camera, blockBoard = false) {
+    const state = this._state;
+    state.inVehicle = false;
+    state.isAircraft = false;
+    state.vehicleLabel = '';
+    state.speedKmh = 0;
+    state.altitudeM = 0;
+    state.promptLabel = null;
+    state.customPrompt = '';
+
     if (this.isSuspended || this.helicopters.length === 0) {
-      return {
-        inVehicle: false,
-        isAircraft: false,
-        vehicleLabel: '',
-        speedKmh: 0,
-        altitudeM: 0,
-        promptLabel: null,
-        customPrompt: ''
-      };
+      return state;
     }
 
     if (this.exitWarningTimer > 0) {
       this.exitWarningTimer = Math.max(0, this.exitWarningTimer - dt);
     }
 
+    const hp = hero.getPosition();
     for (let i = 0; i < this.helicopters.length; i++) {
-      this._updateRotors(this.helicopters[i], dt);
+      const h = this.helicopters[i];
+      this._updateRotors(h, dt);
+      if (h !== this.activeHeli) {
+        const pos = h.group.position;
+        const dx = hp.x - pos.x;
+        const dz = hp.z - pos.z;
+        const dSq = dx * dx + dz * dz;
+        const vis = dSq <= 260 * 260;
+        if (h.group.visible !== vis) h.group.visible = vis;
+        if (vis) {
+          const wantShadow = dSq <= 55 * 55;
+          if (h._shadowOn !== wantShadow) {
+            h._shadowOn = wantShadow;
+            h.group.traverse((n) => { if (n.isMesh && !n.material?.transparent) n.castShadow = wantShadow; });
+          }
+        }
+      } else if (!h.group.visible || !h._shadowOn) {
+        h.group.visible = true;
+        h._shadowOn = true;
+        h.group.traverse((n) => { if (n.isMesh && !n.material?.transparent) n.castShadow = true; });
+      }
     }
 
     if (this.activeHeli) {
@@ -902,22 +937,20 @@ export class HelicopterManager {
       const customPrompt = this.exitWarningTimer > 0
         ? `Descend closer to ground to Exit (<kbd>Shift</kbd>/<kbd>C</kbd>) &bull; Alt ${alt}m`
         : spoolHint;
-      return {
-        inVehicle: true,
-        isAircraft: true,
-        vehicleLabel: heli.label,
-        speedKmh,
-        altitudeM: alt,
-        promptLabel: null,
-        customPrompt
-      };
+      state.inVehicle = true;
+      state.isAircraft = true;
+      state.vehicleLabel = heli.label;
+      state.speedKmh = speedKmh;
+      state.altitudeM = alt;
+      state.customPrompt = customPrompt;
+      return state;
     }
 
-    const hp = hero.getPosition();
     let bestHeli = null;
     let bestDistSq = BOARD_DISTANCE_SQ;
     for (let i = 0; i < this.helicopters.length; i++) {
       const h = this.helicopters[i];
+      if (!h.group.visible) continue;
       const pos = h.group.position;
       if (Math.abs(hp.y - pos.y) > 2.2) continue;
       const dx = hp.x - pos.x;
@@ -930,16 +963,9 @@ export class HelicopterManager {
       }
     }
     this.nearestHeli = bestHeli;
-
-    return {
-      inVehicle: false,
-      isAircraft: false,
-      vehicleLabel: '',
-      speedKmh: 0,
-      altitudeM: 0,
-      promptLabel: bestHeli ? bestHeli.label : null,
-      customPrompt: bestHeli ? `<kbd>E</kbd> Fly ${bestHeli.label}` : ''
-    };
+    state.promptLabel = bestHeli ? bestHeli.label : null;
+    state.customPrompt = bestHeli ? `<kbd>E</kbd> Fly ${bestHeli.label}` : '';
+    return state;
   }
 
   _updateRotors(heli, dt) {
@@ -1053,7 +1079,7 @@ export class HelicopterManager {
     hp.x += this._moveDelta.x;
     hp.z += this._moveDelta.z;
 
-    const support = this._sampleTerrainSupport(heli, hp.x, hp.z, hp.y + 1.15);
+    const support = this._sampleTerrainSupport(heli, hp.x, hp.z, hp.y + 1.15, heli.agl > 3.5);
     heli.groundY = support.groundY;
     heli.slopePitch = support.slopePitch;
     heli.slopeRoll = support.slopeRoll;

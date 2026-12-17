@@ -10,6 +10,11 @@ const GUARD_HEIGHTS = [0.30, 0.72, 1.05];
 const RING8_X = [1, -1, 0, 0, 0.7071, -0.7071, 0.7071, -0.7071];
 const RING8_Z = [0, 0, 1, -1, 0.7071, 0.7071, -0.7071, -0.7071];
 const ROAD_SCAN_RADII = [0, 3, 6, 11, 18, 28, 42];
+const FALLBACK_RADII = [1.45, 2.75];
+const FALLBACK_OFFS_X = [1, -1, 0, 0, 1, -1, 1, -1];
+const FALLBACK_OFFS_Z = [0, 0, 1, -1, 1, 1, -1, -1];
+const SUPPORT_OFFS_X = [1, -1, 0, 0];
+const SUPPORT_OFFS_Z = [0, 0, 1, -1];
 
 /**
  * City
@@ -62,6 +67,7 @@ export class City {
 
     const groundMeshes = [];
     const obstacleMeshes = [];
+    const tunedMats = new Set();
     let meshCount = 0;
 
     this.model.traverse((child) => {
@@ -103,9 +109,42 @@ export class City {
         const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
         for (let i = 0; i < mats.length; i++) {
           const mat = mats[i];
+          if (!mat || tunedMats.has(mat)) continue;
+          tunedMats.add(mat);
           mat.depthWrite = true;
-          if (mat.map && mat.map.anisotropy < this.maxAnisotropy) {
-            mat.map.anisotropy = this.maxAnisotropy;
+          if (mat.map) {
+            if (mat.map.anisotropy < this.maxAnisotropy) {
+              mat.map.anisotropy = this.maxAnisotropy;
+            }
+            mat.map.minFilter = THREE.LinearMipmapLinearFilter;
+            mat.map.magFilter = THREE.LinearFilter;
+          }
+          if (mat.normalMap || mat.roughnessMap || name.includes('underlaygapseal')) continue;
+
+          if (name.includes('street') || name.includes('road') || name.includes('asphalt')) {
+            mat.roughness = 0.72;
+            mat.metalness = 0.04;
+            mat.envMapIntensity = 0.52;
+          } else if (name.includes('parking')) {
+            mat.roughness = 0.78;
+            mat.metalness = 0.02;
+            mat.envMapIntensity = 0.45;
+          } else if (name.includes('pavement') || name.includes('sidewalk') || name.includes('curb') || name.includes('concrete')) {
+            mat.roughness = 0.86;
+            mat.metalness = 0.0;
+            mat.envMapIntensity = 0.42;
+          } else if (name.includes('yard') || name.includes('birch') || name.includes('tree')) {
+            mat.roughness = 0.92;
+            mat.metalness = 0.0;
+            mat.envMapIntensity = 0.34;
+          } else if (name.includes('flatroof') || name.includes('roofplane')) {
+            mat.roughness = 0.82;
+            mat.metalness = 0.02;
+            mat.envMapIntensity = 0.48;
+          } else if (name.includes('facade')) {
+            mat.roughness = 0.66;
+            mat.metalness = 0.04;
+            mat.envMapIntensity = 0.58;
           }
         }
       }
@@ -137,11 +176,11 @@ export class City {
   /**
    * Merge adjacent static world zone meshes (e.g. Airport) into City's single BVH & bounds.
    */
-  attachExternalEnvironment(extraGroundMeshes, extraObstacleMeshes, extraBounds) {
+  attachExternalEnvironment(extraGroundMeshes, extraObstacleMeshes, extraBounds, rebuildNow = true) {
     if (extraGroundMeshes?.length) this._groundMeshes.push(...extraGroundMeshes);
     if (extraObstacleMeshes?.length) this._obstacleMeshes.push(...extraObstacleMeshes);
     if (extraBounds && !extraBounds.isEmpty()) this.boundingBox.union(extraBounds);
-    this._rebuildBVH();
+    if (rebuildNow) this._rebuildBVH();
   }
 
   _createSafeHouseReturnMarker() {
@@ -274,15 +313,12 @@ export class City {
       }
     }
     if (bvhY === null && this.groundBVH && this._isExteriorSeaFn && !this._isExteriorSeaFn(x, z)) {
-      const radii = [1.45, 2.75];
-      for (let r = 0; r < radii.length; r++) {
-        const d = radii[r];
+      for (let r = 0; r < FALLBACK_RADII.length; r++) {
+        const d = FALLBACK_RADII[r];
         let sum = 0;
         let cnt = 0;
-        const offsX = [d, -d, 0, 0, d, -d, d, -d];
-        const offsZ = [0, 0, d, -d, d, d, -d, -d];
         for (let i = 0; i < 8; i++) {
-          if (this.groundBVH.raycast(x + offsX[i], referenceY, z + offsZ[i], 0, -1, 0, 0, 120, this._hit)) {
+          if (this.groundBVH.raycast(x + FALLBACK_OFFS_X[i] * d, referenceY, z + FALLBACK_OFFS_Z[i] * d, 0, -1, 0, 0, 120, this._hit)) {
             sum += this._hit.y;
             cnt++;
           }
@@ -310,10 +346,8 @@ export class City {
     }
     const maxAllowedY = currentY !== null ? currentY + 0.35 : referenceY;
     let bestY = centerY;
-    const offsX = [radius, -radius, 0, 0];
-    const offsZ = [0, 0, radius, -radius];
     for (let i = 0; i < 4; i++) {
-      const py = this.getGroundHeight(x + offsX[i], z + offsZ[i], maxAllowedY, true);
+      const py = this.getGroundHeight(x + SUPPORT_OFFS_X[i] * radius, z + SUPPORT_OFFS_Z[i] * radius, maxAllowedY, true);
       if (py !== null && (bestY === null || py > bestY)) {
         bestY = py;
       }

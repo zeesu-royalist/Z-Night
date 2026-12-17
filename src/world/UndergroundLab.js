@@ -285,9 +285,45 @@ export class UndergroundLab {
     this._hit = { distance: 0, x: 0, y: 0, z: 0, nx: 0, ny: 1, nz: 0 };
     this._pulse = 0;
 
+    this._roomsLoaded = false;
+    this._roomsPromise = null;
+
     this._initBeachEntrance(assets.get('basement_entrance'));
-    this._initBasementRoom(assets.get('basement_room'), assets.get('basement_portal'));
-    this._initLabRoom(assets.get('lab_console'));
+    if (assets.get('basement_room') || assets.get('lab_console')) {
+      this._initBasementRoom(assets.get('basement_room'), assets.get('basement_portal'));
+      this._initLabRoom(assets.get('lab_console'));
+      this._roomsLoaded = true;
+    }
+  }
+
+  ensureBasementRoomsLoaded() {
+    if (this._roomsLoaded) return Promise.resolve();
+    if (this._roomsPromise) return this._roomsPromise;
+    if (!this.assetLoader) return Promise.reject(new Error('AssetLoader is unavailable for basement rooms.'));
+
+    this._roomsPromise = Promise.all([
+      this.assetLoader.loadGLTF('/models/city/basement.glb', null, 13_400_000),
+      this.assetLoader.loadGLTF('/models/city/uxr_circle_rotating_ring.glb', null, 145_000),
+      this.assetLoader.loadGLTF('/models/city/sf_bridge_console.glb?v=2', null, 290_000)
+    ])
+      .then(([roomGltf, portalGltf, consoleGltf]) => {
+        this._initBasementRoom(roomGltf, portalGltf);
+        this._initLabRoom(consoleGltf);
+        this._roomsLoaded = true;
+        this.assetLoader.cache.delete('/models/city/basement.glb');
+        this.assetLoader.cache.delete('/models/city/uxr_circle_rotating_ring.glb');
+        this.assetLoader.cache.delete('/models/city/sf_bridge_console.glb?v=2');
+      })
+      .catch((err) => {
+        this.assetLoader.cache.delete('/models/city/basement.glb');
+        this.assetLoader.cache.delete('/models/city/uxr_circle_rotating_ring.glb');
+        this.assetLoader.cache.delete('/models/city/sf_bridge_console.glb?v=2');
+        throw err;
+      })
+      .finally(() => {
+        this._roomsPromise = null;
+      });
+    return this._roomsPromise;
   }
 
   _tuneMaterials(root, doubleSided = false) {
@@ -390,7 +426,7 @@ export class UndergroundLab {
       const box = new THREE.Box3();
       room.traverse((n) => {
         if (!n.isMesh) return;
-        n.castShadow = true;
+        n.castShadow = false;
         n.receiveShadow = true;
         if (/^prison/i.test(n.parent?.name || '')) {
           box.setFromObject(n);
@@ -475,7 +511,7 @@ export class UndergroundLab {
       lab.updateMatrixWorld(true);
       lab.traverse((n) => {
         if (!n.isMesh) return;
-        n.castShadow = true;
+        n.castShadow = false;
         n.receiveShadow = true;
       });
       this._tuneMaterials(lab, true);

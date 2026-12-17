@@ -166,6 +166,10 @@ export class PlaneManager {
     this._size = new THREE.Vector3();
     this._center = new THREE.Vector3();
     this._hit = { distance: 0, x: 0, y: 0, z: 0, nx: 0, ny: 1, nz: 0 };
+    this._state = {
+      inVehicle: false, isAircraft: false, isAirplane: false, vehicleLabel: '',
+      speedKmh: 0, altitudeM: 0, promptLabel: null, customPrompt: ''
+    };
     this._disposables = [];
   }
 
@@ -336,7 +340,7 @@ export class PlaneManager {
       if (!node.isMesh) return;
       node.castShadow = true;
       node.receiveShadow = true;
-      node.frustumCulled = false;
+      node.frustumCulled = true;
 
       if (spec.kind === 'su27' && (lower.includes('afterburner') || parentLower.includes('afterburner'))) {
         afterburners.push(node);
@@ -406,7 +410,7 @@ export class PlaneManager {
     this._box.setFromObject(modelHolder);
     this._box.getSize(this._size);
 
-    const contactShadow = createContactShadowMesh(this._size.x * 0.92, this._size.z * 0.92, 0.66);
+    const contactShadow = createContactShadowMesh(this._size.x * 0.92, this._size.z * 0.92, 0.66, false);
     contactShadow.name = `${spec.id}_ContactShadow`;
     contactShadow.position.y = 0.016;
     group.add(contactShadow);
@@ -597,20 +601,46 @@ export class PlaneManager {
   }
 
   update(dt, input, hero, camera, blockBoard = false) {
+    const state = this._state;
+    state.inVehicle = false;
+    state.isAircraft = false;
+    state.isAirplane = false;
+    state.vehicleLabel = '';
+    state.speedKmh = 0;
+    state.altitudeM = 0;
+    state.promptLabel = null;
+    state.customPrompt = '';
+
     if (this.isSuspended || this.planes.length === 0) {
-      return {
-        inVehicle: false,
-        isAircraft: false,
-        vehicleLabel: '',
-        speedKmh: 0,
-        altitudeM: 0,
-        promptLabel: null,
-        customPrompt: ''
-      };
+      return state;
     }
 
     if (this.exitWarningTimer > 0) {
       this.exitWarningTimer = Math.max(0, this.exitWarningTimer - dt);
+    }
+
+    const hp = hero.getPosition();
+    for (let i = 0; i < this.planes.length; i++) {
+      const p = this.planes[i];
+      if (p !== this.activePlane) {
+        const pos = p.group.position;
+        const dx = hp.x - pos.x;
+        const dz = hp.z - pos.z;
+        const dSq = dx * dx + dz * dz;
+        const vis = dSq <= 270 * 270;
+        if (p.group.visible !== vis) p.group.visible = vis;
+        if (vis) {
+          const wantShadow = dSq <= 60 * 60;
+          if (p._shadowOn !== wantShadow) {
+            p._shadowOn = wantShadow;
+            p.group.traverse((n) => { if (n.isMesh && !n.material?.transparent && n !== p.contactShadow) n.castShadow = wantShadow; });
+          }
+        }
+      } else if (!p.group.visible || !p._shadowOn) {
+        p.group.visible = true;
+        p._shadowOn = true;
+        p.group.traverse((n) => { if (n.isMesh && !n.material?.transparent && n !== p.contactShadow) n.castShadow = true; });
+      }
     }
 
     if (this.activePlane) {
@@ -636,24 +666,22 @@ export class PlaneManager {
       } else {
         customPrompt = `${plane.label} &bull; ${speedKmh} km/h &bull; Alt ${alt}m &bull; <kbd>W/S</kbd> Thrust <kbd>Space</kbd> Pitch Up <kbd>Shift</kbd> Pitch Down &bull; <kbd>E</kbd> Exit`;
       }
-      return {
-        inVehicle: true,
-        isAircraft: true,
-        isAirplane: true,
-        vehicleLabel: plane.label,
-        speedKmh,
-        altitudeM: alt,
-        promptLabel: null,
-        customPrompt
-      };
+      state.inVehicle = true;
+      state.isAircraft = true;
+      state.isAirplane = true;
+      state.vehicleLabel = plane.label;
+      state.speedKmh = speedKmh;
+      state.altitudeM = alt;
+      state.customPrompt = customPrompt;
+      return state;
     }
 
     // Lookup closest parked airplane within boarding proximity
-    const hp = hero.getPosition();
     let bestPlane = null;
     let bestDistSq = Infinity;
     for (let i = 0; i < this.planes.length; i++) {
       const p = this.planes[i];
+      if (!p.group.visible) continue;
       const pos = p.group.position;
       if (Math.abs(hp.y - pos.y) > 3.0) continue;
       const dx = hp.x - pos.x;
@@ -665,16 +693,9 @@ export class PlaneManager {
       }
     }
     this.nearestPlane = bestPlane;
-
-    return {
-      inVehicle: false,
-      isAircraft: false,
-      vehicleLabel: '',
-      speedKmh: 0,
-      altitudeM: 0,
-      promptLabel: bestPlane ? bestPlane.label : null,
-      customPrompt: bestPlane ? `<kbd>E</kbd> Fly ${bestPlane.label}` : ''
-    };
+    state.promptLabel = bestPlane ? bestPlane.label : null;
+    state.customPrompt = bestPlane ? `<kbd>E</kbd> Fly ${bestPlane.label}` : '';
+    return state;
   }
 
   _updateFlight(plane, dt, input, hero) {

@@ -53,7 +53,6 @@ export class WeaponSystem {
     this.magAmmo = MAG_SIZE;
     this.magSize = MAG_SIZE;
     this.reserveAmmo = INITIAL_RESERVE;
-    this.kills = 0;
     this.isReloading = false;
     this.reloadTimer = 0;
     this.fireCooldown = 0;
@@ -591,7 +590,6 @@ export class WeaponSystem {
         this._shotDir.z,
         zombieHit.isHeadshot
       );
-      if (result.killed) this.kills++;
       this._spawnImpactBurst(zombieHit.hitPoint, true);
       this._playHitConfirmSound(result.killed, zombieHit.isHeadshot);
       if (onHitFeedback) {
@@ -606,7 +604,6 @@ export class WeaponSystem {
         this._shotDir.z,
         animalHit.isHeadshot
       );
-      if (result.killed) this.kills++;
       this._spawnImpactBurst(animalHit.hitPoint, true);
       this._playHitConfirmSound(result.killed, animalHit.isHeadshot);
       if (onHitFeedback) {

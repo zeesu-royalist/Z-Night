@@ -464,6 +464,11 @@ export class AnimalManager {
         root.visible = false;
         this.group.add(root);
 
+        const shadowMeshes = [];
+        if (!this.isMobile) {
+          visual.traverse((n) => { if (n.isMesh) shadowMeshes.push(n); });
+        }
+
         const entity = {
           id: this.pool.length,
           tpl,
@@ -471,6 +476,8 @@ export class AnimalManager {
           root,
           visual,
           shadow,
+          shadowMeshes,
+          shadowsEnabled: !this.isMobile,
           scaleVar,
           mixer,
           actions,
@@ -512,6 +519,8 @@ export class AnimalManager {
       }
     }
 
+    // Release source template clones now that all pooled animals are built
+    this._templates.clear();
     this.spawnAllForDaytime();
   }
 
@@ -1291,7 +1300,12 @@ export class AnimalManager {
 
       if (!a.cfg.predator) visiblePeaceful++;
       if (!a.root.visible) a.root.visible = true;
-      a.shadow.visible = a.state !== 'dead' && distSq < SHADOW_LOD_SQ;
+      const nearShadow = a.state !== 'dead' && distSq < SHADOW_LOD_SQ;
+      a.shadow.visible = nearShadow;
+      if (!this.isMobile && a.shadowsEnabled !== nearShadow) {
+        a.shadowsEnabled = nearShadow;
+        for (let s = 0; s < a.shadowMeshes.length; s++) a.shadowMeshes[s].castShadow = nearShadow;
+      }
 
       if (a.state === 'dead') {
         this._stepDeadCarcass(a, dt, heroPos, distSq, inAnyVehicle);

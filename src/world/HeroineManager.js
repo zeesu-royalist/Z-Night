@@ -136,13 +136,6 @@ export class HeroineManager {
     this._qParent = new THREE.Quaternion();
     this._euler = new THREE.Euler();
     this._goalCandidates = [[0, 0], [0, 0], [0, 0], [0, 0]];
-    this._hudSnapshot = {
-      state: 'LOST',
-      inVehicle: false,
-      distanceM: 0,
-      angleRad: 0,
-      worldPos: this._worldPos
-    };
   }
 
   setOceanSystem(oceanSystem) {
@@ -1412,44 +1405,6 @@ export class HeroineManager {
         this.mixer.update(dt);
       }
     }
-  }
-
-  /**
-   * Compute lightweight HUD tracker info (distance & camera-relative directional angle).
-   * Zero allocations.
-   */
-  getHudStatus(hero, cameraYaw = 0, activeVehicle = null) {
-    const refPos = activeVehicle ? activeVehicle.group.position : (hero ? hero.getPosition() : null);
-    if (!refPos || !this.model) {
-      this._hudSnapshot.state = this.state;
-      this._hudSnapshot.distanceM = 0;
-      this._hudSnapshot.angleRad = 0;
-      return this._hudSnapshot;
-    }
-
-    if (this._mountedBike) {
-      this.group.getWorldPosition(this._worldPos);
-    } else {
-      this._worldPos.copy(this.group.position);
-    }
-
-    const dx = this._worldPos.x - refPos.x;
-    const dz = this._worldPos.z - refPos.z;
-    const dist = Math.hypot(dx, dz);
-
-    // Direction angle relative to camera forward (+sin(yaw), +cos(yaw)) and screen right (-cos(yaw), +sin(yaw))
-    const fwdX = Math.sin(cameraYaw);
-    const fwdZ = Math.cos(cameraYaw);
-    const rightX = -Math.cos(cameraYaw);
-    const rightZ = Math.sin(cameraYaw);
-    const forwardDot = dx * fwdX + dz * fwdZ;
-    const rightDot = dx * rightX + dz * rightZ;
-
-    this._hudSnapshot.state = this.state;
-    this._hudSnapshot.inVehicle = this._inVehicleAttached;
-    this._hudSnapshot.distanceM = Math.round(dist * 1.8); // Match vehicle km/h human scale
-    this._hudSnapshot.angleRad = Math.atan2(rightDot, forwardDot);
-    return this._hudSnapshot;
   }
 
   dispose() {

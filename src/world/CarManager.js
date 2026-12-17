@@ -57,6 +57,7 @@ export class CarManager {
     this._clampOceanBounds = (p) => {
       if (this.oceanSystem?.mesh?.visible) this.oceanSystem.clampSwimmerBounds(p);
     };
+    this._state = { inVehicle: false, vehicleLabel: '', speedKmh: 0, promptLabel: null, customPrompt: '' };
   }
 
   setBikeManager(bikeManager) {
@@ -466,7 +467,7 @@ export class CarManager {
 
     const isGlass = kind === 'glass';
     const isOptics = kind === 'optics';
-    const phys = new THREE.MeshPhysicalMaterial({
+    const std = new THREE.MeshStandardMaterial({
       name: srcMat.name,
       color: isGlass ? new THREE.Color(0x03060b) : (srcMat.color ? srcMat.color.clone() : new THREE.Color(1, 1, 1)),
       map: isGlass ? null : (srcMat.map || null),
@@ -479,20 +480,14 @@ export class CarManager {
       side: srcMat.side ?? THREE.FrontSide,
       transparent: isGlass || Boolean(srcMat.transparent),
       opacity: isGlass ? Math.max(srcMat.opacity ?? 0.82, 0.84) : (srcMat.opacity ?? 1),
-      metalness: isGlass ? 0.24 : isOptics ? 0.18 : (srcMat.metalnessMap ? 1.0 : Math.max(srcMat.metalness ?? 0.18, 0.22)),
-      roughness: isGlass ? 0.008 : isOptics ? 0.015 : (srcMat.roughnessMap ? 0.62 : 0.18),
-      clearcoat: 1.0,
-      clearcoatRoughness: isGlass ? 0.008 : isOptics ? 0.01 : 0.015,
-      ior: isGlass ? 1.55 : 1.62,
-      reflectivity: 1.0,
-      iridescence: isGlass || isOptics ? 0 : 0.16,
-      iridescenceIOR: 1.32,
-      envMapIntensity: isGlass ? 2.55 : isOptics ? 2.2 : 1.65
+      metalness: isGlass ? 0.30 : isOptics ? 0.22 : (srcMat.metalnessMap ? 0.88 : Math.max(srcMat.metalness ?? 0.24, 0.28)),
+      roughness: isGlass ? 0.06 : isOptics ? 0.08 : (srcMat.roughnessMap ? 0.48 : 0.16),
+      envMapIntensity: isGlass ? 2.2 : isOptics ? 1.9 : 1.55
     });
-    if (srcMat.normalScale) phys.normalScale.copy(srcMat.normalScale);
+    if (srcMat.normalScale) std.normalScale.copy(srcMat.normalScale);
 
-    this._matCache.set(key, phys);
-    return phys;
+    this._matCache.set(key, std);
+    return std;
   }
 
   /**
@@ -1107,14 +1102,21 @@ export class CarManager {
    * @returns {{ inVehicle: boolean, vehicleLabel: string, speedKmh: number, promptLabel: string|null }}
    */
   update(dt, input, hero, camera, skipInteraction = false) {
+    const state = this._state;
+    state.inVehicle = false;
+    state.vehicleLabel = '';
+    state.speedKmh = 0;
+    state.promptLabel = null;
+    state.customPrompt = '';
+
     if (this.isSuspended) {
-      return { inVehicle: false, vehicleLabel: '', speedKmh: 0, promptLabel: null };
+      return state;
     }
 
     if (skipInteraction) {
       this._updateCarLOD(hero.getPosition());
       this.nearestCar = null;
-      return { inVehicle: false, vehicleLabel: '', speedKmh: 0, promptLabel: null };
+      return state;
     }
 
     const hp = this.activeCar ? this.activeCar.group.position : hero.getPosition();
@@ -1132,13 +1134,11 @@ export class CarManager {
 
     if (this.activeCar) {
       this._updateDrivenCar(dt, input, hero);
-      return {
-        inVehicle: true,
-        vehicleLabel: this.activeCar.label,
-        speedKmh: Math.round(Math.abs(this.activeCar.speed) * 16), // Scaled km/h readout
-        promptLabel: null,
-        customPrompt: this.activeCar.inWater ? 'Water Too Deep &bull; <kbd>E</kbd> Exit to Swim' : ''
-      };
+      state.inVehicle = true;
+      state.vehicleLabel = this.activeCar.label;
+      state.speedKmh = Math.round(Math.abs(this.activeCar.speed) * 16);
+      state.customPrompt = this.activeCar.inWater ? 'Water Too Deep &bull; <kbd>E</kbd> Exit to Swim' : '';
+      return state;
     }
 
     // O(1) spatial-grid lookup for nearest car within 1.85m of Hero
@@ -1165,13 +1165,8 @@ export class CarManager {
       }
     }
     this.nearestCar = bestCar;
-
-    return {
-      inVehicle: false,
-      vehicleLabel: '',
-      speedKmh: 0,
-      promptLabel: bestCar ? bestCar.label : null
-    };
+    state.promptLabel = bestCar ? bestCar.label : null;
+    return state;
   }
 
   _updateDrivenCar(dt, input, hero) {
@@ -1408,9 +1403,23 @@ export class CarManager {
   }
 
   dispose() {
+    for (const tpl of this.templates) {
+      tpl.templateGroup?.traverse((n) => {
+        if (n.isMesh && n.name !== '__contactShadow') n.geometry?.dispose?.();
+      });
+    }
+    for (const mat of this._matCache.values()) {
+      mat.map?.dispose?.();
+      mat.normalMap?.dispose?.();
+      mat.roughnessMap?.dispose?.();
+      mat.metalnessMap?.dispose?.();
+      mat.dispose?.();
+    }
+    this._matCache.clear();
     for (const car of this.cars) {
       this.scene.remove(car.group);
     }
+    this.templates = [];
     this.cars = [];
     this.carGrid.clear();
     this._matCache.clear();
