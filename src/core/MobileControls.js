@@ -27,14 +27,13 @@ export class MobileControls {
     this.btnGas = document.getElementById('mc-gas');
     this.btnDown = document.getElementById('mc-down');
     this.btnClimb = document.getElementById('mc-climb');
-    this.btnStop = document.getElementById('mc-stop');
 
-    this.btnSprint = document.getElementById('mc-sprint');
     this.btnAim = document.getElementById('mc-aim');
     this.btnFire = document.getElementById('mc-fire');
     this.btnReload = document.getElementById('mc-reload');
+    this.btnJump = document.getElementById('mc-jump');
 
-    this._sprintToggled = false;
+    this._dragSprintRequested = false;
     this._cleanups = [];
 
     this._cache = {
@@ -43,7 +42,8 @@ export class MobileControls {
       interactVisible: false,
       interactDimmed: false,
       canReload: false,
-      isAimMode: false
+      isAimMode: false,
+      isSprinting: false
     };
 
     if (this.root) {
@@ -82,8 +82,17 @@ export class MobileControls {
   }
 
   _bindAll() {
-    // On-foot WASD directional buttons
-    this._bindHoldButton(this.btnFwd, 'KeyW');
+    // On-foot WASD directional buttons (drag up on FWD requests sprint from Hero controller)
+    this._bindHoldButton(this.btnFwd, 'KeyW', {
+      onDragUp: () => {
+        this._dragSprintRequested = true;
+        this.input.setVirtualKey('ShiftLeft', true);
+      },
+      onRelease: () => {
+        this._dragSprintRequested = false;
+        this.input.setVirtualKey('ShiftLeft', false);
+      }
+    });
     this._bindHoldButton(this.btnBack, 'KeyS');
     this._bindHoldButton(this.btnFootLeft, 'KeyA');
     this._bindHoldButton(this.btnFootRight, 'KeyD');
@@ -95,14 +104,8 @@ export class MobileControls {
     this._bindHoldButton(this.btnGas, 'KeyW');
     this._bindHoldButton(this.btnDown, 'ShiftLeft');
     this._bindHoldButton(this.btnClimb, 'Space');
-    this._bindHoldButton(this.btnStop, 'Space');
 
-    // On-foot Sprint tap-toggle & FPS combat buttons
-    this._bindTapButton(this.btnSprint, () => {
-      this._sprintToggled = !this._sprintToggled;
-      this.input.setVirtualKey('ShiftLeft', this._sprintToggled);
-      this.btnSprint?.classList.toggle('active', this._sprintToggled);
-    });
+    // FPS combat buttons
     this._bindHoldButton(this.btnFire, 'KeyF', {
       dragLook: true,
       onFirstPress: () => {
@@ -119,6 +122,9 @@ export class MobileControls {
     });
     this._bindTapButton(this.btnReload, () => {
       this.input.triggerVirtualKeyPress('KeyR');
+    });
+    this._bindTapButton(this.btnJump, () => {
+      this.input.triggerVirtualKeyPress('KeyQ');
     });
     this._bindTapButton(this.interactBtn, () => {
       this.input.triggerVirtualKeyPress('KeyE');
@@ -161,13 +167,18 @@ export class MobileControls {
     let dragId = null;
     let lastX = 0;
     let lastY = 0;
+    let startX = 0;
+    let startY = 0;
+    let dragUpFired = false;
 
     const releaseAll = () => {
       activeIds.clear();
       dragId = null;
+      dragUpFired = false;
       el.classList.remove('pressed');
       if (opts.onChange) opts.onChange(false);
       else this.input.setVirtualKey(keyCode, false);
+      opts.onRelease?.();
     };
 
     const onDown = (e) => {
@@ -180,10 +191,11 @@ export class MobileControls {
       el.classList.add('pressed');
       if (opts.onChange) opts.onChange(true);
       else this.input.setVirtualKey(keyCode, true);
-      if (opts.dragLook && dragId === null) {
+      if ((opts.dragLook || opts.onDragUp) && dragId === null) {
         dragId = e.pointerId;
-        lastX = e.clientX;
-        lastY = e.clientY;
+        lastX = startX = e.clientX;
+        lastY = startY = e.clientY;
+        dragUpFired = false;
       }
       try {
         el.setPointerCapture(e.pointerId);
@@ -193,7 +205,17 @@ export class MobileControls {
     };
 
     const onMove = (e) => {
-      if (!opts.dragLook || e.pointerId !== dragId) return;
+      if (e.pointerId !== dragId) return;
+      if (opts.onDragUp) {
+        const upDy = MobileControls.isRotatedLandscape() ? -(e.clientX - startX) : (e.clientY - startY);
+        if (!dragUpFired && upDy <= -20) {
+          dragUpFired = true;
+          opts.onDragUp();
+        } else if (dragUpFired && upDy > -8) {
+          dragUpFired = false;
+        }
+      }
+      if (!opts.dragLook) return;
       e.preventDefault();
       const rawDx = Math.max(-65, Math.min(65, e.clientX - lastX));
       const rawDy = Math.max(-65, Math.min(65, e.clientY - lastY));
@@ -210,9 +232,7 @@ export class MobileControls {
       activeIds.delete(e.pointerId);
       if (e.pointerId === dragId) dragId = null;
       if (activeIds.size === 0) {
-        el.classList.remove('pressed');
-        if (opts.onChange) opts.onChange(false);
-        else this.input.setVirtualKey(keyCode, false);
+        releaseAll();
       }
       try {
         if (el.hasPointerCapture?.(e.pointerId)) {
@@ -246,8 +266,8 @@ export class MobileControls {
    * Release all held touch keys cleanly (used on zone transition or vehicle enter/exit).
    */
   clearHeldInputs() {
-    this._sprintToggled = false;
-    if (this.btnSprint) this.btnSprint.classList.remove('active');
+    this._dragSprintRequested = false;
+    this.btnFwd?.classList.remove('active');
     const pressedButtons = this.root?.querySelectorAll('.mc-btn.pressed');
     pressedButtons?.forEach((b) => b.classList.remove('pressed'));
     for (const code of ['KeyW', 'KeyS', 'KeyA', 'KeyD', 'ShiftLeft', 'Space', 'KeyF']) {
@@ -287,6 +307,17 @@ export class MobileControls {
     }
 
     this._cache.isAimMode = Boolean(ctx.isAimMode);
+
+    const isSprinting = Boolean(ctx.isSprinting);
+    if ((this._dragSprintRequested || this._cache.isSprinting) && !isSprinting && !ctx.inVehicle) {
+      this._dragSprintRequested = false;
+      this.input.setVirtualKey('ShiftLeft', false);
+    }
+    this._dragSprintRequested = false;
+    if (this._cache.isSprinting !== isSprinting) {
+      this._cache.isSprinting = isSprinting;
+      this.btnFwd?.classList.toggle('active', isSprinting);
+    }
 
     if (this._cache.mode !== nextMode) {
       const wasVehicle = this._cache.mode === 'car' || this._cache.mode === 'aircraft';
@@ -329,6 +360,7 @@ export class MobileControls {
     for (let i = 0; i < this._cleanups.length; i++) {
       this._cleanups[i]();
     }
+    this._dragSprintRequested = false;
     this._cleanups = [];
   }
 }

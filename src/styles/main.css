@@ -117,19 +117,10 @@ html.force-landscape #game-viewport {
   color: var(--color-primary);
 }
 
-.game-subtitle {
-  font-family: var(--font-mono);
-  font-size: 10px;
-  letter-spacing: 2px;
-  color: var(--color-text-muted);
-  text-transform: uppercase;
-}
-
-/* Minimal Liquid-Glass Info Button */
-.info-toggle-btn {
+/* Minimal Subtle Liquid-Glass Utility Buttons ((i) Info & Return to Road) */
+.info-toggle-btn,
+.recover-road-btn {
   position: absolute;
-  top: 24px;
-  right: 28px;
   width: 26px;
   height: 26px;
   border-radius: 50%;
@@ -137,16 +128,26 @@ html.force-landscape #game-viewport {
   align-items: center;
   justify-content: center;
   padding: 0;
-  color: rgba(241, 245, 249, 0.92);
-  background: linear-gradient(155deg, rgba(255, 255, 255, 0.14), rgba(14, 19, 28, 0.42));
-  backdrop-filter: blur(18px) saturate(165%);
-  -webkit-backdrop-filter: blur(18px) saturate(165%);
-  border: 1px solid rgba(255, 255, 255, 0.22);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.28);
+  color: rgba(248, 250, 252, 0.56);
+  background: rgba(255, 255, 255, 0.035);
+  backdrop-filter: blur(1.5px);
+  -webkit-backdrop-filter: blur(1.5px);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  box-shadow: none;
   cursor: pointer;
   pointer-events: auto;
+  transition: opacity 0.18s ease, transform 0.2s ease, border-color 0.2s ease, background 0.2s ease;
+}
+
+.info-toggle-btn {
+  top: 24px;
+  right: 28px;
   z-index: 39;
-  transition: transform 0.2s ease, border-color 0.2s ease, background 0.2s ease, box-shadow 0.2s ease;
+}
+
+.info-toggle-btn svg,
+.recover-road-btn svg {
+  opacity: 0.62;
 }
 
 .info-toggle-btn svg {
@@ -154,16 +155,17 @@ html.force-landscape #game-viewport {
   height: 14px;
 }
 
-.info-toggle-btn:hover {
+.info-toggle-btn:hover,
+.recover-road-btn:hover {
   transform: scale(1.06);
-  border-color: rgba(255, 255, 255, 0.36);
+  border-color: rgba(255, 255, 255, 0.22);
+  color: rgba(248, 250, 252, 0.85);
 }
 
 .info-toggle-btn.active {
   color: #7dd3fc;
-  border-color: rgba(125, 211, 252, 0.55);
-  background: linear-gradient(155deg, rgba(56, 189, 248, 0.22), rgba(14, 19, 28, 0.56));
-  box-shadow: 0 8px 26px rgba(56, 189, 248, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.3);
+  border-color: rgba(125, 211, 252, 0.36);
+  background: rgba(56, 189, 248, 0.14);
 }
 
 /* Liquid-Glass Info Drawer (Mission & Controls) */
@@ -279,18 +281,6 @@ html.force-landscape #game-viewport {
   line-height: 1.45;
 }
 
-/* Bottom status bar (positioned cleanly right above bottom-left GTA radar minimap) */
-.bottom-bar {
-  position: absolute;
-  bottom: 144px;
-  left: 18px;
-  display: flex;
-  gap: 16px;
-  font-family: var(--font-mono);
-  font-size: 11px;
-  color: var(--color-text-muted);
-}
-
 /* Softly Blended Borderless Perspective Minimap Radar */
 .minimap-wrap {
   position: absolute;
@@ -404,14 +394,6 @@ html.force-landscape #game-viewport {
   display: none;
 }
 
-.minimap-waypoint-pill .mw-dot {
-  width: 4px;
-  height: 4px;
-  border-radius: 50%;
-  background: #e879f9;
-  box-shadow: 0 0 4px #e879f9;
-}
-
 /* Interactive Full-Screen World Map & Waypoint Marking Modal */
 .worldmap-modal {
   position: absolute;
@@ -423,6 +405,7 @@ html.force-landscape #game-viewport {
   justify-content: center;
   padding: 20px;
   pointer-events: auto;
+  touch-action: none;
 }
 
 .worldmap-modal.hidden {
@@ -497,92 +480,72 @@ html.force-landscape #game-viewport {
   height: 100%;
   display: block;
   cursor: crosshair;
+  touch-action: none;
 }
 
-.bottom-pill {
-  background: var(--color-panel-bg);
-  backdrop-filter: blur(6px);
-  border: 1px solid var(--color-border);
-  padding: 6px 12px;
-  border-radius: 4px;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.bottom-pill .dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: #34d399;
-  box-shadow: 0 0 8px #34d399;
-}
-
-/* Vehicle Interaction / Speed Prompt */
+/* Minimal Background-Free Vehicle / Door / Interaction Text */
 .vehicle-prompt {
   position: absolute;
-  bottom: 24px;
+  bottom: 18px;
   left: 50%;
   transform: translateX(-50%);
-  background: var(--color-panel-bg);
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
-  border: 1px solid rgba(230, 162, 60, 0.45);
-  border-radius: 6px;
-  padding: 8px 16px;
+  padding: 0;
+  background: transparent;
+  border: none;
+  box-shadow: none;
   font-family: var(--font-mono);
-  font-size: 12px;
-  color: var(--color-text-main);
-  letter-spacing: 0.5px;
-  box-shadow: 0 4px 20px rgba(0, 0, 0, 0.55);
+  font-size: 10.5px;
+  color: rgba(248, 250, 252, 0.92);
+  letter-spacing: 0.45px;
+  text-shadow: 0 1px 6px rgba(0, 0, 0, 0.88);
+  white-space: nowrap;
   transition: opacity 0.2s ease, transform 0.2s ease;
 }
 
 .vehicle-prompt.hidden {
   opacity: 0;
-  transform: translate(-50%, 8px);
+  transform: translate(-50%, 6px);
 }
 
 .vehicle-prompt kbd {
-  background: rgba(230, 162, 60, 0.2);
-  border: 1px solid rgba(230, 162, 60, 0.55);
-  border-radius: 3px;
-  padding: 1px 6px;
-  color: var(--color-primary);
+  background: none;
+  border: none;
+  padding: 0;
+  color: #fbbf24;
   font-family: inherit;
   font-weight: 700;
   margin-right: 4px;
 }
 
-/* Clickable Dance Action Button (Strictly Mobile/Touch Corner Only, Hidden on Laptop/Desktop) */
+/* Minimal Liquid-Glass Dance Action Pill (Strictly Mobile/Touch Corner Only) */
 .heroine-dance-btn {
   display: none;
   position: absolute;
   pointer-events: auto;
   cursor: pointer;
-  background: rgba(24, 16, 26, 0.88);
+  background: rgba(15, 23, 42, 0.28);
   backdrop-filter: blur(8px);
   -webkit-backdrop-filter: blur(8px);
-  border: 1px solid rgba(251, 113, 133, 0.68);
+  border: 1px solid rgba(251, 113, 133, 0.35);
   border-radius: 999px;
-  padding: 6px 12px;
+  padding: 4px 10px;
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: 9px;
   font-weight: 700;
   color: #ffe4e6;
-  letter-spacing: 0.5px;
-  box-shadow: 0 4px 18px rgba(251, 113, 133, 0.28);
+  letter-spacing: 0.4px;
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.85);
+  box-shadow: none;
   z-index: 32;
   transition: opacity 0.2s ease, transform 0.2s ease, background 0.15s ease;
 }
 
 .heroine-dance-btn:hover {
-  background: rgba(190, 24, 93, 0.85);
+  background: rgba(190, 24, 93, 0.45);
 }
 
 .heroine-dance-btn.dancing {
-  border-color: rgba(52, 211, 153, 0.78);
-  box-shadow: 0 4px 18px rgba(52, 211, 153, 0.28);
+  border-color: rgba(52, 211, 153, 0.52);
   color: #d1fae5;
 }
 
@@ -592,36 +555,14 @@ html.force-landscape #game-viewport {
   transform: translateY(-6px);
 }
 
-/* Instant Unstuck / Reload to Nearest Open Road Button (Matches Liquid-Glass Info Button) */
 .recover-road-btn {
-  position: absolute;
   bottom: 18px;
   left: 214px;
-  width: 26px;
-  height: 26px;
-  border-radius: 50%;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  padding: 0;
-  color: rgba(241, 245, 249, 0.92);
-  background: linear-gradient(155deg, rgba(255, 255, 255, 0.14), rgba(14, 19, 28, 0.42));
-  backdrop-filter: blur(18px) saturate(165%);
-  -webkit-backdrop-filter: blur(18px) saturate(165%);
-  border: 1px solid rgba(255, 255, 255, 0.22);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.28);
-  pointer-events: auto;
-  cursor: pointer;
   z-index: 32;
-  transition: opacity 0.18s ease, transform 0.2s ease, border-color 0.2s ease;
 }
 .recover-road-btn svg {
   width: 13px;
   height: 13px;
-}
-.recover-road-btn:hover {
-  transform: scale(1.06);
-  border-color: rgba(255, 255, 255, 0.36);
 }
 .recover-road-btn.hidden { opacity: 0; pointer-events: none; transform: translateY(6px); }
 
@@ -649,57 +590,6 @@ html.force-landscape #game-viewport {
   font: 600 12px var(--font-mono);
   letter-spacing: 0.12em;
   transform: translate(-50%, -50%);
-}
-
-@keyframes pulse-threat {
-
-  0%,
-  100% {
-    opacity: 0.78;
-    transform: scale(1);
-  }
-
-  50% {
-    opacity: 1;
-    transform: scale(1.03);
-  }
-}
-
-/* Phase Transition Toast Banner */
-.phase-banner {
-  position: absolute;
-  top: 72px;
-  left: 50%;
-  transform: translateX(-50%) translateY(0);
-  padding: 8px 18px;
-  background: rgba(10, 14, 22, 0.84);
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
-  border: 1px solid rgba(255, 255, 255, 0.16);
-  border-radius: 6px;
-  font-family: var(--font-mono);
-  font-size: 11px;
-  letter-spacing: 1.4px;
-  text-transform: uppercase;
-  color: var(--color-text-main);
-  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.5);
-  transition: opacity 0.45s ease, transform 0.45s ease;
-}
-
-.phase-banner.nightfall {
-  border-color: rgba(248, 113, 113, 0.55);
-  color: #fecaca;
-}
-
-.phase-banner.dawn {
-  border-color: rgba(251, 191, 36, 0.55);
-  color: #fef08a;
-}
-
-.phase-banner.hidden {
-  opacity: 0;
-  transform: translateX(-50%) translateY(-8px);
-  pointer-events: none;
 }
 
 /* Minimal Background-Free Survival HUD (Health & Food) */
@@ -750,13 +640,12 @@ html.force-landscape #game-viewport {
 }
 
 .rations-badge {
-  padding: 0 5px;
-  border-radius: 999px;
+  padding: 0;
   font-size: 8px;
   font-weight: 700;
   color: #fde68a;
-  background: rgba(15, 23, 42, 0.45);
-  border: 1px solid rgba(251, 191, 36, 0.45);
+  background: transparent;
+  border: none;
 }
 
 .rations-badge.hidden {
@@ -765,8 +654,8 @@ html.force-landscape #game-viewport {
 
 .rations-badge.medkits-badge {
   color: #fecdd3;
-  background: rgba(15, 23, 42, 0.45);
-  border-color: rgba(251, 113, 133, 0.45);
+  background: transparent;
+  border: none;
 }
 
 .survival-track {
@@ -795,21 +684,21 @@ html.force-landscape #game-viewport {
   background: linear-gradient(90deg, #dc2626, #f87171);
 }
 
-/* Food Pickup Toast */
+/* Minimal Background-Free Pickup Toast */
 .food-toast {
   position: absolute;
-  bottom: 68px;
+  bottom: 42px;
   left: 50%;
   transform: translateX(-50%) translateY(0);
-  padding: 6px 14px;
-  background: rgba(13, 17, 23, 0.88);
-  border: 1px solid rgba(52, 211, 153, 0.5);
-  border-radius: 999px;
+  padding: 0;
+  background: transparent;
+  border: none;
+  box-shadow: none;
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: 10px;
   color: #a7f3d0;
-  letter-spacing: 0.6px;
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.5);
+  letter-spacing: 0.55px;
+  text-shadow: 0 1px 6px rgba(0, 0, 0, 0.88);
   transition: opacity 0.25s ease, transform 0.25s ease;
 }
 
@@ -820,18 +709,17 @@ html.force-landscape #game-viewport {
 }
 
 .food-toast.heal {
-  border-color: rgba(244, 63, 94, 0.55);
   color: #fecdd3;
 }
 
-/* Mission Tracker Pills & Companion Speech Banner */
+/* Minimal Background-Free Mission Tracker & Dialogue Text */
 .mission-stack {
   position: absolute;
-  top: 162px;
+  top: 152px;
   left: 28px;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 4px;
   z-index: 20;
   pointer-events: none;
 }
@@ -841,60 +729,35 @@ html.force-landscape #game-viewport {
 }
 
 .heroine-hud {
-  width: 210px;
-  padding: 6px 12px;
+  width: auto;
+  padding: 0;
   display: flex;
   align-items: center;
-  gap: 8px;
-  background: var(--color-panel-bg);
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
-  border: 1px solid rgba(251, 113, 133, 0.45);
-  border-radius: 6px;
+  gap: 6px;
+  background: transparent;
+  border: none;
+  box-shadow: none;
   font-family: var(--font-mono);
-  font-size: 10px;
-  letter-spacing: 0.9px;
+  font-size: 9.5px;
+  letter-spacing: 0.7px;
   color: #fecdd3;
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.45);
+  text-shadow: 0 1px 6px rgba(0, 0, 0, 0.88);
   contain: layout style;
-  transition: opacity 0.25s ease, border-color 0.35s ease, transform 0.25s ease;
+  transition: opacity 0.25s ease, color 0.35s ease, transform 0.25s ease;
 }
 
 .medbox-hud {
-  border-color: rgba(251, 191, 36, 0.48);
-  color: #fde68a;
-}
-
-.medbox-hud .heroine-dot {
-  background: #fbbf24;
-  box-shadow: 0 0 8px rgba(251, 191, 36, 0.85);
+  color: rgba(255, 255, 255, 0.94);
 }
 
 .medbox-hud[data-state='COMPLETE'] {
-  border-color: rgba(52, 211, 153, 0.52);
-  color: #a7f3d0;
-}
-
-.medbox-hud[data-state='COMPLETE'] .heroine-dot {
-  background: #34d399;
-  box-shadow: 0 0 8px rgba(52, 211, 153, 0.85);
-  animation: none;
+  color: #ffffff;
 }
 
 .heroine-hud.hidden {
   opacity: 0;
   pointer-events: none;
   transform: translateY(-4px);
-}
-
-.heroine-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  flex-shrink: 0;
-  background: #fb7185;
-  box-shadow: 0 0 8px rgba(251, 113, 133, 0.85);
-  animation: pulse-threat 1.8s ease-in-out infinite;
 }
 
 .heroine-label {
@@ -907,45 +770,45 @@ html.force-landscape #game-viewport {
 
 .heroine-dialogue {
   position: absolute;
-  bottom: 104px;
+  bottom: 52px;
   left: 50%;
   transform: translateX(-50%) translateY(0);
-  max-width: min(440px, 88vw);
-  padding: 10px 16px;
+  max-width: min(440px, 86vw);
+  padding: 0;
   display: flex;
   flex-direction: column;
-  gap: 3px;
-  background: rgba(13, 17, 23, 0.92);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
-  border: 1px solid rgba(251, 113, 133, 0.55);
-  border-radius: 8px;
-  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.65);
+  align-items: center;
+  text-align: center;
+  gap: 2px;
+  background: transparent;
+  border: none;
+  box-shadow: none;
+  text-shadow: 0 1px 8px rgba(0, 0, 0, 0.92), 0 0 2px rgba(0, 0, 0, 0.85);
   z-index: 35;
   contain: layout style;
-  transition: opacity 0.28s ease, transform 0.28s ease;
+  transition: opacity 0.25s ease, transform 0.25s ease;
 }
 
 .heroine-dialogue.hidden {
   opacity: 0;
   pointer-events: none;
-  transform: translateX(-50%) translateY(8px);
+  transform: translateX(-50%) translateY(6px);
 }
 
 .heroine-dialogue-speaker {
   font-family: var(--font-mono);
-  font-size: 9px;
+  font-size: 8px;
   font-weight: 700;
-  letter-spacing: 1.6px;
+  letter-spacing: 1.4px;
   color: #fb7185;
 }
 
 .heroine-dialogue-text {
   font-family: var(--font-heading);
-  font-size: 15px;
+  font-size: 12px;
   font-weight: 600;
-  color: var(--color-text-main);
-  line-height: 1.3;
+  color: rgba(248, 250, 252, 0.94);
+  line-height: 1.28;
 }
 
 .survival-track-gap {
@@ -1302,21 +1165,6 @@ html.force-landscape #game-viewport {
   background: #fbbf24;
 }
 
-.weapon-hint {
-  margin-top: 4px;
-  font-size: 8.5px;
-  color: rgba(226, 232, 240, 0.78);
-  letter-spacing: 0.3px;
-}
-
-.weapon-hint kbd {
-  padding: 0 3px;
-  border-radius: 3px;
-  background: rgba(15, 23, 42, 0.42);
-  border: 1px solid rgba(255, 255, 255, 0.18);
-  color: #fde68a;
-}
-
 /* Immersive Loading Screen */
 #loading-screen {
   position: absolute;
@@ -1438,54 +1286,55 @@ html.force-landscape #game-viewport {
   }
 
   .game-title {
-    font-size: 18px;
-    letter-spacing: 3px;
-  }
-
-  .game-subtitle {
-    display: none;
+    font-size: 13px;
+    letter-spacing: 2px;
   }
 
   .survival-panel {
-    top: calc(max(10px, env(safe-area-inset-top)) + 26px);
+    top: calc(max(10px, env(safe-area-inset-top)) + 20px);
     left: max(12px, env(safe-area-inset-left));
-    width: 118px;
+    width: 102px;
     padding: 0;
   }
 
   .survival-row {
-    font-size: 8px;
-    margin-bottom: 2px;
+    font-size: 7px;
+    margin-bottom: 1.5px;
   }
 
   .survival-track {
-    height: 3px;
+    height: 2.5px;
   }
 
   .survival-track-gap {
-    margin-bottom: 4px;
+    margin-bottom: 3px;
   }
 
   .mission-stack {
-    top: calc(max(10px, env(safe-area-inset-top)) + 84px);
+    top: calc(max(10px, env(safe-area-inset-top)) + 58px);
     left: max(12px, env(safe-area-inset-left));
-    gap: 5px;
+    gap: 4px;
   }
 
   .heroine-hud {
-    width: 142px;
-    padding: 4px 8px;
-    font-size: 8.5px;
-    gap: 5px;
+    width: auto;
+    max-width: 124px;
+    padding: 0;
+    font-size: 7.5px;
+    gap: 4px;
   }
 
   .heroine-dialogue {
-    bottom: 66px;
-    padding: 6px 11px;
+    bottom: 48px;
+    padding: 0;
+  }
+
+  .heroine-dialogue-speaker {
+    font-size: 7px;
   }
 
   .heroine-dialogue-text {
-    font-size: 12px;
+    font-size: 9.5px;
   }
 
   .info-toggle-btn {
@@ -1558,11 +1407,6 @@ html.force-landscape #game-viewport {
     font-size: 9.5px;
   }
 
-  .weapon-hint,
-  .bottom-bar {
-    display: none;
-  }
-
   .minimap-wrap {
     top: max(10px, env(safe-area-inset-top));
     right: max(12px, env(safe-area-inset-right));
@@ -1591,17 +1435,17 @@ html.force-landscape #game-viewport {
   }
 
   .weapon-name {
-    font-size: 8px;
-    letter-spacing: 1px;
+    font-size: 7px;
+    letter-spacing: 0.8px;
   }
 
   .ammo-mag {
-    font-size: 13px;
+    font-size: 11px;
   }
 
   .ammo-sep,
   .ammo-reserve {
-    font-size: 10px;
+    font-size: 8.5px;
   }
 
   .reload-track {
@@ -1612,13 +1456,14 @@ html.force-landscape #game-viewport {
   .vehicle-prompt {
     top: max(10px, env(safe-area-inset-top));
     bottom: auto;
-    padding: 5px 12px;
-    font-size: 9.5px;
-    max-width: calc(100% - 312px);
+    padding: 0;
+    font-size: 7.5px;
+    letter-spacing: 0.2px;
+    line-height: 1.2;
+    max-width: calc(100% - 260px);
     text-align: center;
-    background: rgba(13, 17, 23, 0.52);
-    border-color: rgba(255, 255, 255, 0.16);
-    border-radius: 999px;
+    background: transparent;
+    border: none;
     pointer-events: auto;
   }
 
@@ -1629,13 +1474,13 @@ html.force-landscape #game-viewport {
   .heroine-dance-btn {
     display: inline-flex;
     align-items: center;
-    gap: 5px;
-    top: calc(max(10px, env(safe-area-inset-top)) + 144px);
+    gap: 4px;
+    top: calc(max(10px, env(safe-area-inset-top)) + 92px);
     left: max(12px, env(safe-area-inset-left));
     right: auto;
     bottom: auto;
-    padding: 5px 11px;
-    font-size: 9.5px;
+    padding: 3px 8px;
+    font-size: 8px;
     transform: none;
   }
 
@@ -1656,17 +1501,13 @@ html.force-landscape #game-viewport {
 
   .food-toast {
     bottom: auto;
-    top: calc(max(10px, env(safe-area-inset-top)) + 68px);
-    font-size: 10px;
-  }
-
-  .phase-banner {
-    top: calc(max(10px, env(safe-area-inset-top)) + 68px);
-    font-size: 10px;
+    top: calc(max(10px, env(safe-area-inset-top)) + 26px);
+    font-size: 7.5px;
+    letter-spacing: 0.2px;
   }
 }
 
-/* Shared Glass Button Language (Ultra-Transparent Frosted Ghost Style) */
+/* Shared Liquid-Glass Transparent Button Language (Ultra-Subtle Blended Style) */
 .mc-btn {
   pointer-events: auto;
   touch-action: none;
@@ -1676,56 +1517,58 @@ html.force-landscape #game-viewport {
   align-items: center;
   justify-content: center;
   gap: 5px;
-  border: 1px solid rgba(255, 255, 255, 0.16);
-  background: rgba(13, 17, 23, 0.42);
-  color: rgba(248, 250, 252, 0.8);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  background: rgba(255, 255, 255, 0.035);
+  backdrop-filter: blur(1.5px);
+  -webkit-backdrop-filter: blur(1.5px);
+  color: rgba(248, 250, 252, 0.56);
   font-family: var(--font-heading);
   font-size: 10px;
   font-weight: 600;
   letter-spacing: 1.5px;
   text-transform: uppercase;
-  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.14);
-  transition: background-color 0.1s ease, border-color 0.1s ease, transform 0.08s ease, box-shadow 0.12s ease;
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.48);
+  box-shadow: none;
+  transition: background 0.1s ease, border-color 0.1s ease, transform 0.08s ease;
   cursor: pointer;
 }
 
 .mc-btn svg {
   width: 20px;
   height: 20px;
-  opacity: 0.86;
+  opacity: 0.58;
 }
 
 .mc-btn.pressed {
-  background: rgba(255, 255, 255, 0.2);
-  border-color: rgba(255, 255, 255, 0.58);
+  background: rgba(255, 255, 255, 0.14);
+  border-color: rgba(255, 255, 255, 0.28);
   color: #ffffff;
   transform: scale(0.94);
-  box-shadow: 0 0 14px rgba(255, 255, 255, 0.18);
 }
 
 .mc-btn.active {
-  background: rgba(56, 189, 248, 0.18);
-  border-color: rgba(56, 189, 248, 0.55);
+  background: rgba(56, 189, 248, 0.14);
+  border-color: rgba(125, 211, 252, 0.34);
   color: #e0f2fe;
 }
 
 .mc-btn.disabled {
-  opacity: 0.35;
+  opacity: 0.28;
 }
 
-/* Bottom-Left & Bottom-Right Anchors (Pulled comfortably inward toward thumb center) */
+/* Bottom-Left & Bottom-Right Anchors (Pulled closer toward center thumb reach) */
 .mc-left-cluster {
   position: absolute;
-  left: max(clamp(30px, 6.8%, 76px), env(safe-area-inset-left));
-  bottom: max(clamp(22px, 6.5%, 46px), env(safe-area-inset-bottom));
+  left: max(clamp(76px, 14.5%, 152px), env(safe-area-inset-left));
+  bottom: max(clamp(54px, 14%, 92px), env(safe-area-inset-bottom));
   display: flex;
   align-items: flex-end;
 }
 
 .mc-right-cluster {
   position: absolute;
-  right: max(clamp(30px, 6.8%, 76px), env(safe-area-inset-right));
-  bottom: max(clamp(22px, 6.5%, 46px), env(safe-area-inset-bottom));
+  right: max(clamp(76px, 14.5%, 152px), env(safe-area-inset-right));
+  bottom: max(clamp(54px, 14%, 92px), env(safe-area-inset-bottom));
   display: flex;
   flex-direction: column;
   align-items: flex-end;
@@ -1758,7 +1601,9 @@ html.force-landscape #game-viewport {
 }
 
 #mc-fwd { grid-column: 2; grid-row: 1; }
-.mc-foot-row2 { grid-row: 2; }
+#mc-back { grid-column: 2; grid-row: 2; }
+#mc-foot-left { grid-column: 1; grid-row: 1 / span 2; align-self: center; }
+#mc-foot-right { grid-column: 3; grid-row: 1 / span 2; align-self: center; }
 
 .mc-move-btn {
   width: 56px;
@@ -1800,24 +1645,6 @@ html.force-landscape #game-viewport {
   height: 14px;
 }
 
-.mc-car-top {
-  display: flex;
-  justify-content: flex-end;
-}
-
-.mc-stop-btn {
-  flex-direction: row;
-  padding: 6px 13px;
-  border-radius: 12px;
-  font-size: 9px;
-  gap: 6px;
-}
-
-.mc-stop-btn svg {
-  width: 12px;
-  height: 12px;
-}
-
 .mc-pedal {
   width: 64px;
   height: 84px;
@@ -1831,23 +1658,27 @@ html.force-landscape #game-viewport {
   height: 17px;
 }
 
-/* Context Interact / Exit Pill */
+/* Context Interact / Exit Pill (Anchored cleanly above cluster so Fire/Jump never shift) */
 .mc-interact {
+  position: absolute;
+  bottom: calc(100% + 10px);
+  right: 0;
+  white-space: nowrap;
   flex-direction: row;
-  padding: 7px 14px;
+  padding: 6px 12px;
   border-radius: 999px;
-  gap: 6px;
-  font-size: 10px;
-  letter-spacing: 1.3px;
-  background: rgba(230, 162, 60, 0.14);
-  border-color: rgba(230, 162, 60, 0.45);
-  color: rgba(254, 243, 199, 0.92);
-  box-shadow: 0 2px 12px rgba(230, 162, 60, 0.14);
+  gap: 5px;
+  font-size: 9px;
+  letter-spacing: 1.2px;
+  background: rgba(255, 255, 255, 0.035);
+  border-color: rgba(255, 255, 255, 0.08);
+  color: rgba(248, 250, 252, 0.64);
+  box-shadow: none;
 }
 
 .mc-interact svg {
-  width: 14px;
-  height: 14px;
+  width: 12px;
+  height: 12px;
 }
 
 .mc-interact.hidden {
@@ -1855,11 +1686,7 @@ html.force-landscape #game-viewport {
 }
 
 .mc-interact.dimmed {
-  opacity: 0.45;
-  background: rgba(255, 255, 255, 0.03);
-  border-color: rgba(255, 255, 255, 0.14);
-  color: rgba(240, 246, 252, 0.72);
-  box-shadow: none;
+  opacity: 0.35;
 }
 
 /* On-Foot Right Action Cluster */
@@ -1872,6 +1699,7 @@ html.force-landscape #game-viewport {
 
 .mc-foot-top,
 .mc-foot-bottom {
+  position: relative;
   display: flex;
   gap: 12px;
   align-items: center;
@@ -1890,18 +1718,39 @@ html.force-landscape #game-viewport {
   height: 13px;
 }
 
-.mc-aim-off-btn {
-  padding: 5px 10px;
-  font-size: 8.5px;
-  gap: 4px;
-  border-color: rgba(125, 211, 252, 0.45);
-  background: rgba(56, 189, 248, 0.16);
-  color: #e0f2fe;
+.mc-aim-arc {
+  position: absolute;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border-radius: 50%;
 }
 
-.mc-aim-off-btn svg {
-  width: 11px;
-  height: 11px;
+.mc-aim-arc svg {
+  width: 14px;
+  height: 14px;
+}
+
+.mc-aim-arc.disabled {
+  opacity: 0.72;
+}
+
+#mc-jump {
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border-radius: 50%;
+  margin-right: 15px;
+}
+
+.mc-aim-off-btn {
+  bottom: 52px;
+  right: 57px;
+}
+
+.mc-reload-arc {
+  bottom: 10px;
+  right: 71px;
 }
 
 .mc-action-pad {
@@ -1913,16 +1762,17 @@ html.force-landscape #game-viewport {
 }
 
 .mc-fire-btn {
-  width: 74px;
-  height: 74px;
-  border-color: rgba(248, 113, 113, 0.34);
-  background: rgba(239, 68, 68, 0.11);
-  color: rgba(254, 226, 226, 0.9);
+  width: 64px;
+  height: 64px;
+  border-color: rgba(255, 255, 255, 0.07);
+  background: rgba(255, 255, 255, 0.035);
+  color: rgba(248, 250, 252, 0.62);
 }
 
 .mc-fire-btn.pressed {
-  background: rgba(239, 68, 68, 0.34);
-  border-color: rgba(252, 165, 165, 0.78);
+  background: rgba(239, 68, 68, 0.24);
+  border-color: rgba(252, 165, 165, 0.45);
+  color: #ffffff;
 }
 
 /* Mode-Based Visibility Rules */
@@ -1941,20 +1791,12 @@ html.force-landscape #game-viewport {
   display: none;
 }
 
-.mobile-controls[data-mode='aircraft'] .mc-only-car {
-  display: none;
-}
-
 .mobile-controls[data-mode='home'] .mc-only-city,
 .mobile-controls[data-mode='home'] .mc-only-aim {
   display: none;
 }
 
 .mobile-controls[data-mode='explore'] .mc-only-aim {
-  display: none;
-}
-
-.mobile-controls[data-mode='aim'] .mc-only-explore-home {
   display: none;
 }
 
@@ -1969,21 +1811,20 @@ html.force-landscape #game-viewport {
     max-width: 88vw;
   }
 
-  html:not(.force-landscape) .food-toast,
-  html:not(.force-landscape) .phase-banner {
+  html:not(.force-landscape) .food-toast {
     top: calc(max(10px, env(safe-area-inset-top)) + 144px);
   }
 }
 
 @media (max-width: 480px) {
   html:not(.force-landscape) .mc-left-cluster {
-    left: max(20px, env(safe-area-inset-left));
-    bottom: max(22px, env(safe-area-inset-bottom));
+    left: max(36px, env(safe-area-inset-left));
+    bottom: max(56px, env(safe-area-inset-bottom));
   }
 
   html:not(.force-landscape) .mc-right-cluster {
-    right: max(20px, env(safe-area-inset-right));
-    bottom: max(22px, env(safe-area-inset-bottom));
+    right: max(36px, env(safe-area-inset-right));
+    bottom: max(56px, env(safe-area-inset-bottom));
   }
 
   html:not(.force-landscape) .mc-circle {
@@ -2006,9 +1847,23 @@ html.force-landscape #game-viewport {
     height: 44px;
   }
 
+  html:not(.force-landscape) #mc-jump {
+    margin-right: 13px;
+  }
+
   html:not(.force-landscape) .mc-fire-btn {
-    width: 70px;
-    height: 70px;
+    width: 60px;
+    height: 60px;
+  }
+
+  html:not(.force-landscape) .mc-aim-off-btn {
+    bottom: 49px;
+    right: 53px;
+  }
+
+  html:not(.force-landscape) .mc-reload-arc {
+    bottom: 8px;
+    right: 67px;
   }
 
   html:not(.force-landscape) .mc-action-pad {
@@ -2020,13 +1875,13 @@ html.force-landscape #game-viewport {
 /* Compact touch scaling on shorter landscape mobile displays */
 @media (max-height: 410px), (max-width: 410px) {
   .mc-left-cluster {
-    left: max(16px, env(safe-area-inset-left));
-    bottom: max(14px, env(safe-area-inset-bottom));
+    left: max(54px, env(safe-area-inset-left));
+    bottom: max(46px, env(safe-area-inset-bottom));
   }
 
   .mc-right-cluster {
-    right: max(16px, env(safe-area-inset-right));
-    bottom: max(14px, env(safe-area-inset-bottom));
+    right: max(54px, env(safe-area-inset-right));
+    bottom: max(46px, env(safe-area-inset-bottom));
     gap: 7px;
   }
 
@@ -2052,8 +1907,33 @@ html.force-landscape #game-viewport {
   }
 
   .mc-fire-btn {
-    width: 64px;
-    height: 64px;
+    width: 58px;
+    height: 58px;
+  }
+
+  .mc-aim-arc,
+  #mc-jump {
+    width: 30px;
+    height: 30px;
+  }
+
+  #mc-jump {
+    margin-right: 14px;
+  }
+
+  .mc-aim-arc svg {
+    width: 12px;
+    height: 12px;
+  }
+
+  .mc-aim-off-btn {
+    bottom: 48px;
+    right: 52px;
+  }
+
+  .mc-reload-arc {
+    bottom: 10px;
+    right: 65px;
   }
 
   .mc-action-pad {

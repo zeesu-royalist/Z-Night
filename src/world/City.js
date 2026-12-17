@@ -399,6 +399,7 @@ export class City {
    * @returns {THREE.Vector3}
    */
   resolveHorizontalCollision(currentPos, moveDelta, radius = 0.22) {
+    if (this.getExpansionZone(currentPos.x, currentPos.z) === 'persian') radius = Math.min(radius, 0.44);
     const moveLen = Math.hypot(moveDelta.x, moveDelta.z);
     if (moveLen < 1e-5) return moveDelta;
 
@@ -582,9 +583,11 @@ export class City {
     res.wallBlocked = false;
     res.vehiclePushed = false;
 
+    const inPersian = this.getExpansionZone(pos.x, pos.z) === 'persian';
+    if (inPersian) radius = Math.min(radius, 0.44);
     const prevX = pos.x;
     const prevZ = pos.z;
-    const wasOpenSky = !this.obstacleBVH || !this.obstacleBVH.raycast(prevX, pos.y + 0.35, prevZ, 0, 1, 0, 0, 3.2, this._hit);
+    const wasOpenSky = !inPersian && (!this.obstacleBVH || !this.obstacleBVH.raycast(prevX, pos.y + 0.35, prevZ, 0, 1, 0, 0, 3.2, this._hit));
 
     // 1. Sub-step fast motion (> 0.65 * radius) so high speed never jumps past walls
     const reqLen = Math.hypot(moveDelta.x, moveDelta.z);

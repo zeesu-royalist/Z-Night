@@ -57,7 +57,7 @@ export class CarManager {
     this._clampOceanBounds = (p) => {
       if (this.oceanSystem?.mesh?.visible) this.oceanSystem.clampSwimmerBounds(p);
     };
-    this._state = { inVehicle: false, vehicleLabel: '', speedKmh: 0, promptLabel: null, customPrompt: '' };
+    this._state = { inVehicle: false, promptLabel: null, customPrompt: '' };
   }
 
   setBikeManager(bikeManager) {
@@ -109,22 +109,22 @@ export class CarManager {
     const rootNode = this._findRootNode(scene);
 
     const nameMap = {
-      traffic_car1_nonwreck: { label: 'Sedan', width: 0.86, speed: 9.8 },
-      traffic_economy_nonwreck: { label: 'Compact Hatchback', width: 0.84, speed: 9.2 },
-      traffic_generictaxi_nonwreck: { label: 'Yellow Cab Taxi', width: 0.86, speed: 9.6 },
-      traffic_police_nonwreck: { label: 'NYPD Police Cruiser', width: 0.88, speed: 10.6 },
-      traffic_suv_nonwreck: { label: 'Urban SUV', width: 0.90, speed: 9.4 },
-      traffic_pickup_nonwreck: { label: 'Utility Pickup', width: 0.92, speed: 9.2 },
-      traffic_pickup2_nonwreck: { label: 'Heavy Pickup', width: 0.95, speed: 8.8 },
-      traffic_limo_nonwreck: { label: 'Stretch Limousine', width: 0.92, speed: 8.2 },
-      traffic_big_truck_nonwreck: { label: 'Box Delivery Truck', width: 1.00, speed: 7.4 },
-      traffic_truck_nonwreck: { label: 'Cargo Truck', width: 0.98, speed: 7.6 },
-      traffic_bus_nonwreck: { label: 'City Transit Bus', width: 1.06, speed: 6.8 }
+      traffic_car1_nonwreck: { width: 0.86, speed: 9.8 },
+      traffic_economy_nonwreck: { width: 0.84, speed: 9.2 },
+      traffic_generictaxi_nonwreck: { width: 0.86, speed: 9.6 },
+      traffic_police_nonwreck: { width: 0.88, speed: 10.6 },
+      traffic_suv_nonwreck: { width: 0.90, speed: 9.4 },
+      traffic_pickup_nonwreck: { width: 0.92, speed: 9.2 },
+      traffic_pickup2_nonwreck: { width: 0.95, speed: 8.8 },
+      traffic_limo_nonwreck: { width: 0.92, speed: 8.2 },
+      traffic_big_truck_nonwreck: { width: 1.00, speed: 7.4 },
+      traffic_truck_nonwreck: { width: 0.98, speed: 7.6 },
+      traffic_bus_nonwreck: { width: 1.06, speed: 6.8 }
     };
 
     for (const child of rootNode.children) {
       if (!child.name.startsWith('traffic_')) continue;
-      const meta = nameMap[child.name] || { label: 'Traffic Vehicle', width: 0.88, speed: 9.0 };
+      const meta = nameMap[child.name] || { width: 0.88, speed: 9.0 };
 
       // Build clean container preserving world orientation of extracted car
       const wrapper = new THREE.Group();
@@ -143,7 +143,6 @@ export class CarManager {
 
       const template = this._normalizeCarTemplate({
         id: child.name,
-        label: meta.label,
         rawGroup: wrapper,
         targetWidth: meta.width,
         topSpeed: meta.speed,
@@ -168,10 +167,10 @@ export class CarManager {
     const rootNode = this._findRootNode(scene);
 
     const variants = [
-      { suffix: '05', label: 'Lada Classic 2105', speed: 9.2 },
-      { suffix: '04', label: 'Lada Wagon 2104', speed: 8.8 },
-      { suffix: '07', label: 'Lada Sedan 2107', speed: 9.4 },
-      { suffix: '2345', label: 'Lada Pickup 2345', speed: 8.6 }
+      { suffix: '05', speed: 9.2 },
+      { suffix: '04', speed: 8.8 },
+      { suffix: '07', speed: 9.4 },
+      { suffix: '2345', speed: 8.6 }
     ];
 
     for (const v of variants) {
@@ -188,7 +187,6 @@ export class CarManager {
 
       const template = this._normalizeCarTemplate({
         id: `lada_${v.suffix}`,
-        label: v.label,
         rawGroup: wrapper,
         targetWidth: 0.84,
         topSpeed: v.speed,
@@ -212,16 +210,16 @@ export class CarManager {
     const rootNode = scene.getObjectByName('PassengerCarPack') || scene;
 
     const carSpecs = {
-      car_compact: { label: 'City Compact', width: 0.82, speed: 9.6 },
-      car_coupe: { label: 'Touring Coupe', width: 0.86, speed: 10.8 },
-      car_hatchback: { label: 'Urban Hatchback', width: 0.84, speed: 9.8 },
-      car_minivan: { label: 'Family Minivan', width: 0.89, speed: 8.6 },
-      car_offroad: { label: 'Trail Offroader', width: 0.91, speed: 9.4 },
-      car_pickup: { label: 'Luxury Pickup', width: 0.93, speed: 9.0 },
-      car_sedan: { label: 'Executive Sedan', width: 0.86, speed: 10.2 },
-      car_sport: { label: 'GT Sport Coupe', width: 0.88, speed: 12.2 },
-      car_suv: { label: 'Rugged SUV', width: 0.92, speed: 9.4 },
-      car_wagon: { label: 'Estate Wagon', width: 0.87, speed: 9.6 }
+      car_compact: { width: 0.82, speed: 9.6 },
+      car_coupe: { width: 0.86, speed: 10.8 },
+      car_hatchback: { width: 0.84, speed: 9.8 },
+      car_minivan: { width: 0.89, speed: 8.6 },
+      car_offroad: { width: 0.91, speed: 9.4 },
+      car_pickup: { width: 0.93, speed: 9.0 },
+      car_sedan: { width: 0.86, speed: 10.2 },
+      car_sport: { width: 0.88, speed: 12.2 },
+      car_suv: { width: 0.92, speed: 9.4 },
+      car_wagon: { width: 0.87, speed: 9.6 }
     };
 
     const wheelMatcher = (name) => {
@@ -240,7 +238,6 @@ export class CarManager {
 
       const template = this._normalizeCarTemplate({
         id: child.name,
-        label: meta.label,
         rawGroup: wrapper,
         targetWidth: meta.width,
         topSpeed: meta.speed,
@@ -263,7 +260,7 @@ export class CarManager {
    * - Wrap wheel nodes in centered spin & steer pivots
    * - Configure optimized shadow casting & anisotropic textures
    */
-  _normalizeCarTemplate({ id, label, rawGroup, targetWidth, topSpeed, rotateY, wheelMatcher }) {
+  _normalizeCarTemplate({ id, rawGroup, targetWidth, topSpeed, rotateY, wheelMatcher }) {
     const rotHolder = new THREE.Group();
     if (rotateY !== 0) rawGroup.rotation.y = rotateY;
     rotHolder.add(rawGroup);
@@ -431,7 +428,6 @@ export class CarManager {
 
     return {
       id,
-      label,
       templateGroup: root,
       width: finalSize.x,
       height: finalSize.y,
@@ -857,7 +853,6 @@ export class CarManager {
 
     const car = {
       id: `car_${this.cars.length}`,
-      label: tpl.label,
       group,
       chassisPivot,
       spinPivots,
@@ -1099,13 +1094,11 @@ export class CarManager {
    * @param {import('../core/InputManager.js').InputManager} input
    * @param {import('../player/Hero.js').Hero} hero
    * @param {import('../core/Camera.js').Camera} camera
-   * @returns {{ inVehicle: boolean, vehicleLabel: string, speedKmh: number, promptLabel: string|null }}
+   * @returns {{ inVehicle: boolean, promptLabel: string|null, customPrompt: string }}
    */
   update(dt, input, hero, camera, skipInteraction = false) {
     const state = this._state;
     state.inVehicle = false;
-    state.vehicleLabel = '';
-    state.speedKmh = 0;
     state.promptLabel = null;
     state.customPrompt = '';
 
@@ -1135,9 +1128,6 @@ export class CarManager {
     if (this.activeCar) {
       this._updateDrivenCar(dt, input, hero);
       state.inVehicle = true;
-      state.vehicleLabel = this.activeCar.label;
-      state.speedKmh = Math.round(Math.abs(this.activeCar.speed) * 16);
-      state.customPrompt = this.activeCar.inWater ? 'Water Too Deep &bull; <kbd>E</kbd> Exit to Swim' : '';
       return state;
     }
 
@@ -1165,7 +1155,7 @@ export class CarManager {
       }
     }
     this.nearestCar = bestCar;
-    state.promptLabel = bestCar ? bestCar.label : null;
+    state.promptLabel = bestCar ? 'Car' : null;
     return state;
   }
 

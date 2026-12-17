@@ -17,7 +17,6 @@ const DUCATI_PAINTS = [
 
 const DUCATI_SPEC = {
   assetKey: 'bike_ducati',
-  label: 'Ducati XDiavel S',
   targetLength: 0.90,
   topSpeed: 15.0,
   accel: 12.2,
@@ -63,7 +62,7 @@ export class BikeManager {
     this._yawQuat = new THREE.Quaternion();
     this._slopeNormal = new THREE.Vector3();
     this._vA = new THREE.Vector3();
-    this._state = { inVehicle: false, isBike: false, vehicleLabel: '', speedKmh: 0, promptLabel: null, customPrompt: '' };
+    this._state = { inVehicle: false, isBike: false, promptLabel: null, customPrompt: '' };
     this._vB = new THREE.Vector3();
     this._collectVehiclePush = (p, outDelta) => {
       const bike = this.activeBike;
@@ -273,7 +272,6 @@ export class BikeManager {
     this.scene.add(group);
     return {
       id: `bike_${idx}`,
-      label: DUCATI_SPEC.label,
       group,
       leanPivot,
       chassisPivot,
@@ -562,8 +560,6 @@ export class BikeManager {
     const state = this._state;
     state.inVehicle = false;
     state.isBike = false;
-    state.vehicleLabel = '';
-    state.speedKmh = 0;
     state.promptLabel = null;
     state.customPrompt = '';
 
@@ -580,9 +576,6 @@ export class BikeManager {
       this._updateDrivenBike(dt, input, hero);
       state.inVehicle = true;
       state.isBike = true;
-      state.vehicleLabel = this.activeBike.label;
-      state.speedKmh = Math.round(Math.abs(this.activeBike.speed) * 16);
-      state.customPrompt = this.activeBike.inWater ? 'Water Too Deep &bull; <kbd>E</kbd> Exit to Swim' : '';
       return state;
     }
 
@@ -605,7 +598,7 @@ export class BikeManager {
     }
     this.nearestBike = bestBike;
     state.isBike = Boolean(bestBike);
-    state.promptLabel = bestBike?.label || null;
+    state.promptLabel = bestBike ? 'Bike' : null;
     return state;
   }
 

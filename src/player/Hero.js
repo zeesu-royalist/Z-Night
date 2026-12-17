@@ -80,6 +80,7 @@ export class Hero {
     // State
     this.currentSpeed = 0;
     this.isMoving = false;
+    this.isSprinting = false;
     this.isJumping = false;
     this.verticalVelocity = 0;
     this.jumpSpeed = 4.7;
@@ -90,6 +91,8 @@ export class Hero {
     this.facingYaw = -Math.PI / 2; // Face straight down the 86m main avenue (-X)
     this._wasBackward = false;
     this._reverseTargetYaw = this.facingYaw;
+    this._sprintTimer = 0;
+    this._sprintCooldown = 0;
 
     // Animation system
     this.mixer = null;
@@ -563,6 +566,7 @@ export class Hero {
     this.world = world;
     this.currentSpeed = 0;
     this.isMoving = false;
+    this.isSprinting = false;
     this.isJumping = false;
     this.verticalVelocity = 0;
     this._isGrounded = true;
@@ -591,6 +595,11 @@ export class Hero {
     }
     this.isMoving = false;
     this.currentSpeed = 0;
+    this.isSprinting = false;
+    if (this._sprintTimer > 0) {
+      this._sprintTimer = 0;
+      this._sprintCooldown = 10.0;
+    }
     this.isJumping = false;
     this.verticalVelocity = 0;
     this._isGrounded = true;
@@ -976,6 +985,30 @@ export class Hero {
       pos.y <= floorY + 0.06;
   }
 
+  _resolveSprint(dt, wantsSprint, wantsMove) {
+    if (this._sprintCooldown > 0) this._sprintCooldown = Math.max(0, this._sprintCooldown - dt);
+    let active = false;
+    if (wantsSprint && wantsMove) {
+      if (this._sprintTimer > 0) {
+        this._sprintTimer -= dt;
+        if (this._sprintTimer <= 0) {
+          this._sprintTimer = 0;
+          this._sprintCooldown = 10.0;
+        } else {
+          active = true;
+        }
+      } else if (this._sprintCooldown <= 0) {
+        this._sprintTimer = 3.8;
+        active = true;
+      }
+    } else if (this._sprintTimer > 0) {
+      this._sprintTimer = 0;
+      this._sprintCooldown = 10.0;
+    }
+    this.isSprinting = active;
+    return active;
+  }
+
   /**
    * First-person WASD locomotion (W/S forward/back, A/D strafe) aligned to camera yaw.
    */
@@ -989,6 +1022,7 @@ export class Hero {
     const moveInput = input.getMovementInput();
     const fwdAxis = (moveInput.forward ? 1 : 0) - (moveInput.backward ? 1 : 0);
     const strafeAxis = (moveInput.left ? 1 : 0) - (moveInput.right ? 1 : 0);
+    const sprinting = this._resolveSprint(dt, moveInput.sprint, fwdAxis !== 0 || strafeAxis !== 0);
 
     if (fwdAxis !== 0 || strafeAxis !== 0) {
       const sinY = Math.sin(this.facingYaw);
@@ -998,7 +1032,7 @@ export class Hero {
       const len = Math.hypot(dirX, dirZ) || 1;
       this._moveDir.set(dirX / len, 0, dirZ / len);
 
-      const speedBase = moveInput.sprint ? this.sprintSpeed : this.runSpeed;
+      const speedBase = sprinting ? this.sprintSpeed : this.runSpeed;
       this.isMoving = true;
       this._applyMovementStep(
         dt,
@@ -1027,6 +1061,7 @@ export class Hero {
     const fwdAxis = (moveInput.forward ? 1 : 0) - (moveInput.backward ? 1 : 0);
     const steerAxis = (moveInput.left ? 1 : 0) - (moveInput.right ? 1 : 0);
     const hasInput = fwdAxis !== 0 || steerAxis !== 0;
+    const sprinting = this._resolveSprint(dt, moveInput.sprint, hasInput);
 
     if (hasInput) {
       if (useCameraHeading && fwdAxis !== 0 && steerAxis === 0) {
@@ -1068,16 +1103,16 @@ export class Hero {
         this._moveDir.set(Math.sin(this.facingYaw), 0, Math.cos(this.facingYaw));
       }
 
-      const targetSpeed = (moveInput.sprint ? this.sprintSpeed : this.runSpeed) * this._getWaterSpeedFactor();
+      const targetSpeed = (sprinting ? this.sprintSpeed : this.runSpeed) * this._getWaterSpeedFactor();
       this.isMoving = true;
       this._applyMovementStep(dt, targetSpeed, carManager, helicopterManager, planeManager, bikeManager);
 
       // Trigger & sync Run / Swim animation speed
       this.transitionTo('run', 0.14);
       if (this.actions.run) {
-        const moveScale = moveInput.sprint ? 1.42 : 1.0;
+        const moveScale = sprinting ? 1.42 : 1.0;
         this.actions.run.timeScale = this.isSwimming
-          ? (moveInput.sprint ? 1.05 : 0.78)
+          ? (sprinting ? 1.05 : 0.78)
           : moveScale * this._getWaterSpeedFactor();
       }
     } else {

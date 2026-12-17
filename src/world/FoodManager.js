@@ -2,30 +2,30 @@ import * as THREE from 'three';
 import { cellHash, gridHash, collectOpenCitySpots } from './CityPickupUtils.js';
 
 const FOOD_META = {
-  bread: ['Rye Bread', 20, 0.11],
-  bread1: ['Baton Loaf', 20, 0.12],
-  apple: ['Fresh Apple', 14, 0.075],
-  carrot: ['Carrot', 12, 0.10],
-  banana: ['Banana', 15, 0.10],
-  potato: ['Potato', 12, 0.075],
-  pear: ['Pear', 14, 0.08],
-  cheese: ['Cheese Wedge', 22, 0.095],
-  meat: ['Smoked Meat', 28, 0.125],
-  tea: ['Black Tea Pack', 10, 0.095],
-  sausage: ['Doctor Sausage', 26, 0.13],
-  milk: ['Milk Carton', 18, 0.115],
-  curd: ['Sweet Curd', 16, 0.09],
-  cofe: ['Instant Coffee', 10, 0.095],
-  ice_cream: ['Ice Cream Cup', 15, 0.085],
-  chocolate_1: ['Dark Chocolate', 16, 0.095],
-  chocolate_2: ['Milk Chocolate', 16, 0.095],
-  buckwheat: ['Buckwheat Pack', 24, 0.11],
-  rice: ['Rice Pack', 24, 0.105],
-  sprat: ['Canned Sprat', 22, 0.09],
-  stew: ['Canned Beef Stew', 30, 0.10],
-  condensed_milk: ['Condensed Milk', 22, 0.09],
-  lemonade: ['Lemonade Bottle', 14, 0.125],
-  atom_cola: ['Atom Cola', 14, 0.115]
+  bread: [20, 0.11],
+  bread1: [20, 0.12],
+  apple: [14, 0.075],
+  carrot: [12, 0.10],
+  banana: [15, 0.10],
+  potato: [12, 0.075],
+  pear: [14, 0.08],
+  cheese: [22, 0.095],
+  meat: [28, 0.125],
+  tea: [10, 0.095],
+  sausage: [26, 0.13],
+  milk: [18, 0.115],
+  curd: [16, 0.09],
+  cofe: [10, 0.095],
+  ice_cream: [15, 0.085],
+  chocolate_1: [16, 0.095],
+  chocolate_2: [16, 0.095],
+  buckwheat: [24, 0.11],
+  rice: [24, 0.105],
+  sprat: [22, 0.09],
+  stew: [30, 0.10],
+  condensed_milk: [22, 0.09],
+  lemonade: [14, 0.125],
+  atom_cola: [14, 0.115]
 };
 
 const TARGET_FOODS = 225;
@@ -68,7 +68,7 @@ export class FoodManager {
     this._dummy = new THREE.Object3D();
     this._lastStreamPos = new THREE.Vector3(1e6, 0, 1e6);
     this._occupiedCells = new Set();
-    this._collectDetail = { label: '', nutrition: 0, gained: 0, storedRation: false, food: 0, rations: 0, collectedCount: 0 };
+    this._collectDetail = { nutrition: 0, gained: 0, storedRation: false, food: 0, rations: 0, collectedCount: 0 };
     this._pickupListeners = new Set();
   }
 
@@ -108,7 +108,7 @@ export class FoodManager {
       geo.boundingBox.getSize(size);
       geo.boundingBox.getCenter(center);
 
-      const scale = meta[2] / Math.max(size.x, size.y, size.z, 1e-4);
+      const scale = meta[1] / Math.max(size.x, size.y, size.z, 1e-4);
       geo.translate(-center.x, -geo.boundingBox.min.y, -center.z);
       geo.scale(scale, scale, scale);
       geo.computeBoundingSphere();
@@ -125,8 +125,7 @@ export class FoodManager {
 
       this.templates.push({
         id: node.name,
-        label: meta[0],
-        nutrition: meta[1],
+        nutrition: meta[0],
         geometry: geo,
         material: mat,
         instancedMesh: null,
@@ -183,7 +182,7 @@ export class FoodManager {
       if (!item) {
         const tplIdx = placed % this.templates.length;
         const tpl = this.templates[tplIdx];
-        item = { id: `food_${placed}`, tplIdx, label: tpl.label, nutrition: tpl.nutrition, x: 0, y: 0, z: 0, yaw: 0, collected: false, matrix: new THREE.Matrix4() };
+        item = { id: `food_${placed}`, tplIdx, nutrition: tpl.nutrition, x: 0, y: 0, z: 0, yaw: 0, collected: false, matrix: new THREE.Matrix4() };
         this.items.push(item);
       }
 
@@ -282,8 +281,7 @@ export class FoodManager {
     }
   }
 
-  _emitCollect(label, nutrition, gained, storedRation) {
-    this._collectDetail.label = label;
+  _emitCollect(nutrition, gained, storedRation) {
     this._collectDetail.nutrition = nutrition;
     this._collectDetail.gained = gained;
     this._collectDetail.storedRation = storedRation;
@@ -315,7 +313,7 @@ export class FoodManager {
     }
 
     this._streamVisible(this._lastStreamPos, true);
-    this._emitCollect(item.label, item.nutrition, gained, storedRation);
+    this._emitCollect(item.nutrition, gained, storedRation);
     return true;
   }
 
@@ -327,7 +325,7 @@ export class FoodManager {
       if (this.rations > 0 && this.food <= 72) {
         this.rations--;
         this.food = Math.min(this.maxFood, this.food + 25);
-        this._emitCollect('Reserve Ration', 25, 25, false);
+        this._emitCollect(25, 25, false);
       }
       hero.sprintSpeed = this.food <= 0.5 ? 2.45 : 3.75;
     }

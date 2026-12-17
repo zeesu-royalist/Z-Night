@@ -51,11 +51,9 @@ export class Game {
       loadingPct: document.getElementById('loading-pct'),
       debugPanel: document.getElementById('debug-panel'),
       infoToggleBtn: document.getElementById('info-toggle-btn'),
-      bottomStatus: document.getElementById('bottom-status-text'),
       vehiclePrompt: document.getElementById('vehicle-prompt'),
       vehiclePromptText: document.getElementById('vehicle-prompt-text'),
       zoneFade: document.getElementById('zone-fade'),
-      phaseBanner: document.getElementById('phase-banner'),
       foodValue: document.getElementById('food-value'),
       foodBar: document.getElementById('food-bar'),
       rationsBadge: document.getElementById('rations-badge'),
@@ -156,12 +154,10 @@ export class Game {
     this.animationFrameId = null;
 
     // Dirty-check HUD cache
-    this._phaseBannerTimer = null;
     this._foodToastTimer = null;
     this._dialogueTimer = null;
     this._hudCache = {
       prompt: '',
-      subZone: '',
       food: -1,
       rations: -1,
       medkits: -1,
@@ -967,9 +963,7 @@ export class Game {
           ]);
         } catch (error) {
           console.error('[Game] Failed to load basement assets:', error);
-          if (this.ui.bottomStatus) {
-            this.ui.bottomStatus.textContent = 'Basement characters or monsters failed to load. Try entering again.';
-          }
+          this._showSurvivalToast('Basement assets failed to load. Try again.', true, 3000);
           if (fadeEl) fadeEl.classList.remove('active', 'loading');
           this.isTransitioning = false;
           return;
@@ -987,7 +981,6 @@ export class Game {
         this.cityExpansion?.setActive(true);
         this.islandManager?.setActive(true);
         if (this.oceanSystem) this.oceanSystem.setActive(true);
-        this._hudCache.subZone = '';
         this.carManager.setSuspended(false);
         if (this.bikeManager) this.bikeManager.setSuspended(false);
         if (this.helicopterManager) this.helicopterManager.setSuspended(false);
@@ -1023,10 +1016,6 @@ export class Game {
         this.camera.setInteriorMode(false);
         this.camera.snapTo(spawn, yaw);
         this.lighting.update(spawn);
-
-        if (this.ui.bottomStatus) {
-          this.ui.bottomStatus.innerHTML = 'Abandoned City &bull; Approach Any Car &amp; Press E to Drive';
-        }
       } else {
         const isBasement = targetZone === 'basement' && this.undergroundLab;
         const isLab = targetZone === 'lab' && this.undergroundLab;
@@ -1037,7 +1026,6 @@ export class Game {
         this.cityExpansion?.setActive(false);
         this.islandManager?.setActive(false);
         if (this.oceanSystem) this.oceanSystem.setActive(false);
-        this._hudCache.subZone = '';
         this.carManager.setSuspended(true);
         if (this.bikeManager) this.bikeManager.setSuspended(true);
         if (this.helicopterManager) this.helicopterManager.setSuspended(true);
@@ -1088,14 +1076,6 @@ export class Game {
         this.camera.setInteriorMode(true);
         this.camera.snapTo(indoorEntry, entryYaw);
         this.lighting.update(indoorEntry);
-
-        if (this.ui.bottomStatus) {
-          this.ui.bottomStatus.innerHTML = isBasement
-            ? 'Underground Basement &bull; Step Through the Broken Wall Breach to Enter Cure Lab'
-            : (isLab
-              ? 'Secret Cure Lab &bull; Approach the Console [E] to Deliver 4 Medicine Boxes'
-              : 'Safe House &bull; Head to the Exit Door [E] to Enter City');
-        }
       }
 
       this._updatePromptHUD(null, '', '');
@@ -1121,9 +1101,6 @@ export class Game {
             this.ui.loadingScreen.style.display = 'none';
           }
         }, 850);
-        if (this.ui.bottomStatus) {
-          this.ui.bottomStatus.innerHTML = 'Safe House &bull; Head to the Exit Door [E] to Enter City';
-        }
       }, 350);
     }
 
@@ -1327,10 +1304,10 @@ export class Game {
           } else if (this._cureDelivered) {
             labPrompt = 'Jails Open! Return to Basement & Kill the Escaped Zombie!';
           } else if (have >= need) {
-            labPrompt = '<kbd>E</kbd> Drop 4 Medicine Boxes at Console';
+            labPrompt = '<kbd>E</kbd> Insert 4 Antidote Boxes';
             if (this.input.consumeKeyPress('KeyE')) this._deliverCureAndUnlockJails();
           } else {
-            labPrompt = `Cure Lab Console &bull; Find All 4 Medicine Boxes First (${have}/${need})`;
+            labPrompt = `Need 4 Antidote Boxes (${have}/${need})`;
           }
         }
       }
@@ -1404,7 +1381,7 @@ export class Game {
             atmo.isNight
           );
           if (nearMed && !hasHigherPriorityPrompt) {
-            medPrompt = `<kbd>E</kbd> Use ${nearMed.label} (+${nearMed.heal}% Health)`;
+            medPrompt = `<kbd>E</kbd> Use Medicine (+${nearMed.heal}% Health)`;
           }
         }
         if (this.medicineBoxMission) {
@@ -1427,14 +1404,14 @@ export class Game {
             Boolean(vehicleState.inVehicle)
           );
           if (nearCrate && allowBoxKeyE) {
-            medBoxPrompt = `<kbd>E</kbd> Collect Medicine Box (${this.medicineBoxMission.collectedCount + 1}/${this.medicineBoxMission.totalBoxes})`;
+            medBoxPrompt = `<kbd>E</kbd> Collect Antidote Box (${this.medicineBoxMission.collectedCount + 1}/${this.medicineBoxMission.totalBoxes})`;
           }
         }
         if (this.foodManager) {
           const allowFoodKeyE = !hasHigherPriorityPrompt && !medPrompt && !medBoxPrompt;
           const nearFood = this.foodManager.update(dt, this.hero, this.input, 'city', allowFoodKeyE);
           if (nearFood && allowFoodKeyE) {
-            foodPrompt = `<kbd>E</kbd> Collect ${nearFood.label} (+${nearFood.nutrition}% Food)`;
+            foodPrompt = `<kbd>E</kbd> Collect Food (+${nearFood.nutrition}%)`;
           }
         }
         const carcass = !hasHigherPriorityPrompt && !medPrompt && !medBoxPrompt && !foodPrompt
@@ -1533,36 +1510,16 @@ export class Game {
         inVehicle: inVehicleNow,
         isAircraft: Boolean(vehicleState && vehicleState.isAircraft),
         isAimMode: m4ActiveNow,
+        isSprinting: Boolean(this.hero?.isSprinting),
         canReload,
         interactLabel,
         interactDimmed
       });
     }
 
-    // 4. Stream nearby corpses, Airport beacons, Island subzone HUD & Night Zombie AI
+    // 4. Stream nearby corpses, Airport beacons & Night Zombie AI
     if (this.activeZone === 'city' && focusPos) {
       if (this.airport) this.airport.update(dt, atmo.isNight);
-      const islandZone = this.islandManager?.containsPoint(focusPos) || null;
-      const expZone = this.cityExpansion?.containsPoint(focusPos) || null;
-      const subZone = this.airport?.containsPoint(focusPos)
-        ? 'airport'
-        : (islandZone || expZone || 'city');
-      if (this._hudCache.subZone !== subZone && this.ui.bottomStatus) {
-        this._hudCache.subZone = subZone;
-        this.ui.bottomStatus.innerHTML = subZone === 'airport'
-          ? 'Z-Night Airport &bull; Runway, Terminal &amp; Helipad Zone'
-          : (subZone === 'island'
-            ? 'Sanctuary Island &bull; Safe Zone (No Zombies)'
-            : (subZone === 'industrial'
-              ? 'Industrial Harbor District &bull; Warehouses, Containers &amp; Coastal Beaches'
-              : (subZone === 'lakeside'
-                ? 'Lakeside Exterior &bull; Forested Shore, Ruins &amp; Cliff Trails'
-                : (subZone === 'persian'
-                  ? 'Persian Desert City &bull; Courtyard Alleys, Sand &amp; Seafront'
-                  : (subZone === 'casa'
-                    ? 'Casa Coastal Metropolis &bull; Downtown Skyline, Yards &amp; Beaches'
-                    : 'Abandoned City &bull; Approach Any Car &amp; Press E to Drive')))));
-      }
       if (this.corpseManager) this.corpseManager.update(focusPos);
     }
 
@@ -1699,33 +1656,11 @@ export class Game {
     return this.dayNight ? this.dayNight.getZombieThreatState(this.activeZone) : null;
   }
 
-  _handleTimePhaseChange(phase, state) {
-    if (!this.ui.phaseBanner) return;
-    let msg = '';
-    let toneClass = '';
-
-    if (phase === 'EVENING') {
-      msg = 'EVENING FALLING // Dusk Approaching';
-    } else if (phase === 'NIGHT') {
-      msg = `NIGHTFALL (DAY ${state.dayCount}) // Zombie Threat Window Active`;
-      toneClass = 'nightfall';
-    } else if (phase === 'DAWN') {
+  _handleTimePhaseChange(phase) {
+    if (phase === 'DAWN') {
       if (this.foodManager) this.foodManager.respawnRandomly();
-      if (this.medicineManager) {
-        this.medicineManager.clearAll();
-      }
-      msg = `DAWN (DAY ${state.dayCount}) // Fresh Food Scattered`;
-      toneClass = 'dawn';
+      if (this.medicineManager) this.medicineManager.clearAll();
     }
-
-    if (!msg) return;
-    const el = this.ui.phaseBanner;
-    el.textContent = msg;
-    el.className = `phase-banner ${toneClass}`.trim();
-    clearTimeout(this._phaseBannerTimer);
-    this._phaseBannerTimer = setTimeout(() => {
-      if (this.ui.phaseBanner) this.ui.phaseBanner.classList.add('hidden');
-    }, 3600);
   }
 
   _showSurvivalToast(html, isHeal = false, duration = 2200) {
@@ -1747,8 +1682,7 @@ export class Game {
     if (this.weaponSystem && this.weaponSystem._audioCtx) {
       this.weaponSystem._playTone('sine', 440, 784, 0.14, 0.065);
     }
-    const label = animal?.cfg?.label || 'Wild Animal';
-    this._showSurvivalToast(`100% FOOD FULL &bull; Hunted ${label}`, false, 2400);
+    this._showSurvivalToast('100% FOOD FULL', false, 2200);
   }
 
   _onFoodCollected(detail) {
@@ -1761,8 +1695,8 @@ export class Game {
     }
     this._updateFoodHUD();
     const text = detail.storedRation
-      ? `${detail.label} &bull; Packed Reserve Ration (+1)`
-      : `+${detail.gained}% FOOD &bull; ${detail.label}`;
+      ? 'Packed Reserve Food (+1)'
+      : `+${detail.gained}% FOOD`;
     this._showSurvivalToast(text, false, 2200);
   }
 
@@ -1775,8 +1709,8 @@ export class Game {
     }
     this._updateHealthHUD();
     const text = detail.storedMedkit
-      ? `${detail.label} &bull; Packed Reserve Medkit (+1)`
-      : `+${detail.healed}% HEALTH &bull; ${detail.label}`;
+      ? 'Medicine (+1)'
+      : `+${detail.healed}% HEALTH &bull; Medicine`;
     this._showSurvivalToast(text, true, 2200);
   }
 
@@ -1786,12 +1720,12 @@ export class Game {
       this.weaponSystem._playTone('sine', 520, complete ? 980 : 820, 0.14, 0.065);
     }
     this._showSurvivalToast(
-      complete ? `ALL ${totalBoxes} MEDICINE BOXES FOUND!` : `MEDICINE BOX ${collectedCount}/${totalBoxes} FOUND &bull; ${totalBoxes - collectedCount} LEFT`,
+      complete ? `ALL ${totalBoxes} ANTIDOTE BOXES FOUND!` : `ANTIDOTE BOX ${collectedCount}/${totalBoxes}`,
       false,
-      complete ? 3200 : 2400
+      complete ? 2800 : 2000
     );
     if (complete) {
-      this._showHeroineDialogue('All 4 emergency medicine boxes found across the world! Stand by for the next mission.', 'MISSION COMPLETE');
+      this._showHeroineDialogue('All 4 antidote boxes collected! Head to the beach bunker lab.', 'MISSION COMPLETE');
     }
     this._updateMedicineBoxHUD();
   }
@@ -1882,7 +1816,7 @@ export class Game {
     this.weaponSystem?._playTone?.('sine', 440, 660, 0.2, 0.06);
     this._updateMedicineBoxHUD();
     this._showHeroineDialogue(
-      '4/4 Medicine Boxes dropped! Both girls are waiting in the Basement — 2 tough zombies are hunting you! Defeat them!',
+      '4/4 Antidote Boxes inserted! Defeat the 2 zombies in the Basement!',
       'JAILS UNLOCKED'
     );
   }
@@ -1898,9 +1832,6 @@ export class Game {
       'Both zombies defeated & both girls saved! Mission Complete — free roam continues!',
       'MISSION COMPLETE'
     );
-    if (this.ui.bottomStatus && this.activeZone === 'basement') {
-      this.ui.bottomStatus.innerHTML = 'Mission Complete &bull; Girls Rescued! Exit Basement to Continue Exploring';
-    }
   }
 
   _triggerVictory() {
@@ -1914,7 +1845,7 @@ export class Game {
     if (this.weaponSystem?._audioCtx) {
       this.weaponSystem._playTone('sine', 523, 1046, 0.25, 0.075);
     }
-    this._showHeroineDialogue('All 4 medicine boxes delivered! The cure is ready and everyone is saved!', 'MISSION COMPLETE');
+    this._showHeroineDialogue('All 4 antidote boxes delivered! Cure ready — everyone is saved!', 'MISSION COMPLETE');
     if (this.ui.gameoverKicker) {
       this.ui.gameoverKicker.textContent = 'MISSION ACCOMPLISHED // HEROINE SAVED';
     }
@@ -1923,7 +1854,7 @@ export class Game {
     }
     if (this.ui.gameoverStats && this.dayNight) {
       const d = this.dayNight.state.dayCount;
-      this.ui.gameoverStats.textContent = `Cure Synthesized • 4/4 Medicine Boxes • ${d} ${d === 1 ? 'Day' : 'Days'}`;
+      this.ui.gameoverStats.textContent = `4/4 Antidote Boxes • ${d} ${d === 1 ? 'Day' : 'Days'}`;
     }
     if (this.ui.respawnBtn) {
       this.ui.respawnBtn.innerHTML = 'Play Again <kbd>R</kbd>';
@@ -2151,7 +2082,7 @@ export class Game {
     }
     const label = this.prisonMissionDone
       ? 'MISSION COMPLETE ✓'
-      : (this._cureDelivered ? `BOSSES ${this._jailKills}/${this._jailTotal} • ${this._jailHpLeft} HP` : `MED BOXES ${count}/${total}`);
+      : (this._cureDelivered ? `BOSSES ${this._jailKills}/${this._jailTotal} • ${this._jailHpLeft} HP` : `ANTIDOTE BOX ${count}/${total}`);
     if (this._hudCache.medboxLabel !== label && this.ui.medboxLabel) {
       this._hudCache.medboxLabel = label;
       this.ui.medboxLabel.textContent = label;
@@ -2175,33 +2106,12 @@ export class Game {
     let nextPrompt = '';
     const isMobile = MobileControls.isMobileScreen();
 
-    if (doorPrompt) {
+    if (vehicleState && vehicleState.inVehicle) {
+      nextPrompt = '';
+    } else if (doorPrompt) {
       nextPrompt = isMobile ? doorPrompt.replace('<kbd>E</kbd>', 'Tap') : doorPrompt;
     } else if (vehicleState && vehicleState.customPrompt) {
-      if (isMobile) {
-        const raw = vehicleState.customPrompt;
-        if (vehicleState.inVehicle) {
-          if (raw.includes('Spooling Rotors') || raw.includes('Runway Roll') || raw.includes('Descend closer') || raw.includes('slow down')) {
-            nextPrompt = raw
-              .replace(/<kbd>W<\/kbd>/g, '<strong>GAS</strong>')
-              .replace(/<kbd>S<\/kbd>/g, '<strong>BRAKE</strong>')
-              .replace(/<kbd>Space<\/kbd>/g, '<strong>CLIMB</strong>')
-              .replace(/<kbd>Shift<\/kbd>\/<kbd>C<\/kbd>|<kbd>Shift<\/kbd>/g, '<strong>DOWN</strong>')
-              .replace(/&bull;\s*<kbd>E<\/kbd>\s*Exit/g, '');
-          } else {
-            const altPart = vehicleState.isAircraft ? ` &bull; Alt ${vehicleState.altitudeM ?? 0}m` : '';
-            nextPrompt = `${vehicleState.vehicleLabel} &bull; ${vehicleState.speedKmh} km/h${altPart}`;
-          }
-        } else {
-          nextPrompt = raw.replace('<kbd>E</kbd>', 'Tap');
-        }
-      } else {
-        nextPrompt = vehicleState.customPrompt;
-      }
-    } else if (vehicleState && vehicleState.inVehicle) {
-      nextPrompt = isMobile
-        ? `${vehicleState.vehicleLabel} &bull; ${vehicleState.speedKmh} km/h`
-        : `${vehicleState.vehicleLabel} &bull; ${vehicleState.speedKmh} km/h &bull; <kbd>E</kbd> Exit`;
+      nextPrompt = isMobile ? vehicleState.customPrompt.replace('<kbd>E</kbd>', 'Tap') : vehicleState.customPrompt;
     } else if (vehicleState && vehicleState.promptLabel) {
       const actionWord = vehicleState.isBike ? 'Ride' : 'Drive';
       nextPrompt = isMobile
@@ -2374,7 +2284,6 @@ export class Game {
     clearTimeout(this._hitmarkerTimer);
     clearTimeout(this._recoilUiTimer);
     clearTimeout(this._calloutTimer);
-    clearTimeout(this._phaseBannerTimer);
     clearTimeout(this._foodToastTimer);
     clearTimeout(this._dialogueTimer);
 

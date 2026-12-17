@@ -257,7 +257,6 @@ export class HelicopterManager {
     this.activeHeli = null;
     this.nearestHeli = null;
     this.isSuspended = true;
-    this.exitWarningTimer = 0;
 
     // Pre-allocated scratch math objects (zero per-frame heap allocation)
     this._moveDelta = new THREE.Vector3();
@@ -269,8 +268,7 @@ export class HelicopterManager {
     this._clearHit = { distance: 0, x: 0, y: 0, z: 0, nx: 0, ny: 1, nz: 0 };
     this._supportOut = { groundY: 0, slopePitch: 0, slopeRoll: 0 };
     this._state = {
-      inVehicle: false, isAircraft: false, vehicleLabel: '',
-      speedKmh: 0, altitudeM: 0, promptLabel: null, customPrompt: ''
+      inVehicle: false, isAircraft: false, promptLabel: null, customPrompt: ''
     };
     this._disposables = [];
   }
@@ -298,7 +296,6 @@ export class HelicopterManager {
     if (civilianGltf && civilianGltf.scene && helipads[0]) {
       this._spawnHelicopter({
         id: 'civilian_heli_1',
-        label: 'Civilian Helicopter',
         kind: 'civilian',
         gltf: civilianGltf,
         pad: helipads[0],
@@ -311,7 +308,6 @@ export class HelicopterManager {
     if (bellGltf && bellGltf.scene && helipads[1]) {
       this._spawnHelicopter({
         id: 'bell_h13_1',
-        label: 'Bell H-13 Helicopter',
         kind: 'bell',
         gltf: bellGltf,
         pad: helipads[1],
@@ -322,7 +318,7 @@ export class HelicopterManager {
     }
   }
 
-  _spawnHelicopter({ id, label, kind, gltf, pad, targetLength, topSpeed, initialYaw }) {
+  _spawnHelicopter({ id, kind, gltf, pad, targetLength, topSpeed, initialYaw }) {
     const group = new THREE.Group();
     group.name = id;
     group.isAircraft = true;
@@ -476,7 +472,6 @@ export class HelicopterManager {
 
     const heli = {
       id,
-      label,
       isAircraft: true,
       group,
       bodyPivot,
@@ -518,7 +513,7 @@ export class HelicopterManager {
 
     this.helicopters.push(heli);
     console.log(
-      `[HelicopterManager] Placed ${heli.label} at Helipad (${pad.position.x.toFixed(1)}, ${groundY.toFixed(2)}, ${pad.position.z.toFixed(1)}) | Size: ${this._size.x.toFixed(2)}x${this._size.y.toFixed(2)}x${this._size.z.toFixed(2)}`
+      `[HelicopterManager] Placed ${heli.id} at Helipad (${pad.position.x.toFixed(1)}, ${groundY.toFixed(2)}, ${pad.position.z.toFixed(1)}) | Size: ${this._size.x.toFixed(2)}x${this._size.y.toFixed(2)}x${this._size.z.toFixed(2)}`
     );
   }
 
@@ -527,7 +522,6 @@ export class HelicopterManager {
    */
   mountCarrierHelicopter({
     id,
-    label,
     carrier,
     bodyGeo,
     upperRotorGeo,
@@ -593,7 +587,6 @@ export class HelicopterManager {
 
     const heli = {
       id,
-      label,
       isAircraft: true,
       group,
       bodyPivot,
@@ -693,7 +686,6 @@ export class HelicopterManager {
     this.isSuspended = Boolean(suspended);
     if (this.isSuspended) {
       this.nearestHeli = null;
-      this.exitWarningTimer = 0;
     }
     for (let i = 0; i < this.helicopters.length; i++) {
       this.helicopters[i].group.visible = !this.isSuspended;
@@ -734,7 +726,6 @@ export class HelicopterManager {
     heli.rpmTarget = 0.78;
     this.activeHeli = heli;
     this.nearestHeli = null;
-    this.exitWarningTimer = 0;
 
     hero.setInVehicle(true);
     camera.setVehicleMode('helicopter', heli.group.position, heli.yaw);
@@ -817,7 +808,6 @@ export class HelicopterManager {
     const agl = hp.y - groundY;
 
     if (!forceExit && agl > MAX_EXIT_AGL) {
-      this.exitWarningTimer = 1.6;
       return false;
     }
 
@@ -841,7 +831,6 @@ export class HelicopterManager {
     heli.isDriven = false;
     heli.rpmTarget = 0;
     this.activeHeli = null;
-    this.exitWarningTimer = 0;
 
     const exitPt = this.city
       ? this.city.resolveAircraftExitPoint(
@@ -873,24 +862,17 @@ export class HelicopterManager {
    * @param {import('../player/Hero.js').Hero} hero
    * @param {import('../core/Camera.js').Camera} camera
    * @param {boolean} [blockBoard=false]
-   * @returns {{ inVehicle: boolean, isAircraft: boolean, vehicleLabel: string, speedKmh: number, altitudeM: number, promptLabel: string|null, customPrompt: string }}
+   * @returns {{ inVehicle: boolean, isAircraft: boolean, promptLabel: string|null, customPrompt: string }}
    */
   update(dt, input, hero, camera, blockBoard = false) {
     const state = this._state;
     state.inVehicle = false;
     state.isAircraft = false;
-    state.vehicleLabel = '';
-    state.speedKmh = 0;
-    state.altitudeM = 0;
     state.promptLabel = null;
     state.customPrompt = '';
 
     if (this.isSuspended || this.helicopters.length === 0) {
       return state;
-    }
-
-    if (this.exitWarningTimer > 0) {
-      this.exitWarningTimer = Math.max(0, this.exitWarningTimer - dt);
     }
 
     const hp = hero.getPosition();
@@ -928,21 +910,8 @@ export class HelicopterManager {
 
     if (this.activeHeli) {
       this._updateFlight(this.activeHeli, dt, input, hero);
-      const heli = this.activeHeli;
-      const alt = Math.max(0, Math.round(heli.agl));
-      const speedKmh = Math.round(heli.speed * 5.8);
-      const spoolHint = heli.rotorRpm < 0.72
-        ? `Spooling Rotors (${Math.round((heli.rotorRpm / 0.72) * 100)}%) &bull; Hold <kbd>Space</kbd> Takeoff`
-        : `${heli.label} &bull; ${speedKmh} km/h &bull; Alt ${alt}m &bull; <kbd>Space</kbd> Up <kbd>Shift</kbd> Down &bull; <kbd>E</kbd> Exit`;
-      const customPrompt = this.exitWarningTimer > 0
-        ? `Descend closer to ground to Exit (<kbd>Shift</kbd>/<kbd>C</kbd>) &bull; Alt ${alt}m`
-        : spoolHint;
       state.inVehicle = true;
       state.isAircraft = true;
-      state.vehicleLabel = heli.label;
-      state.speedKmh = speedKmh;
-      state.altitudeM = alt;
-      state.customPrompt = customPrompt;
       return state;
     }
 
@@ -963,8 +932,8 @@ export class HelicopterManager {
       }
     }
     this.nearestHeli = bestHeli;
-    state.promptLabel = bestHeli ? bestHeli.label : null;
-    state.customPrompt = bestHeli ? `<kbd>E</kbd> Fly ${bestHeli.label}` : '';
+    state.promptLabel = bestHeli ? 'Helicopter' : null;
+    state.customPrompt = bestHeli ? '<kbd>E</kbd> Fly Helicopter' : '';
     return state;
   }
 

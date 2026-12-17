@@ -54,7 +54,6 @@ export class MedicineManager {
     this._scale = new THREE.Vector3(1, 1, 1);
     this._mat4 = new THREE.Matrix4();
     this._collectDetail = {
-      label: '',
       heal: HEAL_AMOUNT,
       healed: 0,
       storedMedkit: false,
@@ -135,7 +134,6 @@ export class MedicineManager {
     for (let i = 0; i < POOL_SIZE; i++) {
       this.items.push({
         id: `med_${i}`,
-        label: 'First-Aid Medicine',
         heal: HEAL_AMOUNT,
         active: false,
         respawnTimer: 0,
@@ -273,8 +271,7 @@ export class MedicineManager {
     }
   }
 
-  _notifyPickup(label, healed, storedMedkit) {
-    this._collectDetail.label = label;
+  _notifyPickup(healed, storedMedkit) {
     this._collectDetail.heal = HEAL_AMOUNT;
     this._collectDetail.healed = healed;
     this._collectDetail.storedMedkit = storedMedkit;
@@ -306,7 +303,7 @@ export class MedicineManager {
     }
 
     this._syncInstances();
-    this._notifyPickup(item.label, healed, storedMedkit);
+    this._notifyPickup(healed, storedMedkit);
     return true;
   }
 
@@ -314,7 +311,7 @@ export class MedicineManager {
     if (this.medkits <= 0 || currentHealth > maxHealth * 0.75) return 0;
     this.medkits--;
     const restored = Math.min(maxHealth - currentHealth, HEAL_AMOUNT);
-    this._notifyPickup('Reserve Medicine', Math.round(restored), false);
+    this._notifyPickup(Math.round(restored), false);
     return restored;
   }
 

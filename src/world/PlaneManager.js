@@ -156,7 +156,6 @@ export class PlaneManager {
     this.activePlane = null;
     this.nearestPlane = null;
     this.isSuspended = true;
-    this.exitWarningTimer = 0;
 
     // Pre-allocated scratch math helpers (zero per-frame heap allocation)
     this._moveDelta = new THREE.Vector3();
@@ -167,8 +166,7 @@ export class PlaneManager {
     this._center = new THREE.Vector3();
     this._hit = { distance: 0, x: 0, y: 0, z: 0, nx: 0, ny: 1, nz: 0 };
     this._state = {
-      inVehicle: false, isAircraft: false, isAirplane: false, vehicleLabel: '',
-      speedKmh: 0, altitudeM: 0, promptLabel: null, customPrompt: ''
+      inVehicle: false, isAircraft: false, isAirplane: false, promptLabel: null, customPrompt: ''
     };
     this._disposables = [];
   }
@@ -191,7 +189,6 @@ export class PlaneManager {
     const specs = [
       {
         id: 'su27_fighter',
-        label: 'Su-27SK Fighter Jet',
         kind: 'su27',
         gltf: assets.su27,
         x: -308,
@@ -210,7 +207,6 @@ export class PlaneManager {
       },
       {
         id: 'n219_turboprop',
-        label: 'IAE N219 Turboprop',
         kind: 'n219',
         gltf: assets.n219,
         x: -305,
@@ -229,7 +225,6 @@ export class PlaneManager {
       },
       {
         id: 'a330_airliner',
-        label: 'Airbus A330-200',
         kind: 'a330',
         gltf: assets.a330,
         x: -306,
@@ -252,7 +247,6 @@ export class PlaneManager {
       specs.push({
         ...specs[0],
         id: 'temp_home_jet',
-        label: 'Su-27SK Explorer Jet (Temp)',
         gltf: { scene: assets.su27.scene.clone(true) },
         x: 11.5,
         z: 2.0,
@@ -426,7 +420,6 @@ export class PlaneManager {
     const halfLength = Math.max(1.5, this._size.z * 0.48);
     const plane = {
       id: spec.id,
-      label: spec.label,
       kind: spec.kind,
       isAircraft: true,
       isAirplane: true,
@@ -465,7 +458,7 @@ export class PlaneManager {
 
     this.planes.push(plane);
     console.log(
-      `[PlaneManager] Placed ${plane.label} at (${spec.x}, ${groundY.toFixed(2)}, ${spec.z}) | Size: ${this._size.x.toFixed(2)}x${this._size.y.toFixed(2)}x${this._size.z.toFixed(2)} | BoardR: ${Math.sqrt(plane.boardDistSq).toFixed(1)}m`
+      `[PlaneManager] Placed ${plane.id} at (${spec.x}, ${groundY.toFixed(2)}, ${spec.z}) | Size: ${this._size.x.toFixed(2)}x${this._size.y.toFixed(2)}x${this._size.z.toFixed(2)} | BoardR: ${Math.sqrt(plane.boardDistSq).toFixed(1)}m`
     );
   }
 
@@ -479,7 +472,6 @@ export class PlaneManager {
     this.isSuspended = Boolean(suspended);
     if (this.isSuspended) {
       this.nearestPlane = null;
-      this.exitWarningTimer = 0;
     }
     for (let i = 0; i < this.planes.length; i++) {
       this.planes[i].group.visible = !this.isSuspended;
@@ -518,7 +510,6 @@ export class PlaneManager {
     plane.isDriven = true;
     this.activePlane = plane;
     this.nearestPlane = null;
-    this.exitWarningTimer = 0;
 
     hero.setInVehicle(true);
     camera.setVehicleMode('plane', plane.group.position, plane.yaw, {
@@ -537,7 +528,6 @@ export class PlaneManager {
     const agl = pp.y - groundY;
 
     if (!forceExit && (agl > 1.4 || plane.speed > 5.0)) {
-      this.exitWarningTimer = 1.6;
       return false;
     }
 
@@ -561,7 +551,6 @@ export class PlaneManager {
     this._setAfterburners(plane, false);
     this._setGearDeployed(plane, true);
     this.activePlane = null;
-    this.exitWarningTimer = 0;
 
     const exitPt = this.city
       ? this.city.resolveAircraftExitPoint(
@@ -605,18 +594,11 @@ export class PlaneManager {
     state.inVehicle = false;
     state.isAircraft = false;
     state.isAirplane = false;
-    state.vehicleLabel = '';
-    state.speedKmh = 0;
-    state.altitudeM = 0;
     state.promptLabel = null;
     state.customPrompt = '';
 
     if (this.isSuspended || this.planes.length === 0) {
       return state;
-    }
-
-    if (this.exitWarningTimer > 0) {
-      this.exitWarningTimer = Math.max(0, this.exitWarningTimer - dt);
     }
 
     const hp = hero.getPosition();
@@ -653,26 +635,9 @@ export class PlaneManager {
 
     if (this.activePlane) {
       this._updateFlight(this.activePlane, dt, input, hero);
-      const plane = this.activePlane;
-      const alt = Math.max(0, Math.round(plane.agl));
-      const speedKmh = Math.round(Math.abs(plane.speed) * 7.2);
-      const readyTakeoff = plane.agl < 0.25 && plane.speed < plane.takeoffSpeed;
-      const takeoffPct = Math.min(100, Math.round((Math.max(0, plane.speed) / plane.takeoffSpeed) * 100));
-      let customPrompt = '';
-      if (this.exitWarningTimer > 0) {
-        customPrompt = `Land &amp; slow down (<kbd>S</kbd> Brake, <kbd>Shift</kbd> Descend) to Exit &bull; Alt ${alt}m`;
-      } else if (readyTakeoff) {
-        customPrompt = `${plane.label} &bull; Hold <kbd>W</kbd> Runway Roll (${takeoffPct}%) then <kbd>Space</kbd> Liftoff &bull; <kbd>E</kbd> Exit`;
-      } else {
-        customPrompt = `${plane.label} &bull; ${speedKmh} km/h &bull; Alt ${alt}m &bull; <kbd>W/S</kbd> Thrust <kbd>Space</kbd> Pitch Up <kbd>Shift</kbd> Pitch Down &bull; <kbd>E</kbd> Exit`;
-      }
       state.inVehicle = true;
       state.isAircraft = true;
       state.isAirplane = true;
-      state.vehicleLabel = plane.label;
-      state.speedKmh = speedKmh;
-      state.altitudeM = alt;
-      state.customPrompt = customPrompt;
       return state;
     }
 
@@ -693,8 +658,8 @@ export class PlaneManager {
       }
     }
     this.nearestPlane = bestPlane;
-    state.promptLabel = bestPlane ? bestPlane.label : null;
-    state.customPrompt = bestPlane ? `<kbd>E</kbd> Fly ${bestPlane.label}` : '';
+    state.promptLabel = bestPlane ? 'Plane' : null;
+    state.customPrompt = bestPlane ? '<kbd>E</kbd> Fly Plane' : '';
     return state;
   }
 

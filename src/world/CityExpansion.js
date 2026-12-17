@@ -963,18 +963,16 @@ export class CityExpansion {
   }
 
   _sealPersianHouseInteriors(cityMeshes, bounds) {
-    const minX = Math.floor(bounds.min.x) - 1, minZ = Math.floor(bounds.min.z) - 1;
-    const nx = Math.ceil(bounds.max.x - minX) + 2, nz = Math.ceil(bounds.max.z - minZ) + 2;
-    const isRoof = new Uint8Array(nx * nz), roofY = new Float32Array(nx * nz).fill(Infinity);
+    const step = 0.5, invStep = 2;
+    const minX = Math.floor(bounds.min.x) - 2, minZ = Math.floor(bounds.min.z) - 2;
+    const nx = Math.ceil((bounds.max.x + 2 - minX) * invStep) + 1;
+    const nz = Math.ceil((bounds.max.z + 2 - minZ) * invStep) + 1;
+    const total = nx * nz;
+    // Grid bitmask: 1 = WALL, 2 = ROOF, 4 = SKY_ROAD, 8 = PASS_ROOF
+    const grid = new Uint8Array(total);
+    const roofY = new Float32Array(total).fill(Infinity);
     const baseY = PERSIAN_SPEC.baseY, beX = PERSIAN_BASEMENT_ENTRANCE.x, beZ = PERSIAN_BASEMENT_ENTRANCE.z;
     const vA = new THREE.Vector3(), vB = new THREE.Vector3(), vC = new THREE.Vector3();
-    const stamp = (x, z, ym) => {
-      const ix = Math.floor(x - minX), iz = Math.floor(z - minZ);
-      if (ix < 0 || ix >= nx || iz < 0 || iz >= nz || (x - beX) ** 2 + (z - beZ) ** 2 < 6.25) return;
-      const c = iz * nx + ix;
-      isRoof[c] = 1;
-      if (ym < roofY[c]) roofY[c] = ym;
-    };
 
     for (const { cls, geo } of cityMeshes) {
       if (cls.isVisualClutter || cls.isGround || !geo?.attributes?.position) continue;
@@ -983,36 +981,109 @@ export class CityExpansion {
         vA.fromBufferAttribute(pos, idx ? idx.getX(i) : i);
         vB.fromBufferAttribute(pos, idx ? idx.getX(i + 1) : i + 1);
         vC.fromBufferAttribute(pos, idx ? idx.getX(i + 2) : i + 2);
-        const my = (vA.y + vB.y + vC.y) / 3;
-        if (my < baseY + 0.9 || my > baseY + 11.0) continue;
         const ux = vB.x - vA.x, uy = vB.y - vA.y, uz = vB.z - vA.z;
         const vx = vC.x - vA.x, vy = vC.y - vA.y, vz = vC.z - vA.z;
         const nxv = uy * vz - uz * vy, nyv = uz * vx - ux * vz, nzv = ux * vy - uy * vx;
-        if (nyv * nyv < 0.04 * (nxv * nxv + nyv * nyv + nzv * nzv)) continue;
-        const ym = Math.max(vA.y, vB.y, vC.y);
-        const steps = Math.min(16, Math.max(1, Math.ceil(Math.max(Math.hypot(ux, uz), Math.hypot(vx, vz), Math.hypot(vC.x - vB.x, vC.z - vB.z)))));
+        const lenSq = nxv * nxv + nyv * nyv + nzv * nzv;
+        if (lenSq < 1e-10) continue;
+
+        const yMinT = Math.min(vA.y, vB.y, vC.y), yMaxT = Math.max(vA.y, vB.y, vC.y);
+        const wallTri = yMaxT >= baseY + 0.30 && yMinT <= baseY + 1.50 && nyv * nyv < 0.65 * lenSq;
+        const my = (vA.y + vB.y + vC.y) * 0.33333334;
+        const roofTri = my >= baseY + 0.9 && my <= baseY + 11.0 && nyv * nyv >= 0.04 * lenSq;
+        if (!wallTri && !roofTri) continue;
+
+        const wx = vC.x - vB.x, wz = vC.z - vB.z;
+        const maxEdge = Math.sqrt(Math.max(ux * ux + uz * uz, vx * vx + vz * vz, wx * wx + wz * wz));
+        const steps = Math.min(32, Math.max(1, Math.ceil(maxEdge * invStep)));
+        const inv = 1 / steps, dux = ux * inv, duz = uz * inv, dvx = vx * inv, dvz = vz * inv;
         for (let a = 0; a <= steps; a++) {
-          for (let b = 0; b <= steps - a; b++) {
-            const u = a / steps, v = b / steps, w = 1 - u - v;
-            stamp(vA.x * w + vB.x * u + vC.x * v, vA.z * w + vB.z * u + vC.z * v, ym);
+          let x = vA.x + dux * a, z = vA.z + duz * a;
+          for (let b = 0; b <= steps - a; b++, x += dvx, z += dvz) {
+            const ix = Math.floor((x - minX) * invStep), iz = Math.floor((z - minZ) * invStep);
+            if (ix < 0 || ix >= nx || iz < 0 || iz >= nz) continue;
+            const c = iz * nx + ix;
+            if (wallTri) grid[c] |= 1;
+            if (roofTri && (x - beX) ** 2 + (z - beZ) ** 2 >= 6.25) {
+              grid[c] |= 2;
+              if (yMaxT < roofY[c]) roofY[c] = yMaxT;
+            }
           }
         }
       }
     }
 
-    const verts = [], yB = baseY - 0.55;
-    const quad = (x1, z1, x2, z2, yT) => yT > baseY + 0.35 && verts.push(x1, yB, z1, x2, yB, z2, x2, yT, z2, x1, yB, z1, x2, yT, z2, x1, yT, z1);
+    // 1. Mark major open-sky street/courtyard components (>= 50 cells = >= 12.5m^2) with SKY_ROAD (4)
+    const vis = new Uint8Array(total);
+    const queue = new Int32Array(total);
+    for (let s = 0; s < total; s++) {
+      if (grid[s] !== 0 || vis[s]) continue;
+      let head = 0, tail = 0;
+      vis[s] = 1;
+      queue[tail++] = s;
+      while (head < tail) {
+        const c = queue[head++], ix = c % nx, iz = (c - ix) / nx;
+        if (ix > 0 && grid[c - 1] === 0 && !vis[c - 1]) { vis[c - 1] = 1; queue[tail++] = c - 1; }
+        if (ix + 1 < nx && grid[c + 1] === 0 && !vis[c + 1]) { vis[c + 1] = 1; queue[tail++] = c + 1; }
+        if (iz > 0 && grid[c - nx] === 0 && !vis[c - nx]) { vis[c - nx] = 1; queue[tail++] = c - nx; }
+        if (iz + 1 < nz && grid[c + nx] === 0 && !vis[c + nx]) { vis[c + nx] = 1; queue[tail++] = c + nx; }
+      }
+      if (tail >= 50) for (let i = 0; i < tail; i++) grid[queue[i]] |= 4;
+    }
+
+    // 2. Flag passable sky-to-sky street bridges & open street-edge eaves with PASS_ROOF (8)
+    const hitDir = (ix, iz, dx, dz) => {
+      for (let d = 1; d <= 10; d++) {
+        const x = ix + dx * d, z = iz + dz * d;
+        if (x < 0 || x >= nx || z < 0 || z >= nz) return -1;
+        const g = grid[z * nx + x];
+        if (g & 1) return -d;
+        if (g & 4) return d;
+      }
+      return 0;
+    };
     for (let iz = 1; iz < nz - 1; iz++) {
       for (let ix = 1; ix < nx - 1; ix++) {
-        const i = iz * nx + ix;
-        if (!isRoof[i]) continue;
-        const yT = Math.min(baseY + 2.65, roofY[i] - 0.08), x0 = minX + ix, z0 = minZ + iz;
-        if (!isRoof[i - 1]) quad(x0, z0, x0, z0 + 1, yT);
-        if (!isRoof[i + 1]) quad(x0 + 1, z0 + 1, x0 + 1, z0, yT);
-        if (!isRoof[i - nx]) quad(x0 + 1, z0, x0, z0, yT);
-        if (!isRoof[i + nx]) quad(x0, z0 + 1, x0 + 1, z0 + 1, yT);
+        const c = iz * nx + ix;
+        if (grid[c] !== 2 || roofY[c] < baseY + 1.55) continue;
+        const xl = hitDir(ix, iz, -1, 0), xr = hitDir(ix, iz, 1, 0);
+        const zu = hitDir(ix, iz, 0, -1), zd = hitDir(ix, iz, 0, 1);
+        const isBridge = (xl > 0 && xr > 0 && xl + xr <= 12) || (zu > 0 && zd > 0 && zu + zd <= 12);
+        if (!isBridge) {
+          const near = (xl > 0 && xl <= 2) || (xr > 0 && xr <= 2) || (zu > 0 && zu <= 2) || (zd > 0 && zd <= 2);
+          if (!near || ((zu < 0 && zu >= -2) + (zd < 0 && zd >= -2) + (xl < 0 && xl >= -2) + (xr < 0 && xr >= -2)) > 1) continue;
+        }
+        grid[c] |= 8;
       }
     }
+
+    // 3. Emit greedy merged seal quads along open faces of sealed house interiors
+    const verts = [], yB = baseY - 0.55;
+    const needFace = (c, nb) => (grid[c] & 15) === 2 && !(grid[nb] & 1) && (grid[nb] & 14) !== 2;
+    const quad = (x1, z1, x2, z2, yT) => yT > baseY + 0.35 && verts.push(x1, yB, z1, x2, yB, z2, x2, yT, z2, x1, yB, z1, x2, yT, z2, x1, yT, z1);
+    const sweep = (oMax, iMax, oStep, iStep, oBase, iBase, off, fixedOff, alongX, flip) => {
+      for (let o = 1; o < oMax - 1; o++) {
+        const edge = oBase + (o + fixedOff) * step;
+        for (let i = 1; i < iMax - 1; i++) {
+          let c = o * oStep + i * iStep;
+          if (!needFace(c, c + off)) continue;
+          const s0 = iBase + i * step;
+          let yT = Math.min(baseY + 2.65, roofY[c] - 0.08);
+          while (i + 1 < iMax - 1 && needFace(c + iStep, c + iStep + off)) {
+            i++; c += iStep;
+            yT = Math.min(yT, roofY[c] - 0.08);
+          }
+          const s1 = iBase + (i + 1) * step;
+          if (alongX) flip ? quad(s1, edge, s0, edge, yT) : quad(s0, edge, s1, edge, yT);
+          else flip ? quad(edge, s1, edge, s0, yT) : quad(edge, s0, edge, s1, yT);
+        }
+      }
+    };
+    sweep(nz, nx, nx, 1, minZ, minX, -nx, 0, true, true);
+    sweep(nz, nx, nx, 1, minZ, minX, nx, 1, true, false);
+    sweep(nx, nz, 1, nx, minX, minZ, -1, 0, false, false);
+    sweep(nx, nz, 1, nx, minX, minZ, 1, 1, false, true);
+
     if (!verts.length) return;
     const col = new THREE.Mesh(new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(verts, 3)));
     col.name = 'PersianCity_houseSeals';

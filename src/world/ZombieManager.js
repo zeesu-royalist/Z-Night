@@ -2,8 +2,9 @@ import * as THREE from 'three';
 import { clone as skeletonClone } from 'three/examples/jsm/utils/SkeletonUtils.js';
 
 // Pool & horde cap: zombies knocked by vehicles lie flat temporarily then revive cleanly
-const POOL_SIZE = 12;
+const POOL_SIZE = 18;
 const MAX_ALIVE_NIGHT = 10;
+const MAX_ALIVE_PERSIAN = 18;
 const MIN_SPAWN_RADIUS = 9.0;
 const MAX_SPAWN_RADIUS = 26.0;
 const DESPAWN_RADIUS = 42.0;
@@ -105,6 +106,7 @@ export class ZombieManager {
     this._side = new THREE.Vector3();
     this._rayHitPoint = new THREE.Vector3();
     this._rayHit = { zombie: null, distance: 0, isHeadshot: false, hitPoint: this._rayHitPoint };
+    this._roofHit = { distance: 0, x: 0, y: 0, z: 0 };
     this._shadowMat4 = new THREE.Matrix4();
     this._shadowPos = new THREE.Vector3();
     this._shadowScale = new THREE.Vector3();
@@ -400,14 +402,17 @@ export class ZombieManager {
       return;
     }
 
-    // 1. Spawn moderate night horde on Nightfall (never on/around Safe Sanctuary Island)
-    const desiredCount = Math.min(MAX_ALIVE_NIGHT, Math.round(7 + 3 * nightFactor));
+    // 1. Spawn moderate night horde on Nightfall (denser street horde in Persian City, never on Sanctuary Island)
+    const inPersian = this.city?.getExpansionZone?.(focusPos.x, focusPos.z) === 'persian';
+    const desiredCount = inPersian
+      ? Math.min(MAX_ALIVE_PERSIAN, Math.round(13 + 5 * nightFactor))
+      : Math.min(MAX_ALIVE_NIGHT, Math.round(7 + 3 * nightFactor));
     if (justBecameNight) this.spawnCooldown = 0;
     this.spawnCooldown -= clampedDt;
     if (!heroOnIsland && this.spawnCooldown <= 0 && this._activeCount < desiredCount) {
-      const batch = justBecameNight ? Math.min(5, desiredCount) : Math.min(3, desiredCount - this._activeCount);
-      const spawned = this._spawnWave(focusPos, batch);
-      this.spawnCooldown = spawned > 0 ? 1.1 : 0.6;
+      const batch = justBecameNight ? Math.min(inPersian ? 6 : 5, desiredCount) : Math.min(3, desiredCount - this._activeCount);
+      const spawned = this._spawnWave(focusPos, batch, inPersian);
+      this.spawnCooldown = spawned > 0 ? (inPersian ? 0.65 : 1.1) : 0.4;
     }
 
     // 2. Hero noise/detection radius & car impact constants
@@ -482,7 +487,7 @@ export class ZombieManager {
         }
       }
 
-      const sensesHero = !heroOnIsland && (dist <= heroNoiseRadius * z.detectBias || i < 8);
+      const sensesHero = !heroOnIsland && (dist <= heroNoiseRadius * z.detectBias || i < (inPersian ? 12 : 8));
 
       if (dist <= attackReach) {
         z.state = 'attack';
@@ -966,35 +971,31 @@ export class ZombieManager {
     return true;
   }
 
-  _spawnWave(focusPos, maxCount) {
+  _spawnWave(focusPos, maxCount, inPersian = false) {
     const refY = this.city.getGroundHeight(focusPos.x, focusPos.z, 60, false);
     let spawned = 0;
     for (let i = 0; i < this.pool.length && spawned < maxCount; i++) {
       const z = this.pool[i];
-      if (!z.active && this._tryPlaceZombie(z, focusPos, refY)) {
+      if (!z.active && this._tryPlaceZombie(z, focusPos, refY, inPersian)) {
         spawned++;
       }
     }
     return spawned;
   }
 
-  _tryPlaceZombie(z, focusPos, refY = null) {
+  _tryPlaceZombie(z, focusPos, refY = null, inPersian = false) {
     const hasValidRef = Number.isFinite(refY) && refY >= 0.56;
+    const minR = inPersian ? 6.5 : MIN_SPAWN_RADIUS;
+    const minSpacingSq = inPersian ? 1.8 : 3.0;
+    const obstacleBVH = inPersian ? this.city?.obstacleBVH : null;
     for (let attempt = 0; attempt < 24; attempt++) {
       const angle = Math.random() * Math.PI * 2;
-      const maxR = attempt < 14 ? MAX_SPAWN_RADIUS : 20.0;
-      const radius = MIN_SPAWN_RADIUS + Math.random() * (maxR - MIN_SPAWN_RADIUS);
+      const maxR = inPersian ? (attempt < 14 ? 22.0 : 16.0) : (attempt < 14 ? MAX_SPAWN_RADIUS : 20.0);
+      const radius = minR + Math.random() * (maxR - minR);
       const sx = focusPos.x + Math.cos(angle) * radius;
       const sz = focusPos.z + Math.sin(angle) * radius;
 
       if (this.city?.isIslandPoint?.(sx, sz)) continue;
-
-      // Ground-only raycast from sky (includeRooftops=false) catches all dunes/beaches/courtyards while never hitting rooftops
-      const gy = this.city.getGroundHeight(sx, sz, 60, false);
-      if (!Number.isFinite(gy) || gy < 0.56 || gy > 24.0) continue;
-      if (hasValidRef && Math.abs(gy - refY) > 12.0) continue;
-
-      if (!this._isSpawnSpotClear(sx, gy, sz)) continue;
 
       let crowded = false;
       for (let i = 0; i < this.pool.length; i++) {
@@ -1002,12 +1003,20 @@ export class ZombieManager {
         if (!other.active) continue;
         const odx = other.pos.x - sx;
         const odz = other.pos.z - sz;
-        if (odx * odx + odz * odz < 3.0) {
+        if (odx * odx + odz * odz < minSpacingSq) {
           crowded = true;
           break;
         }
       }
       if (crowded) continue;
+
+      // Ground-only raycast from sky (includeRooftops=false) catches all dunes/beaches/courtyards while never hitting rooftops
+      const gy = this.city.getGroundHeight(sx, sz, 60, false);
+      if (!Number.isFinite(gy) || gy < 0.56 || gy > 24.0) continue;
+      if (hasValidRef && Math.abs(gy - refY) > 12.0) continue;
+      // In Persian City, skip roofed house interiors so every spawned zombie appears on open streets/courtyards
+      if (obstacleBVH && obstacleBVH.raycast(sx, gy + 0.45, sz, 0, 1, 0, 0, 8.0, this._roofHit)) continue;
+      if (!this._isSpawnSpotClear(sx, gy, sz)) continue;
 
       z.active = true;
       this._activeCount++;

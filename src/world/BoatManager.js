@@ -6,7 +6,6 @@ const CARRIER_LOCAL_OUT = { lx: 0, lz: 0 };
 const BOAT_SPECS = [
   {
     assetKey: 'boat_49',
-    label: 'Coastline Sailboat',
     targetLength: 4.8,
     bowYawOffset: Math.PI / 2,   // raw bow faces -X
     waterlineFraction: 0.145,    // keep deep fin keel submerged, white deck dry
@@ -26,7 +25,6 @@ const BOAT_SPECS = [
   },
   {
     assetKey: 'fishing_boat',
-    label: 'Fishing Trawler',
     targetLength: 5.8,
     bowYawOffset: -Math.PI / 2,  // raw bow faces +X
     waterlineFraction: 0.22,
@@ -46,7 +44,6 @@ const BOAT_SPECS = [
   },
   {
     assetKey: 'ship',
-    label: 'Coastal Utility Ship',
     targetLength: 11.5,
     bowYawOffset: -Math.PI / 2,  // raw bow faces +X
     waterlineFraction: 0.195,
@@ -66,7 +63,6 @@ const BOAT_SPECS = [
   },
   {
     assetKey: 'viking_line',
-    label: 'Viking Line Cruise Ferry',
     targetLength: 22.0,
     bowYawOffset: -Math.PI / 2,  // raw bow faces +X
     waterlineFraction: 0.14,
@@ -86,7 +82,6 @@ const BOAT_SPECS = [
   },
   {
     assetKey: 'moskva_carrier',
-    label: 'Moskva Helicopter Carrier',
     isCarrier: true,
     targetLength: 40.0,
     bowYawOffset: 0,             // verified: bow points +Z directly
@@ -245,8 +240,6 @@ export class BoatManager {
       inVehicle: false,
       promptLabel: '',
       customPrompt: '',
-      vehicleLabel: '',
-      speedKmh: 0,
       isBoat: false
     };
     this._tmpNormal = { dx: 0, dz: 0 };
@@ -991,8 +984,6 @@ export class BoatManager {
     state.inVehicle = false;
     state.promptLabel = '';
     state.customPrompt = '';
-    state.vehicleLabel = '';
-    state.speedKmh = 0;
     state.isBoat = false;
     this.nearestBoat = null;
 
@@ -1055,13 +1046,10 @@ export class BoatManager {
 
       this._updateDrivenBoat(dt, this.activeBoat, input, hero);
       if (!this.carrierBoat?.lodFar) {
-      this._syncCarrierDependencies();
-    }
+        this._syncCarrierDependencies();
+      }
       state.inVehicle = true;
       state.isBoat = true;
-      state.vehicleLabel = this.activeBoat.spec.label;
-      state.speedKmh = Math.round(Math.abs(this.activeBoat.speed) * 3.6);
-      state.customPrompt = `${this.activeBoat.spec.label} &bull; ${state.speedKmh} km/h &bull; <kbd>W</kbd>/<kbd>S</kbd> Sail &bull; <kbd>E</kbd> Exit`;
       return state;
     }
 
@@ -1083,16 +1071,13 @@ export class BoatManager {
           this._boardBoat(candidate, hero, camera);
           state.inVehicle = true;
           state.isBoat = true;
-          state.vehicleLabel = candidate.spec.label;
-          state.speedKmh = 0;
-          state.customPrompt = `${candidate.spec.label} &bull; <kbd>W</kbd>/<kbd>S</kbd> Sail &bull; <kbd>E</kbd> Exit`;
           return state;
         }
         state.isBoat = true;
-        state.promptLabel = candidate.spec.label;
+        state.promptLabel = candidate.spec.isCarrier ? 'Ship' : 'Boat';
         state.customPrompt = candidate.spec.isCarrier
-          ? `<kbd>E</kbd> Sail ${candidate.spec.label}`
-          : `<kbd>E</kbd> Board ${candidate.spec.label}`;
+          ? '<kbd>E</kbd> Sail Ship'
+          : '<kbd>E</kbd> Board Boat';
       }
     }
 

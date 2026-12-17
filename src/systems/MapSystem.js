@@ -5,9 +5,9 @@ const SVG_NS = 'http://www.w3.org/2000/svg';
 const POIS = [
   { id: 'home', label: 'HOME', color: '#4ade80', path: 'M7 1L1 6v7h4V9h4v4h4V6Z' },
   { id: 'airport', label: 'AIRPORT', color: '#38bdf8', path: 'M7 1l1.5 4L13 7.5v1.4L8.5 7.5V11l1.5 1.2v1L7 12.4 4 13.2v-1L5.5 11V7.5L1 8.9V7.5L5.5 5Z' },
-  { id: 'basement', label: 'BASEMENT', color: '#f59e0b', path: 'M2 2h10v10H2Zm2 2v1.6h2v1.6h2v1.6h2V10H4Z' },
+  { id: 'basement', label: 'LAB', color: '#f59e0b', path: 'M2 2h10v10H2Zm2 2v1.6h2v1.6h2v1.6h2V10H4Z' },
   { id: 'heroine', label: 'HEROINE', color: '#fb7185', path: 'M7 12.6C3 9.5 1.2 7 1.2 4.6A3.1 3.1 0 0 1 7 3a3.1 3.1 0 0 1 5.8 1.6c0 2.4-1.8 4.9-5.8 8Z' },
-  { id: 'medbox', label: 'MED BOX', color: '#34d399', path: 'M2 2h10v10H2Zm4 2v2H4v2h2v2h2V8h2V6H8V4Z' },
+  { id: 'medbox', label: 'ANTIDOTE BOX', color: '#34d399', path: 'M2 2h10v10H2Zm4 2v2H4v2h2v2h2V8h2V6H8V4Z' },
   { id: 'casa_home', label: 'CASA HOME', color: '#4ade80', path: 'M7 1L1 6v7h4V9h4v4h4V6Z' }
 ];
 
@@ -34,6 +34,13 @@ export class MapSystem {
     this._mmW = 0;
     this._mmH = 0;
     this._onToggle = null;
+    this._mapZoom = 1;
+    this._panX = 0;
+    this._panZ = 0;
+    this._ptrs = new Map();
+    this._pinch = null;
+    this._tap = null;
+    this._ptOut = { cw: 0, ch: 0, lx: 0, ly: 0 };
 
     const ab = this.airport?.boundingBox;
     const rc = this.city?.returnCoords;
@@ -80,12 +87,20 @@ export class MapSystem {
     this.atlasCtx = this.atlasCanvas.getContext('2d', { alpha: false });
 
     this._onResize = () => { this._mmW = 0; this._dirty = true; this._fullKey = ''; };
+    const wm = this.ui.worldmapModal, mc = this.ui.worldmapCanvas;
+    const onUp = (e) => this._onMapUp(e);
     this._events = [
       [this.ui.minimapWrap, 'click', (e) => { e.stopPropagation(); this.open(); }],
       [this.ui.mapCloseBtn, 'click', (e) => { e.stopPropagation(); this.close(); }],
       [this.ui.mapClearBtn, 'click', (e) => { e.stopPropagation(); this.clearWaypoint(); }],
-      [this.ui.worldmapCanvas, 'pointerdown', (e) => this._onMapPointer(e)],
-      [this.ui.worldmapCanvas, 'contextmenu', (e) => { e.preventDefault(); this.clearWaypoint(); }],
+      [mc, 'pointerdown', (e) => this._onMapDown(e)],
+      [mc, 'pointermove', (e) => this._onMapMove(e)],
+      [mc, 'pointerup', onUp],
+      [mc, 'pointercancel', onUp],
+      [mc, 'contextmenu', (e) => { e.preventDefault(); this.clearWaypoint(); }],
+      [wm, 'wheel', (e) => this._onMapWheel(e), { passive: false }],
+      [wm, 'gesturestart', (e) => e.preventDefault()],
+      [wm, 'gesturechange', (e) => e.preventDefault()],
       [window, 'resize', this._onResize]
     ];
 
@@ -95,7 +110,7 @@ export class MapSystem {
     } catch { /* ignore */ }
 
     this._bakeAtlas();
-    for (const [el, ev, cb] of this._events) el?.addEventListener(ev, cb);
+    for (const [el, ev, cb, opt] of this._events) el?.addEventListener(ev, cb, opt);
   }
 
   setOpenChangeCallback(cb) { this._onToggle = cb; }
@@ -235,6 +250,10 @@ export class MapSystem {
     if (this.isOpen) return;
     this.isOpen = true;
     this._fullKey = '';
+    this._mapZoom = 1;
+    this._panX = this._panZ = 0;
+    this._ptrs.clear();
+    this._pinch = this._tap = null;
     document.exitPointerLock?.();
     this.ui.worldmapModal?.classList.remove('hidden');
     this._renderFullMap();
@@ -244,6 +263,8 @@ export class MapSystem {
   close() {
     if (!this.isOpen) return;
     this.isOpen = false;
+    this._ptrs.clear();
+    this._pinch = this._tap = null;
     this._dirty = true;
     this.ui.worldmapModal?.classList.add('hidden');
     this._onToggle?.(false);
@@ -266,17 +287,94 @@ export class MapSystem {
     if (this.isOpen) this._renderFullMap();
   }
 
-  _onMapPointer(e) {
+  _mapPt(e) {
+    const mc = this.ui.worldmapCanvas, r = mc.getBoundingClientRect(), o = this._ptOut;
+    const rot = document.documentElement.classList.contains('force-landscape');
+    o.cw = mc.clientWidth || Math.round(r.width);
+    o.ch = mc.clientHeight || Math.round(r.height);
+    o.lx = rot ? (e.clientY - r.top) : (e.clientX - r.left);
+    o.ly = rot ? (r.right - e.clientX) : (e.clientY - r.top);
+    return o;
+  }
+
+  _applyView(zoom, panX, panZ) {
+    this._mapZoom = Math.max(1, Math.min(6, zoom));
+    const lim = this.worldSize * 0.5 * (1 - 1 / this._mapZoom);
+    this._panX = Math.max(-lim, Math.min(lim, panX));
+    this._panZ = Math.max(-lim, Math.min(lim, panZ));
+    this._fullKey = '';
+  }
+
+  _zoomAt(lx, ly, cw, ch, factor, panDx = 0, panDy = 0) {
+    const base = Math.min(cw, ch) * 0.94 / this.worldSize;
+    const s0 = base * this._mapZoom, nz = Math.max(1, Math.min(6, this._mapZoom * factor)), s1 = base * nz;
+    const dx = lx - cw * 0.5, dy = ly - ch * 0.5;
+    this._applyView(nz, this._panX + dx / s0 - dx / s1 - panDx / s1, this._panZ + dy / s0 - dy / s1 - panDy / s1);
+  }
+
+  _pairState() {
+    let a = null, b = null;
+    for (const p of this._ptrs.values()) { if (!a) a = p; else { b = p; break; } }
+    return [a, b, (a.lx + b.lx) * 0.5, (a.ly + b.ly) * 0.5, Math.hypot(b.lx - a.lx, b.ly - a.ly) || 1];
+  }
+
+  _onMapWheel(e) {
+    if (!this.isOpen || !this.ui.worldmapCanvas) return;
+    e.preventDefault(); e.stopPropagation();
+    const { cw, ch, lx, ly } = this._mapPt(e);
+    this._zoomAt(lx, ly, cw, ch, Math.exp(-e.deltaY * (e.ctrlKey ? 0.01 : 0.002)));
+  }
+
+  _onMapDown(e) {
     const mc = this.ui.worldmapCanvas;
     if (!this.isOpen || !mc) return;
     e.preventDefault(); e.stopPropagation();
     if (e.button === 2) { this.clearWaypoint(); return; }
-    const r = mc.getBoundingClientRect();
-    const cw = mc.clientWidth || Math.round(r.width), ch = mc.clientHeight || Math.round(r.height);
-    const rot = document.documentElement.classList.contains('force-landscape');
-    const lx = rot ? (e.clientY - r.top) : (e.clientX - r.left), ly = rot ? (r.right - e.clientX) : (e.clientY - r.top);
-    const scale = Math.min(cw, ch) * 0.94 / this.worldSize;
-    this.setWaypoint(this.worldMinX + this.worldSize * 0.5 + (lx - cw * 0.5) / scale, this.worldMinZ + this.worldSize * 0.5 + (ly - ch * 0.5) / scale);
+    const { lx, ly } = this._mapPt(e);
+    this._ptrs.set(e.pointerId, { lx, ly });
+    try { mc.setPointerCapture(e.pointerId); } catch { /* ignore */ }
+    if (this._ptrs.size === 1) {
+      this._tap = { id: e.pointerId, lx, ly, moved: false };
+    } else if (this._ptrs.size === 2) {
+      this._tap = null;
+      const [, , mx, my, d] = this._pairState();
+      this._pinch = { mx, my, d };
+    }
+  }
+
+  _onMapMove(e) {
+    const slot = this._ptrs.get(e.pointerId);
+    if (!this.isOpen || !slot) return;
+    e.preventDefault(); e.stopPropagation();
+    const { cw, ch, lx, ly } = this._mapPt(e), dx = lx - slot.lx, dy = ly - slot.ly;
+    slot.lx = lx; slot.ly = ly;
+
+    if (this._ptrs.size === 2 && this._pinch) {
+      const [, , mx, my, d] = this._pairState();
+      this._zoomAt(mx, my, cw, ch, d / this._pinch.d, mx - this._pinch.mx, my - this._pinch.my);
+      this._pinch.mx = mx; this._pinch.my = my; this._pinch.d = d;
+    } else if (this._ptrs.size === 1 && this._mapZoom > 1.02) {
+      if (this._tap && Math.hypot(lx - this._tap.lx, ly - this._tap.ly) > 6) this._tap.moved = true;
+      const s = (Math.min(cw, ch) * 0.94 / this.worldSize) * this._mapZoom;
+      this._applyView(this._mapZoom, this._panX - dx / s, this._panZ - dy / s);
+    }
+  }
+
+  _onMapUp(e) {
+    const mc = this.ui.worldmapCanvas;
+    if (mc?.hasPointerCapture?.(e.pointerId)) {
+      try { mc.releasePointerCapture(e.pointerId); } catch { /* ignore */ }
+    }
+    if (!this._ptrs.delete(e.pointerId)) return;
+    if (this._ptrs.size < 2) this._pinch = null;
+    if (this._tap && this._tap.id === e.pointerId && !this._tap.moved) {
+      const { cw, ch, lx, ly } = this._mapPt(e);
+      const s = (Math.min(cw, ch) * 0.94 / this.worldSize) * this._mapZoom;
+      const cx = this.worldMinX + this.worldSize * 0.5 + this._panX;
+      const cz = this.worldMinZ + this.worldSize * 0.5 + this._panZ;
+      this.setWaypoint(cx + (lx - cw * 0.5) / s, cz + (ly - ch * 0.5) / s);
+    }
+    this._tap = null;
   }
 
   update({ focusPos, cameraYaw = 0, entityYaw = 0, activeZone = 'city', isDead = false }) {
@@ -360,14 +458,16 @@ export class MapSystem {
     const mc = this.ui.worldmapCanvas;
     if (!mc) return;
     const cw = Math.max(320, mc.clientWidth | 0), ch = Math.max(240, mc.clientHeight | 0);
+    const blink = (performance.now() >> 9) & 1;
     const dynKey = `${this._heroinePoi.ok ? Math.round(this._heroinePoi.x) + ',' + Math.round(this._heroinePoi.z) : 'n'}:${this._medPoi.ok ? Math.round(this._medPoi.x) + ',' + Math.round(this._medPoi.z) : 'n'}`;
-    const key = `${cw}x${ch}:${Math.round(this._hx)},${Math.round(this._hz)}:${this._eYaw.toFixed(2)}:${dynKey}:${this.waypoint ? Math.round(this.waypoint.x) + ',' + Math.round(this.waypoint.z) : 'n'}`;
+    const viewKey = `${this._mapZoom.toFixed(2)}:${Math.round(this._panX)},${Math.round(this._panZ)}`;
+    const key = `${cw}x${ch}:${viewKey}:${Math.round(this._hx)},${Math.round(this._hz)}:${this._eYaw.toFixed(2)}:${dynKey}:${this.waypoint ? Math.round(this.waypoint.x) + ',' + Math.round(this.waypoint.z) : 'n'}:${blink}`;
     if (key === this._fullKey) return;
     this._fullKey = key;
 
     if (mc.width !== cw || mc.height !== ch) { mc.width = cw; mc.height = ch; }
-    const ctx = mc.getContext('2d', { alpha: false }), scale = Math.min(cw, ch) * 0.94 / this.worldSize;
-    const cx = this.worldMinX + this.worldSize * 0.5, cz = this.worldMinZ + this.worldSize * 0.5;
+    const ctx = mc.getContext('2d', { alpha: false }), scale = (Math.min(cw, ch) * 0.94 / this.worldSize) * this._mapZoom;
+    const cx = this.worldMinX + this.worldSize * 0.5 + this._panX, cz = this.worldMinZ + this.worldSize * 0.5 + this._panZ;
     const wToS = (wx, wz) => ({ x: cw * 0.5 + (wx - cx) * scale, y: ch * 0.5 + (wz - cz) * scale });
 
     ctx.fillStyle = SEA_HEX; ctx.fillRect(0, 0, cw, ch);
@@ -398,12 +498,13 @@ export class MapSystem {
 
     const ph = wToS(this._hx, this._hz);
     ctx.save(); ctx.translate(ph.x, ph.y); ctx.rotate(Math.atan2(Math.sin(this._eYaw), -Math.cos(this._eYaw)));
+    ctx.globalAlpha = blink ? 1 : 0.22;
     ctx.beginPath(); ctx.moveTo(0, -8); ctx.lineTo(5.8, 6.5); ctx.lineTo(0, 3.2); ctx.lineTo(-5.8, 6.5); ctx.closePath();
     ctx.fillStyle = '#f8fafc'; ctx.fill(); ctx.lineWidth = 2; ctx.strokeStyle = '#090b0f'; ctx.stroke(); ctx.restore();
   }
 
   dispose() {
-    for (const [el, ev, cb] of this._events) el?.removeEventListener(ev, cb);
+    for (const [el, ev, cb, opt] of this._events) el?.removeEventListener(ev, cb, opt);
     for (const p of this._pois) p.el?.remove();
   }
 }
