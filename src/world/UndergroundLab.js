@@ -21,7 +21,7 @@ const BASEMENT_CHARACTER_SPECS = [
   {
     rootKey: 'zariaDancerRoot', mixerKey: 'zariaDancerMixer',
     url: '/models/hero/zaria_hughes.glb', estimatedBytes: 45_300_000, targetHeight: 0.68,
-    x: 3.09, z: 25.86, yaw: 0, modelYOffset: 0, name: 'BasementZariaDancer'
+    x: 3.09, z: 25.86, yaw: Math.PI, modelYOffset: 0, modelYaw: Math.PI, name: 'BasementZariaDancer'
   },
   {
     rootKey: 'cellDancerRoot', mixerKey: 'cellDancerMixer',
@@ -561,7 +561,7 @@ export class UndergroundLab {
     this.entranceGroup.visible = Boolean(visible);
   }
 
-  _loadBasementCharacter({ url, estimatedBytes, targetHeight, x, z, yaw, name, modelYOffset = 0 }) {
+  _loadBasementCharacter({ url, estimatedBytes, targetHeight, x, z, yaw, name, modelYOffset = 0, modelYaw = 0 }) {
     return this.assetLoader
       .loadGLTF(url, null, estimatedBytes)
       .then((gltf) => {
@@ -579,6 +579,7 @@ export class UndergroundLab {
         mixer.update(0);
 
         const holder = new THREE.Group();
+        holder.rotation.y = modelYaw;
         holder.add(model);
         holder.updateMatrixWorld(true);
         const bounds = new THREE.Box3().setFromObject(holder);
