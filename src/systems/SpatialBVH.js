@@ -6,9 +6,9 @@
 export class SpatialBVH {
   /**
    * @param {import('three').Mesh[]} meshes - Static meshes with up-to-date matrixWorld
-   * @param {number} [maxLeafTris=8]
+   * @param {number} [maxLeafTris=12]
    */
-  constructor(meshes, maxLeafTris = 8) {
+  constructor(meshes, maxLeafTris = 12) {
     this.maxLeafTris = maxLeafTris;
     this.triVerts = null;
     this.triIndices = null;
@@ -16,11 +16,27 @@ export class SpatialBVH {
     this.nodeLeftOrFirst = null;
     this.nodeCount = null;
     this.nodeUsed = 0;
+    this._nodeCap = 0;
 
     // Pre-allocated traversal stack (depth <= 64)
     this._stack = new Int32Array(64);
 
     this._build(meshes);
+  }
+
+  _ensureNodeCap(needed) {
+    if (needed <= this._nodeCap) return;
+    const nextCap = Math.max(needed, Math.ceil(this._nodeCap * 1.5));
+    const nb = new Float32Array(nextCap * 6);
+    nb.set(this.nodeBounds.subarray(0, this.nodeUsed * 6));
+    const nl = new Int32Array(nextCap);
+    nl.set(this.nodeLeftOrFirst.subarray(0, this.nodeUsed));
+    const nc = new Int32Array(nextCap);
+    nc.set(this.nodeCount.subarray(0, this.nodeUsed));
+    this.nodeBounds = nb;
+    this.nodeLeftOrFirst = nl;
+    this.nodeCount = nc;
+    this._nodeCap = nextCap;
   }
 
   _build(meshes) {
@@ -93,20 +109,50 @@ export class SpatialBVH {
     this.triVerts = triVerts;
     this.triIndices = triIndices;
 
-    const maxNodes = totalTris * 2;
-    this.nodeBounds = new Float32Array(maxNodes * 6);
-    this.nodeLeftOrFirst = new Int32Array(maxNodes);
-    this.nodeCount = new Int32Array(maxNodes);
+    const initNodes = Math.max(64, Math.ceil(totalTris * 0.42) + 128);
+    this._nodeCap = initNodes;
+    this.nodeBounds = new Float32Array(initNodes * 6);
+    this.nodeLeftOrFirst = new Int32Array(initNodes);
+    this.nodeCount = new Int32Array(initNodes);
 
     // 3. Top-down recursive midpoint-split BVH construction
     this.nodeUsed = 1; // Node 0 = root
     this._subdivide(0, 0, totalTris, triVerts, triCentroids, triIndices, 0);
 
-    // Trim unused trailing node capacity (saves ~50-75% BVH node RAM after build)
-    if (this.nodeUsed < maxNodes) {
+    // Permute triVerts in-place into BVH leaf order so triIndices can be freed & raycasts stay cache-linear
+    const moved = new Uint8Array(totalTris);
+    for (let i = 0; i < totalTris; i++) {
+      if (moved[i] || triIndices[i] === i) {
+        moved[i] = 1;
+        continue;
+      }
+      const b0 = i * 9;
+      const t0 = triVerts[b0], t1 = triVerts[b0 + 1], t2 = triVerts[b0 + 2];
+      const t3 = triVerts[b0 + 3], t4 = triVerts[b0 + 4], t5 = triVerts[b0 + 5];
+      const t6 = triVerts[b0 + 6], t7 = triVerts[b0 + 7], t8 = triVerts[b0 + 8];
+      let cur = i;
+      while (true) {
+        const src = triIndices[cur];
+        moved[cur] = 1;
+        if (src === i) {
+          const d = cur * 9;
+          triVerts[d] = t0; triVerts[d + 1] = t1; triVerts[d + 2] = t2;
+          triVerts[d + 3] = t3; triVerts[d + 4] = t4; triVerts[d + 5] = t5;
+          triVerts[d + 6] = t6; triVerts[d + 7] = t7; triVerts[d + 8] = t8;
+          break;
+        }
+        triVerts.copyWithin(cur * 9, src * 9, src * 9 + 9);
+        cur = src;
+      }
+    }
+    this.triIndices = null;
+
+    // Trim unused trailing node capacity only when slack exceeds 18%
+    if (this._nodeCap - this.nodeUsed > this._nodeCap * 0.18) {
       this.nodeBounds = this.nodeBounds.slice(0, this.nodeUsed * 6);
       this.nodeLeftOrFirst = this.nodeLeftOrFirst.slice(0, this.nodeUsed);
       this.nodeCount = this.nodeCount.slice(0, this.nodeUsed);
+      this._nodeCap = this.nodeUsed;
     }
   }
 
@@ -190,6 +236,7 @@ export class SpatialBVH {
 
     const leftChild = this.nodeUsed;
     const rightChild = leftChild + 1;
+    this._ensureNodeCap(rightChild + 1);
     this.nodeUsed += 2;
 
     this.nodeLeftOrFirst[nodeIdx] = leftChild;
@@ -259,17 +306,16 @@ export class SpatialBVH {
     stack[sp++] = 0;
 
     const triVerts = this.triVerts;
-    const triIndices = this.triIndices;
 
     while (sp > 0) {
       const nodeIdx = stack[--sp];
       const count = this.nodeCount[nodeIdx];
 
       if (count > 0) {
-        // Leaf node: double-sided Moller-Trumbore ray-triangle test
+        // Leaf node: double-sided Moller-Trumbore ray-triangle test (cache-linear vertices)
         const first = this.nodeLeftOrFirst[nodeIdx];
         for (let i = first; i < first + count; i++) {
-          const v = triIndices[i] * 9;
+          const v = i * 9;
           const ax = triVerts[v], ay = triVerts[v + 1], az = triVerts[v + 2];
           const e1x = triVerts[v + 3] - ax, e1y = triVerts[v + 4] - ay, e1z = triVerts[v + 5] - az;
           const e2x = triVerts[v + 6] - ax, e2y = triVerts[v + 7] - ay, e2z = triVerts[v + 8] - az;

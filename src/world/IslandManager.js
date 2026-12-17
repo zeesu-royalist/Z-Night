@@ -41,6 +41,8 @@ export class IslandManager {
    * @param {number} [maxAnisotropy=4]
    */
   constructor(scene, assets, maxAnisotropy = 4) {
+    const isMobile = typeof window !== 'undefined' && (window.matchMedia?.('(pointer: coarse)')?.matches || navigator.maxTouchPoints > 0);
+    this.isMobile = isMobile;
     this.scene = scene;
     this.maxAnisotropy = maxAnisotropy;
 
@@ -331,11 +333,11 @@ export class IslandManager {
         child.receiveShadow = true;
         this.groundMeshes.push(child);
       } else if (isVisualOnly) {
-        child.castShadow = isMainShadowSilhouette;
+        child.castShadow = !this.isMobile && isMainShadowSilhouette;
         child.receiveShadow = !isGlass && !isCutout;
       } else {
         // Structural walls, cabins, trunks, boulders & vehicles remain colliders inside BVH
-        child.castShadow = isMainShadowSilhouette;
+        child.castShadow = !this.isMobile && isMainShadowSilhouette;
         child.receiveShadow = true;
         this.obstacleMeshes.push(child);
       }
@@ -364,6 +366,14 @@ export class IslandManager {
 
   setActive(visible) {
     this.group.visible = Boolean(visible);
+  }
+
+  updateVisibility(focusPos, maxDist = 780) {
+    if (!focusPos) return;
+    const dx = focusPos.x - ISLAND_CENTER.x;
+    const dz = focusPos.z - ISLAND_CENTER.z;
+    const r = maxDist + 40;
+    this.group.visible = dx * dx + dz * dz <= r * r;
   }
 
   /**

@@ -48,8 +48,6 @@ export class DayNightCycle {
     this.cycleDurationSeconds = cycleDurationSeconds;
     this.timeOfDay = (((startHour % 24) + 24) % 24) / 24;
     this.dayCount = 1;
-    this.speedMultiplier = 1.0;
-    this.paused = false;
 
     this._stops = STOPS.map((row) => ({
       row,
@@ -91,16 +89,14 @@ export class DayNightCycle {
     };
 
     this._phaseListeners = new Set();
-    this._nightListeners = new Set();
     this._lastPhase = null;
-    this._lastIsNight = null;
     this._lastEvalTime = -1;
     this._evaluate(false);
   }
 
   update(dt) {
-    if (!this.paused && this.cycleDurationSeconds > 0 && dt > 0) {
-      const next = this.timeOfDay + (dt * this.speedMultiplier) / this.cycleDurationSeconds;
+    if (this.cycleDurationSeconds > 0 && dt > 0) {
+      const next = this.timeOfDay + dt / this.cycleDurationSeconds;
       if (next >= 1.0) {
         this.dayCount += Math.floor(next);
         this.timeOfDay = next % 1.0;
@@ -128,29 +124,7 @@ export class DayNightCycle {
     return this.state;
   }
 
-  setPhase(phase) {
-    const map = { DAWN: 5.65, MORNING: 8.75, AFTERNOON: 13.0, EVENING: 17.6, NIGHT: 22.0 };
-    return this.setHour(map[phase] ?? 8.0);
-  }
-
-  setSpeedMultiplier(m) { this.speedMultiplier = Math.max(0, m); }
-  setPaused(p) { this.paused = Boolean(p); }
   onPhaseChange(cb) { this._phaseListeners.add(cb); return () => this._phaseListeners.delete(cb); }
-  onNightChange(cb) { this._nightListeners.add(cb); return () => this._nightListeners.delete(cb); }
-
-  getZombieThreatState(activeZone = 'city') {
-    const s = this.state;
-    return {
-      isNight: s.isNight,
-      nightFactor: s.nightFactor,
-      dayCount: s.dayCount,
-      phase: s.phase,
-      hour: s.hour + s.minute / 60,
-      inSafeSanctuary: activeZone === 'home',
-      zombiesActiveZone: s.isNight && activeZone === 'city',
-      suggestedSpawnDensity: s.isNight ? Math.min(1, s.nightFactor * (0.85 + s.dayCount * 0.1)) : 0
-    };
-  }
 
   _evaluate(emit) {
     const t = this.timeOfDay;
@@ -202,18 +176,12 @@ export class DayNightCycle {
       s.shadowLightDir.normalize();
     }
 
-    if (emit) {
-      if (this._lastPhase && this._lastPhase !== phase) {
-        this._phaseListeners.forEach((cb) => cb(phase, this._lastPhase, s));
-        window.dispatchEvent(new CustomEvent('znight:timephase', {
-          detail: { phase, prevPhase: this._lastPhase, isNight: s.isNight, nightFactor: s.nightFactor, dayCount: s.dayCount }
-        }));
-      }
-      if (this._lastIsNight !== null && this._lastIsNight !== s.isNight) {
-        this._nightListeners.forEach((cb) => cb(s.isNight, s));
-      }
+    if (emit && this._lastPhase && this._lastPhase !== phase) {
+      this._phaseListeners.forEach((cb) => cb(phase, this._lastPhase, s));
+      window.dispatchEvent(new CustomEvent('znight:timephase', {
+        detail: { phase, prevPhase: this._lastPhase, isNight: s.isNight, nightFactor: s.nightFactor, dayCount: s.dayCount }
+      }));
     }
     this._lastPhase = phase;
-    this._lastIsNight = s.isNight;
   }
 }

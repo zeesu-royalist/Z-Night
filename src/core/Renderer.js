@@ -11,18 +11,25 @@ export class Renderer {
    */
   constructor(canvas) {
     this.canvas = canvas;
+    const isTouchDevice = typeof window !== 'undefined' && (window.matchMedia?.('(pointer: coarse)')?.matches || navigator.maxTouchPoints > 0);
+    this._isTouchDevice = isTouchDevice;
+    this._shadowFrame = 0;
 
     this.instance = new THREE.WebGLRenderer({
       canvas: this.canvas,
-      antialias: true,
+      antialias: !isTouchDevice,
       powerPreference: 'high-performance',
       stencil: false,
       depth: true,
       alpha: false
     });
 
-    this.stats = { calls: 0, triangles: 0 };
     this.maxAnisotropy = 4;
+    this._onContextLost = (e) => {
+      e.preventDefault();
+      console.warn('[Renderer] WebGL context lost under memory pressure.');
+    };
+    this.canvas?.addEventListener('webglcontextlost', this._onContextLost, false);
 
     this.init();
   }
@@ -35,14 +42,17 @@ export class Renderer {
 
     this.instance.shadowMap.enabled = true;
     this.instance.shadowMap.type = THREE.PCFShadowMap;
+    if (this._isTouchDevice) {
+      this.instance.shadowMap.autoUpdate = false;
+      this.instance.shadowMap.needsUpdate = true;
+    }
 
-    // Cap pixel ratio conservatively (1.25x on touch/mobile, 1.5x desktop) to keep frame times fast on phones & Retina laptops
-    const isTouchDevice = typeof window !== 'undefined' && (window.matchMedia?.('(pointer: coarse)')?.matches || navigator.maxTouchPoints > 0);
-    const maxDpr = isTouchDevice ? 1.25 : 1.5;
+    // Cap pixel ratio conservatively on touch/mobile (1.0x mobile saves 40%+ fragment work, 1.5x desktop)
+    const maxDpr = this._isTouchDevice ? 1.0 : 1.5;
     this.instance.setPixelRatio(Math.min(window.devicePixelRatio || 1, maxDpr));
 
-    // Cache capped anisotropic filtering level
-    this.maxAnisotropy = Math.min(this.instance.capabilities.getMaxAnisotropy(), 8);
+    // Cache capped anisotropic filtering level (2x mobile saves texture bandwidth; up to 8x desktop)
+    this.maxAnisotropy = Math.min(this.instance.capabilities.getMaxAnisotropy(), this._isTouchDevice ? 2 : 8);
 
     this.resize(window.innerWidth, window.innerHeight);
   }
@@ -62,24 +72,17 @@ export class Renderer {
    * @param {THREE.Camera} camera
    */
   render(scene, camera) {
+    if (this._isTouchDevice && (++this._shadowFrame & 1) === 0) {
+      this.instance.shadowMap.needsUpdate = true;
+    }
     this.instance.render(scene, camera);
-  }
-
-  /**
-   * Populate and return reusable render statistics object (zero allocations).
-   * @returns {{ calls: number, triangles: number }}
-   */
-  getStats() {
-    const renderInfo = this.instance.info.render;
-    this.stats.calls = renderInfo.calls;
-    this.stats.triangles = renderInfo.triangles;
-    return this.stats;
   }
 
   /**
    * Dispose renderer resources.
    */
   dispose() {
+    this.canvas?.removeEventListener('webglcontextlost', this._onContextLost, false);
     this.instance.dispose();
   }
 }

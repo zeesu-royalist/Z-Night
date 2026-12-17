@@ -15,22 +15,22 @@ const SUPPORT_SCRATCH_V = new THREE.Vector3();
 const BASEMENT_CHARACTER_SPECS = [
   {
     rootKey: 'prisonDancerRoot', mixerKey: 'prisonDancerMixer',
-    url: '/models/hero/lisa02.glb', estimatedBytes: 15_408_148, targetHeight: 0.68,
+    url: '/models/hero/lisa02.glb', estimatedBytes: 3_230_000, targetHeight: 0.68,
     x: 0.00, z: 16.35, yaw: Math.PI * 0.85, modelYOffset: -0.035, name: 'BasementPrisonDancer'
   },
   {
     rootKey: 'zariaDancerRoot', mixerKey: 'zariaDancerMixer',
-    url: '/models/hero/zaria_hughes.glb', estimatedBytes: 45_300_000, targetHeight: 0.68,
+    url: '/models/hero/zaria_hughes.glb', estimatedBytes: 5_270_000, targetHeight: 0.68,
     x: 3.09, z: 25.86, yaw: Math.PI, modelYOffset: 0, modelYaw: Math.PI, name: 'BasementZariaDancer'
   },
   {
     rootKey: 'cellDancerRoot', mixerKey: 'cellDancerMixer',
-    url: '/models/hero/10player_model.glb', estimatedBytes: 6_800_184, targetHeight: 0.68,
+    url: '/models/hero/10player_model.glb', estimatedBytes: 1_540_000, targetHeight: 0.68,
     x: 6.7, z: 19.04, yaw: 0, modelYOffset: 0, name: 'BasementCellDancer'
   },
   {
     rootKey: 'prisonNecromorphRoot', mixerKey: 'prisonNecromorphMixer',
-    url: '/models/zombies/zombie_monster_slasher_necromorph.glb', estimatedBytes: 4_974_796, targetHeight: 1.12,
+    url: '/models/zombies/zombie_monster_slasher_necromorph.glb', estimatedBytes: 940_000, targetHeight: 1.12,
     x: 1.79, z: 20.4, yaw: Math.PI / 2, modelYOffset: 0, name: 'BasementPrisonNecromorph'
   }
 ];
@@ -302,8 +302,8 @@ export class UndergroundLab {
     if (!this.assetLoader) return Promise.reject(new Error('AssetLoader is unavailable for basement rooms.'));
 
     this._roomsPromise = Promise.all([
-      this.assetLoader.loadGLTF('/models/city/basement.glb', null, 13_400_000),
-      this.assetLoader.loadGLTF('/models/city/uxr_circle_rotating_ring.glb', null, 145_000),
+      this.assetLoader.loadGLTF('/models/city/basement.glb', null, 2_910_000),
+      this.assetLoader.loadGLTF('/models/city/uxr_circle_rotating_ring.glb', null, 70_000),
       this.assetLoader.loadGLTF('/models/city/sf_bridge_console.glb?v=2', null, 290_000)
     ])
       .then(([roomGltf, portalGltf, consoleGltf]) => {
@@ -619,14 +619,13 @@ export class UndergroundLab {
       });
   }
 
-  ensureBasementCharactersLoaded() {
+  async ensureBasementCharactersLoaded() {
     if (!this.assetLoader) {
       return Promise.reject(new Error('AssetLoader is unavailable for basement characters.'));
     }
 
-    const pending = [];
-    for (const spec of BASEMENT_CHARACTER_SPECS) {
-      if (this[spec.mixerKey]) continue;
+    const loadSpec = (spec) => {
+      if (this[spec.mixerKey]) return Promise.resolve();
       let promise = this._charLoadPromises.get(spec.mixerKey);
       if (!promise) {
         promise = this._loadBasementCharacter(spec)
@@ -637,9 +636,17 @@ export class UndergroundLab {
           .finally(() => this._charLoadPromises.delete(spec.mixerKey));
         this._charLoadPromises.set(spec.mixerKey, promise);
       }
-      pending.push(promise);
+      return promise;
+    };
+
+    const isMobile = typeof window !== 'undefined' && (window.matchMedia?.('(pointer: coarse)')?.matches || navigator.maxTouchPoints > 0);
+    if (isMobile) {
+      for (let i = 0; i < BASEMENT_CHARACTER_SPECS.length; i += 2) {
+        await Promise.all(BASEMENT_CHARACTER_SPECS.slice(i, i + 2).map(loadSpec));
+      }
+      return;
     }
-    return Promise.all(pending).then(() => undefined);
+    await Promise.all(BASEMENT_CHARACTER_SPECS.map(loadSpec));
   }
 
   openBasementJails() {

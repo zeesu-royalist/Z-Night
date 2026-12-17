@@ -30,6 +30,324 @@ import { AssetLoader } from '../systems/AssetLoader.js';
 import { DayNightCycle } from '../systems/DayNightCycle.js';
 import { MapSystem } from '../systems/MapSystem.js';
 
+const BOOT_MANIFEST = [
+  {
+    key: 'home',
+    url: '/models/homes/interior_20.glb',
+    weight: 1,
+    bytes: 925000,
+    label: 'Safe House Interior'
+  },
+  {
+    key: 'hero',
+    url: '/models/hero/swat_running.glb',
+    weight: 3,
+    bytes: 1310000,
+    label: 'SWAT Hero Character'
+  },
+  {
+    key: 'm4_rifle',
+    url: '/models/gun/m4_fps.glb',
+    weight: 1,
+    bytes: 411500,
+    label: 'M4 FPS Carbine & Arms'
+  }
+];
+
+const CITY_MANIFEST = [
+  {
+    key: 'casa_home',
+    url: '/models/homes/free_loft_18_mini_office_v.optimization.glb',
+    weight: 1,
+    bytes: 832000,
+    label: 'Casa Loft Office Interior'
+  },
+  {
+    key: 'casa_bugatti',
+    url: '/models/cars/bugatti_bolide_free_3d___low_poly_-_low_details.glb',
+    weight: 1,
+    bytes: 663500,
+    label: 'Casa Bugatti Bolide Showcase'
+  },
+  {
+    key: 'city',
+    url: '/models/city/city_3d_model.glb',
+    weight: 12,
+    bytes: 12400000,
+    label: 'Abandoned City Environment'
+  },
+  {
+    key: 'airport',
+    url: '/models/city/low_poly_airport.glb',
+    weight: 1,
+    bytes: 890000,
+    label: 'Z-Night International Airport'
+  },
+  {
+    key: 'helicopter',
+    url: '/models/aircrafts/animated_civilian_helicopter.glb',
+    weight: 1,
+    bytes: 300000,
+    label: 'Civilian Airport Helicopter'
+  },
+  {
+    key: 'helicopter_bell',
+    url: '/models/aircrafts/bell_h-13.glb',
+    weight: 1,
+    label: 'Bell H-13 Helicopter'
+  },
+  {
+    key: 'plane_su27',
+    url: '/models/aircrafts/vietnam_people_air_forces_-_su-27sk.glb',
+    weight: 1,
+    label: 'Su-27SK Fighter Jet'
+  },
+  {
+    key: 'plane_a330',
+    url: '/models/aircrafts/aer_lingus_airbus_a330-200.glb',
+    weight: 1,
+    bytes: 980000,
+    label: 'Airbus A330-200'
+  },
+  {
+    key: 'plane_n219',
+    url: '/models/aircrafts/iae_n219_prototype_1_nurtanio.glb',
+    weight: 2,
+    label: 'IAE N219 Nurtanio'
+  },
+  {
+    key: 'boat_49',
+    url: '/models/boats/boat_49.glb',
+    weight: 2,
+    label: 'Coastline Sailboat'
+  },
+  {
+    key: 'fishing_boat',
+    url: '/models/boats/fishing_boat.glb',
+    weight: 1,
+    bytes: 470000,
+    label: 'Fishing Trawler'
+  },
+  {
+    key: 'ship',
+    url: '/models/boats/ship.glb',
+    weight: 1,
+    bytes: 200000,
+    label: 'Coastal Utility Ship'
+  },
+  {
+    key: 'viking_line',
+    url: '/models/boats/viking_line_ms_cinderella_1989.glb',
+    weight: 1,
+    bytes: 620000,
+    label: 'Viking Line Cruise Ferry'
+  },
+  {
+    key: 'moskva_carrier',
+    url: '/models/boats/moskva_helicopter_carrier.glb',
+    weight: 1,
+    bytes: 710000,
+    label: 'Moskva Helicopter Carrier'
+  },
+  {
+    key: 'heroine',
+    url: '/models/hero/ag3.glb?v=3',
+    weight: 1,
+    bytes: 781892,
+    label: 'Lost Survivor Companion'
+  },
+  {
+    key: 'cars_asphalt',
+    url: '/models/cars/asphalt_8_generic_traffic_cars.glb',
+    weight: 1,
+    label: 'Abandoned Traffic Vehicles'
+  },
+  {
+    key: 'cars_lada',
+    url: '/models/cars/lada_zhiguli_riva.glb',
+    weight: 1,
+    label: 'Abandoned Sedans & Pickups'
+  },
+  {
+    key: 'cars_passenger',
+    url: '/models/cars/generic_passenger_car_pack.glb',
+    weight: 1,
+    bytes: 1200000,
+    label: 'Passenger & City Fleet'
+  },
+  {
+    key: 'bike_ducati',
+    url: '/models/bikes/ducati_xdiavel_s.glb',
+    weight: 1,
+    label: 'Ducati XDiavel S'
+  },
+  {
+    key: 'foods',
+    url: '/models/foods/russian_food_2000s__food_asset_pack.glb',
+    weight: 1,
+    bytes: 190000,
+    label: 'Survival Food Rations'
+  },
+  {
+    key: 'medicine',
+    url: '/models/medicines/medicine.glb',
+    weight: 1,
+    bytes: 70000,
+    label: 'Medical Supplies'
+  },
+  {
+    key: 'medicine_box',
+    url: '/models/medicines/medicine_box.glb',
+    weight: 1,
+    bytes: 170000,
+    label: 'Emergency Supply Crates'
+  },
+  {
+    key: 'basement_entrance',
+    url: '/models/city/basement_entrance.glb',
+    weight: 1,
+    bytes: 240000,
+    label: 'Persian City Bunker Hatch'
+  },
+  {
+    key: 'corpse_hl2',
+    url: '/models/dead%20body/corpse_hl2.glb',
+    weight: 1,
+    label: 'City Atmospheric Props'
+  },
+  {
+    key: 'corpse_mummy',
+    url: '/models/dead%20body/corpse_mummy.glb',
+    weight: 1,
+    label: 'City Atmospheric Props'
+  },
+  {
+    key: 'corpse_zombie',
+    url: '/models/dead%20body/corpse_zombie.glb',
+    weight: 1,
+    label: 'City Atmospheric Props'
+  },
+  {
+    key: 'zombies_pack',
+    url: '/models/zombies/zombies_pack.glb',
+    weight: 1,
+    bytes: 810000,
+    label: 'Infected Night Horde'
+  },
+  {
+    key: 'zombie_walker',
+    url: '/models/zombies/zombie_walker.glb',
+    weight: 1,
+    bytes: 220000,
+    label: 'Infected Walker Variant'
+  },
+  {
+    key: 'animal_deer_lowpoly',
+    url: '/models/animals/animated_low_poly_deer_game_ready.glb',
+    weight: 1,
+    bytes: 118000,
+    label: 'Wild Deer (Animated)'
+  },
+  {
+    key: 'animal_deer_walk',
+    url: '/models/animals/deer_walk.glb',
+    weight: 1,
+    bytes: 200000,
+    label: 'Stag Deer (Animated)'
+  },
+  {
+    key: 'animal_fox_run',
+    url: '/models/animals/fox_run.glb',
+    weight: 1,
+    bytes: 240000,
+    label: 'Red Fox (Animated)'
+  },
+  {
+    key: 'animal_tiger',
+    url: '/models/animals/tiger_13982.glb',
+    weight: 1,
+    bytes: 150000,
+    label: 'Bengal Tiger (Predator)'
+  },
+  {
+    key: 'animal_bear',
+    url: '/models/animals/bear_anim.glb',
+    weight: 1,
+    bytes: 302000,
+    label: 'Grizzly Bear (Predator)'
+  },
+  {
+    key: 'island_d1',
+    url: '/models/city/dae_diorama_-_forest_loner.glb',
+    weight: 1,
+    bytes: 1715000,
+    label: 'Coastal Sanctuary Island (West)'
+  },
+  {
+    key: 'island_d2',
+    url: '/models/city/forest_loner_-_dae.glb',
+    weight: 1,
+    bytes: 1246888,
+    label: 'Coastal Sanctuary Island (East)'
+  },
+  {
+    key: 'island_d3',
+    url: '/models/city/dae2_diorama_-_forest_loner.glb',
+    weight: 1,
+    bytes: 1074480,
+    label: 'Coastal Sanctuary Island (South)'
+  },
+  {
+    key: 'island_girl',
+    url: '/models/hero/low_poly_girl.glb',
+    weight: 1,
+    bytes: 191000,
+    label: 'Island Sanctuary Resident'
+  },
+  {
+    key: 'industrial_map',
+    url: '/models/city/chicken_shoot_gun_-_industrial_map.glb',
+    weight: 2,
+    bytes: 2758000,
+    label: 'Industrial Harbor District'
+  },
+  {
+    key: 'lakeside_map',
+    url: '/models/city/lakeside_-_exterior_scene.glb.glb',
+    weight: 1,
+    bytes: 860262,
+    label: 'Lakeside Exterior'
+  },
+  {
+    key: 'persian_map',
+    url: '/models/city/persian_city.glb',
+    weight: 4,
+    bytes: 8270000,
+    label: 'Persian Desert City'
+  },
+  {
+    key: 'casa_map',
+    url: '/models/city/casa_city_logo.glb',
+    weight: 4,
+    bytes: 7510000,
+    label: 'Casa Coastal Metropolis'
+  },
+  {
+    key: 'bridge_1',
+    url: '/models/city/bridge_road_lowpoly.glb',
+    weight: 1,
+    bytes: 190000,
+    label: 'South Harbor Arch Bridge'
+  },
+  {
+    key: 'bridge_2',
+    url: '/models/city/bridge_road_lowpoly_2.glb',
+    weight: 1,
+    bytes: 360000,
+    label: 'North Strait Suspension Bridge'
+  }
+];
+
 /**
  * Game
  * Central coordinator for Z-Night Phase 1.
@@ -132,6 +450,14 @@ export class Game {
     this.hero = null;
     this.mapSystem = null;
     this.activeZone = 'home'; // Start game inside SafeHouse home
+    this._cityReady = false;
+    this._cityPromise = null;
+    this._cityProgress = 0;
+    this._cityProgressCb = null;
+    this._cityStartTimer = null;
+    this._compiledZones = new Set();
+    this._cullLastX = 1e9;
+    this._cullLastZ = 1e9;
     this.isTransitioning = false;
     this.isAimMode = false; // Toggled ON by Right-Click / V; stays active until Space is pressed
     this.health = 100;
@@ -167,7 +493,6 @@ export class Game {
       reloading: false,
       reloadPct: -1,
       crosshairVisible: null,
-      crosshairAiming: null,
       crosshairOnTarget: null,
       weaponHudVisible: null,
       waterSubmerged: false,
@@ -194,14 +519,49 @@ export class Game {
       isDead: false
     };
 
-    // Pre-allocated Animal update context (zero GC churn per frame)
+    // Pre-allocated Animal, Zombie, Weapon & Map update contexts (zero GC churn per frame)
+    this._onZombieAttack = (dmg) => this._damageHero(dmg);
+    this._onPredatorAttack = (dmg, predator) => this._damageHero(dmg, false, predator?.cfg?.deathTitle || 'MAULED IN THE WILD', 'predator');
+    this._onWeaponHitFn = (fb) => this._onWeaponHit(fb);
     this._animalUpdateCtx = {
       hero: null,
       activeZone: 'home',
       isNight: false,
       activeVehicle: null,
       activeBike: null,
-      onAttackHero: null
+      onAttackHero: this._onPredatorAttack
+    };
+    this._zombieUpdateCtx = {
+      heroPos: null,
+      heroMoving: false,
+      heroSprinting: false,
+      inVehicle: false,
+      inBike: false,
+      carPos: null,
+      carSpeed: 0,
+      carYaw: 0,
+      carRadius: 1.05,
+      isNight: false,
+      nightFactor: 0,
+      onAttackHero: this._onZombieAttack
+    };
+    this._weaponUpdateCtx = {
+      hero: null,
+      world: null,
+      zombieManager: null,
+      animalManager: null,
+      firePressed: false,
+      reloadPressed: false,
+      isNight: false,
+      onHitFeedback: this._onWeaponHitFn
+    };
+    this._mapUpdateCtx = {
+      focusPos: null,
+      cameraYaw: 0,
+      entityYaw: 0,
+      speed: 0,
+      activeZone: 'home',
+      isDead: false
     };
 
     // Bind methods
@@ -252,13 +612,13 @@ export class Game {
       window.addEventListener('keydown', this.onKeyDown);
       window.addEventListener('pointerdown', this.onPointerPrewarm, { passive: true });
 
-      // 3. Load 3D City & Hero Assets
+      // 3. Load only instant Safe House boot assets (~2.6 MB / 3 GLBs)
       const assets = await this.loadAssets();
-      this._setLoadingProgress(100, 'Constructing City & Vehicles...');
+      this._setLoadingProgress(100, 'Entering Safe House...');
       await new Promise((r) => requestAnimationFrame(r));
 
-      // 4. Construct 3D World & Hero
-      this.setupWorld(assets);
+      // 4. Construct Safe House & Hero immediately (City streams on first exit)
+      this.setupBootWorld(assets);
 
       // 5. Start game loop and transition loading screen
       this.start();
@@ -274,313 +634,10 @@ export class Game {
   }
 
   /**
-   * Load City & Hero GLB assets with weighted progress reporting.
+   * Load minimal Safe House boot assets (~2.6 MB / 3 GLBs) for near-instant launch.
    */
   async loadAssets() {
-    const manifest = [
-      {
-        key: 'home',
-        url: '/models/homes/interior_20.glb',
-        weight: 1,
-        bytes: 925000,
-        label: 'Safe House Interior'
-      },
-      {
-        key: 'casa_home',
-        url: '/models/homes/free_loft_18_mini_office_v.optimization.glb',
-        weight: 1,
-        bytes: 832000,
-        label: 'Casa Loft Office Interior'
-      },
-      {
-        key: 'casa_bugatti',
-        url: '/models/cars/bugatti_bolide_free_3d___low_poly_-_low_details.glb',
-        weight: 1,
-        bytes: 663500,
-        label: 'Casa Bugatti Bolide Showcase'
-      },
-      {
-        key: 'city',
-        url: '/models/city/city_3d_model.glb',
-        weight: 12,
-        bytes: 12400000,
-        label: 'Abandoned City Environment'
-      },
-      {
-        key: 'airport',
-        url: '/models/city/low_poly_airport.glb',
-        weight: 1,
-        bytes: 890000,
-        label: 'Z-Night International Airport'
-      },
-      {
-        key: 'helicopter',
-        url: '/models/aircrafts/animated_civilian_helicopter.glb',
-        weight: 1,
-        label: 'Civilian Airport Helicopter'
-      },
-      {
-        key: 'helicopter_bell',
-        url: '/models/aircrafts/bell_h-13.glb',
-        weight: 1,
-        label: 'Bell H-13 Helicopter'
-      },
-      {
-        key: 'plane_su27',
-        url: '/models/aircrafts/vietnam_people_air_forces_-_su-27sk.glb',
-        weight: 1,
-        label: 'Su-27SK Fighter Jet'
-      },
-      {
-        key: 'plane_a330',
-        url: '/models/aircrafts/aer_lingus_airbus_a330-200.glb',
-        weight: 2,
-        label: 'Airbus A330-200'
-      },
-      {
-        key: 'plane_n219',
-        url: '/models/aircrafts/iae_n219_prototype_1_nurtanio.glb',
-        weight: 2,
-        label: 'IAE N219 Nurtanio'
-      },
-      {
-        key: 'boat_49',
-        url: '/models/boats/boat_49.glb',
-        weight: 2,
-        label: 'Coastline Sailboat'
-      },
-      {
-        key: 'fishing_boat',
-        url: '/models/boats/fishing_boat.glb',
-        weight: 2,
-        label: 'Fishing Trawler'
-      },
-      {
-        key: 'ship',
-        url: '/models/boats/ship.glb',
-        weight: 2,
-        label: 'Coastal Utility Ship'
-      },
-      {
-        key: 'viking_line',
-        url: '/models/boats/viking_line_ms_cinderella_1989.glb',
-        weight: 2,
-        label: 'Viking Line Cruise Ferry'
-      },
-      {
-        key: 'moskva_carrier',
-        url: '/models/boats/moskva_helicopter_carrier.glb',
-        weight: 2,
-        label: 'Moskva Helicopter Carrier'
-      },
-      {
-        key: 'hero',
-        url: '/models/hero/swat_running.glb',
-        weight: 8,
-        bytes: 7850000,
-        label: 'SWAT Hero Character'
-      },
-      {
-        key: 'heroine',
-        url: '/models/hero/ag3.glb?v=3',
-        weight: 1,
-        bytes: 781892,
-        label: 'Lost Survivor Companion'
-      },
-      {
-        key: 'cars_asphalt',
-        url: '/models/cars/asphalt_8_generic_traffic_cars.glb',
-        weight: 1,
-        label: 'Abandoned Traffic Vehicles'
-      },
-      {
-        key: 'cars_lada',
-        url: '/models/cars/lada_zhiguli_riva.glb',
-        weight: 1,
-        label: 'Abandoned Sedans & Pickups'
-      },
-      {
-        key: 'cars_passenger',
-        url: '/models/cars/generic_passenger_car_pack.glb',
-        weight: 1,
-        bytes: 1848912,
-        label: 'Passenger & City Fleet'
-      },
-      {
-        key: 'bike_ducati',
-        url: '/models/bikes/ducati_xdiavel_s.glb',
-        weight: 1,
-        label: 'Ducati XDiavel S'
-      },
-      {
-        key: 'foods',
-        url: '/models/foods/russian_food_2000s__food_asset_pack.glb',
-        weight: 1,
-        label: 'Survival Food Rations'
-      },
-      {
-        key: 'medicine',
-        url: '/models/medicines/medicine.glb',
-        weight: 1,
-        label: 'Medical Supplies'
-      },
-      {
-        key: 'medicine_box',
-        url: '/models/medicines/medicine_box.glb',
-        weight: 1,
-        label: 'Emergency Supply Crates'
-      },
-      {
-        key: 'basement_entrance',
-        url: '/models/city/basement_entrance.glb',
-        weight: 1,
-        label: 'Persian City Bunker Hatch'
-      },
-      {
-        key: 'corpse_hl2',
-        url: '/models/dead%20body/corpse_hl2.glb',
-        weight: 1,
-        label: 'City Atmospheric Props'
-      },
-      {
-        key: 'corpse_mummy',
-        url: '/models/dead%20body/corpse_mummy.glb',
-        weight: 1,
-        label: 'City Atmospheric Props'
-      },
-      {
-        key: 'corpse_zombie',
-        url: '/models/dead%20body/corpse_zombie.glb',
-        weight: 1,
-        label: 'City Atmospheric Props'
-      },
-      {
-        key: 'zombies_pack',
-        url: '/models/zombies/zombies_pack.glb',
-        weight: 2,
-        label: 'Infected Night Horde'
-      },
-      {
-        key: 'zombie_walker',
-        url: '/models/zombies/zombie_walker.glb',
-        weight: 1,
-        label: 'Infected Walker Variant'
-      },
-      {
-        key: 'm4_rifle',
-        url: '/models/gun/m4_fps.glb',
-        weight: 1,
-        bytes: 411500,
-        label: 'M4 FPS Carbine & Arms'
-      },
-      {
-        key: 'animal_deer_lowpoly',
-        url: '/models/animals/animated_low_poly_deer_game_ready.glb',
-        weight: 1,
-        bytes: 118000,
-        label: 'Wild Deer (Animated)'
-      },
-      {
-        key: 'animal_deer_walk',
-        url: '/models/animals/deer_walk.glb',
-        weight: 1,
-        bytes: 200000,
-        label: 'Stag Deer (Animated)'
-      },
-      {
-        key: 'animal_fox_run',
-        url: '/models/animals/fox_run.glb',
-        weight: 1,
-        bytes: 240000,
-        label: 'Red Fox (Animated)'
-      },
-      {
-        key: 'animal_tiger',
-        url: '/models/animals/tiger_13982.glb',
-        weight: 1,
-        bytes: 150000,
-        label: 'Bengal Tiger (Predator)'
-      },
-      {
-        key: 'animal_bear',
-        url: '/models/animals/bear_anim.glb',
-        weight: 1,
-        bytes: 302000,
-        label: 'Grizzly Bear (Predator)'
-      },
-      {
-        key: 'island_d1',
-        url: '/models/city/dae_diorama_-_forest_loner.glb',
-        weight: 1,
-        bytes: 1715000,
-        label: 'Coastal Sanctuary Island (West)'
-      },
-      {
-        key: 'island_d2',
-        url: '/models/city/forest_loner_-_dae.glb',
-        weight: 1,
-        bytes: 1246888,
-        label: 'Coastal Sanctuary Island (East)'
-      },
-      {
-        key: 'island_d3',
-        url: '/models/city/dae2_diorama_-_forest_loner.glb',
-        weight: 1,
-        bytes: 1074480,
-        label: 'Coastal Sanctuary Island (South)'
-      },
-      {
-        key: 'island_girl',
-        url: '/models/hero/low_poly_girl.glb',
-        weight: 1,
-        bytes: 191000,
-        label: 'Island Sanctuary Resident'
-      },
-      {
-        key: 'industrial_map',
-        url: '/models/city/chicken_shoot_gun_-_industrial_map.glb',
-        weight: 2,
-        bytes: 2758000,
-        label: 'Industrial Harbor District'
-      },
-      {
-        key: 'lakeside_map',
-        url: '/models/city/lakeside_-_exterior_scene.glb.glb',
-        weight: 1,
-        bytes: 860262,
-        label: 'Lakeside Exterior'
-      },
-      {
-        key: 'persian_map',
-        url: '/models/city/persian_city.glb',
-        weight: 4,
-        bytes: 8270000,
-        label: 'Persian Desert City'
-      },
-      {
-        key: 'casa_map',
-        url: '/models/city/casa_city_logo.glb',
-        weight: 4,
-        bytes: 7510000,
-        label: 'Casa Coastal Metropolis'
-      },
-      {
-        key: 'bridge_1',
-        url: '/models/city/bridge_road_lowpoly.glb',
-        weight: 1,
-        bytes: 879000,
-        label: 'South Harbor Arch Bridge'
-      },
-      {
-        key: 'bridge_2',
-        url: '/models/city/bridge_road_lowpoly_2.glb',
-        weight: 1,
-        bytes: 1258000,
-        label: 'North Strait Suspension Bridge'
-      }
-    ];
-
-    return await this.assetLoader.loadManifest(manifest, (percent, statusText) => {
+    return await this.assetLoader.loadManifest(BOOT_MANIFEST, (percent, statusText) => {
       this._setLoadingProgress(percent, statusText);
     });
   }
@@ -598,30 +655,142 @@ export class Game {
   }
 
   /**
-   * Construct 3D scene from loaded City and Hero assets.
+   * Construct Safe House & Hero immediately at startup for instant boot (~2.6 MB).
+   * City, vehicles, ocean, NPCs & zombies load lazily in background / on first exit.
    * @param {Map<string, object>} assets
    */
-  setupWorld(assets) {
+  setupBootWorld(assets) {
     const scene = this.sceneManager.getScene();
 
-    // 1. Initialize Safe House Interiors (main SafeHouse + Casa City Cobalt Loft)
-    const homeGLTF = assets.get('home');
-    this.safeHouse = new SafeHouse(scene, homeGLTF, this.renderer.maxAnisotropy, 'main');
+    // 1. Initialize main Safe House interior & FPS M4 viewmodel
+    this.safeHouse = new SafeHouse(scene, assets.get('home'), this.renderer.maxAnisotropy, 'main');
+    this.activeHome = this.safeHouse;
+    this.safeHouse.setActive(true);
+
+    this.weaponSystem = new WeaponSystem(scene, this.camera, this.renderer.maxAnisotropy);
+    this.weaponSystem.init(assets.get('m4_rifle'));
+
+    // 2. Initialize SWAT Hero inside Safe House
+    this.hero = new Hero(scene, assets.get('hero'), this.safeHouse);
+    this.activeZone = 'home';
+    this.sceneManager.setZone('home', this.dayNight.state);
+    this.lighting.setZone('home', this.dayNight.state);
+    this._updateHealthHUD();
+    this._updateMedicineBoxHUD();
+
+    if (this.ui.minimapWrap) {
+      this.ui.minimapWrap.classList.remove('hidden');
+      this.ui.minimapImg?.classList.add('hidden');
+      this.ui.minimapInterior?.classList.remove('hidden');
+      if (this.ui.minimapArrow) {
+        this.ui.minimapArrow.classList.remove('hidden');
+        this.ui.minimapArrow.style.transform = 'translate3d(-50%,-50%,0)';
+      }
+      this.ui.minimapPin?.classList.add('hidden');
+      this.ui.minimapWpPill?.classList.add('hidden');
+      this.ui.minimapWrap.addEventListener('click', () => {
+        if (!this.mapSystem && !this.isDead && !this.isWon) {
+          this._showSurvivalToast(`World Map loading (${this._cityProgress}%)...`, false, 2000);
+        }
+      });
+    }
+
+    if (this.ui.respawnBtn) {
+      this.ui.respawnBtn.addEventListener('click', () => this.respawnPlayer());
+    }
+    if (this.ui.recoverRoadBtn) {
+      this.ui.recoverRoadBtn.addEventListener('pointerdown', (e) => e.stopPropagation());
+      this.ui.recoverRoadBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this.recoverToOpenRoad();
+      });
+    }
+
+    this.assetLoader.dispose();
+
+    // 3. Snap cozy interior camera & lighting onto Hero, compile only Safe House shaders
+    const heroPos = this.hero.getPosition();
+    this.lighting.update(heroPos);
+    this.camera.setInteriorMode(true);
+    this.camera.snapTo(heroPos, this.hero.facingYaw);
+    this._compileZoneOnce('home');
+
+    console.log('[Game] Z-Night Safe House ready. Head to the Exit Door [E] to step into the city.');
+  }
+
+  /**
+   * Download & construct the full City world in background while player is in Safe House
+   * (or complete seamlessly at the door if exited early).
+   */
+  async _ensureCityReady() {
+    if (this._cityReady) return;
+    if (this._cityPromise) return this._cityPromise;
+
+    const report = (pct) => {
+      this._cityProgress = pct;
+      this._cityProgressCb?.(pct);
+    };
+
+    const yieldToFrame = () => {
+      if (typeof document !== 'undefined' && document.hidden) {
+        return new Promise((r) => setTimeout(r, 0));
+      }
+      return new Promise((r) => requestAnimationFrame(r));
+    };
+
+    const bgYield = async () => {
+      await yieldToFrame();
+      // Give mobile Safe House controls/rendering an extra breather while player is still inside Home
+      if (!this._cityProgressCb) {
+        await new Promise((r) => setTimeout(r, 12));
+      }
+    };
+
+    this._cityPromise = (async () => {
+      const assets = await this.assetLoader.loadManifest(
+        CITY_MANIFEST,
+        (pct) => report(Math.min(82, Math.round(pct * 0.82))),
+        bgYield
+      );
+      if (!this.isRunning) return;
+      report(84);
+      await this.setupCityWorld(assets, report, yieldToFrame);
+      this._cityReady = true;
+      report(100);
+    })();
+
+    return this._cityPromise;
+  }
+
+  /**
+   * Construct exterior City, Airport, Expansions, Island, Vehicles, Ocean, NPCs & Minimap
+   * across yielded animation frames while keeping them hidden/suspended until Safe House exit.
+   * @param {Map<string, object>} assets
+   */
+  async setupCityWorld(assets, onProgress, yieldFn) {
+    const nextFrame = yieldFn || (() => new Promise((r) => requestAnimationFrame(r)));
+    const scene = this.sceneManager.getScene();
+
+    // 1. Casa Loft SafeHouse
     const casaHomeGLTF = assets.get('casa_home');
     this.casaSafeHouse = casaHomeGLTF ? new SafeHouse(scene, casaHomeGLTF, this.renderer.maxAnisotropy, 'cobalt') : null;
     this.casaSafeHouse?.setActive(false);
-    this.activeHome = this.safeHouse;
 
-    // 2. Initialize City + adjacent West Airport + South Forest Island into a single unified SpatialBVH
-    const cityGLTF = assets.get('city');
-    this.city = new City(scene, cityGLTF, this.renderer.maxAnisotropy, false);
+    // 2. City + adjacent West Airport (kept hidden until Safe House exit)
+    this.city = new City(scene, assets.get('city'), this.renderer.maxAnisotropy, false);
+    this.city.setActive(false);
     this.airport = new Airport(scene, assets.get('airport'), this.renderer.maxAnisotropy);
+    this.airport.setActive(false);
     this.city.attachExternalEnvironment(
       this.airport.groundMeshes,
       this.airport.obstacleMeshes,
       this.airport.boundingBox,
       false
     );
+    onProgress?.(87);
+    await nextFrame();
+
+    // 3. District Expansions + Forest Island + async BVH build
     this.cityExpansion = new CityExpansion(
       scene,
       {
@@ -635,6 +804,7 @@ export class Game {
       },
       this.renderer.maxAnisotropy
     );
+    this.cityExpansion.setActive(false);
     this.city.attachExternalEnvironment(
       this.cityExpansion.groundMeshes,
       this.cityExpansion.obstacleMeshes,
@@ -644,6 +814,9 @@ export class Game {
     this.city.setExpansionTester((x, z) => this.cityExpansion?.containsPoint({ x, z }) || null);
     const casaBox = this.cityExpansion?._districtBoxes?.casa;
     this.city.casaCenter = casaBox ? { x: casaBox.cx, z: casaBox.cz } : null;
+    onProgress?.(89);
+    await nextFrame();
+
     this.islandManager = new IslandManager(
       scene,
       {
@@ -653,27 +826,38 @@ export class Game {
       },
       this.renderer.maxAnisotropy
     );
+    this.islandManager.setActive(false);
     this.city.attachExternalEnvironment(
       this.islandManager.groundMeshes,
       this.islandManager.obstacleMeshes,
-      this.islandManager.boundingBox
+      this.islandManager.boundingBox,
+      false
     );
+    await this.city.rebuildBVHAsync(nextFrame);
     this.city.setIslandTester((x, z) => Boolean(this.islandManager?.containsPoint({ x, z })));
     this.islandManager.attachResident(assets.get('island_girl'), this.city);
+    this.islandManager.setActive(false);
+    onProgress?.(92);
+    await nextFrame();
 
-    // 3. Extract and scatter abandoned drivable vehicles across the city + Airport Helicopter
+    // 4. Drivable vehicles (cars, bikes, helicopters, planes — suspended until exit)
     this.carManager = new CarManager(scene, this.city, this.renderer.maxAnisotropy);
     this.carManager.init(assets);
+    this.carManager.setSuspended(true);
 
     this.bikeManager = new BikeManager(scene, this.city, this.renderer.maxAnisotropy, this.carManager);
     this.bikeManager.init(assets);
+    this.bikeManager.setSuspended(true);
     this.carManager.setBikeManager(this.bikeManager);
+    onProgress?.(93);
+    await nextFrame();
 
     this.helicopterManager = new HelicopterManager(scene, this.city, this.airport, this.renderer.maxAnisotropy);
     this.helicopterManager.init({
       civilian: assets.get('helicopter'),
       bell: assets.get('helicopter_bell')
     });
+    this.helicopterManager.setSuspended(true);
 
     this.planeManager = new PlaneManager(scene, this.city, this.airport, this.renderer.maxAnisotropy);
     this.planeManager.init({
@@ -681,33 +865,37 @@ export class Game {
       a330: assets.get('plane_a330'),
       n219: assets.get('plane_n219')
     });
+    this.planeManager.setSuspended(true);
+    onProgress?.(94);
+    await nextFrame();
 
-    // 3b. Extract and scatter survival food & medicine pickups across the city
+    // 5. Supplies, Corpses & Night Zombies (suspended until exit)
     this.foodManager = new FoodManager(scene, this.city, this.carManager, this.renderer.maxAnisotropy);
     this.foodManager.init(assets.get('foods'));
     this.foodManager.onCollect((detail) => this._onFoodCollected(detail));
+    this.foodManager.setSuspended(true);
 
     this.medicineManager = new MedicineManager(scene, this.city, this.carManager, this.renderer.maxAnisotropy);
     this.medicineManager.init(assets.get('medicine'));
     this.medicineManager.onCollect((detail) => this._onMedicineCollected(detail));
+    this.medicineManager.setSuspended(true);
 
-    // 3c. Scatter lightweight compressed corpses across streets & beside abandoned vehicles
     this.corpseManager = new CorpseManager(scene, this.city, this.carManager, this.renderer.maxAnisotropy);
     this.corpseManager.init(assets);
+    this.corpseManager.setSuspended(true);
 
-    // 3d. Pre-allocate pooled Night Zombies before shader compilation
     this.zombieManager = new ZombieManager(scene, this.city, this.renderer.maxAnisotropy);
     this.zombieManager.init({
       zombies_pack: assets.get('zombies_pack'),
       zombie_walker: assets.get('zombie_walker')
     });
+    this.zombieManager.setSuspended(true);
+    onProgress?.(96);
+    await nextFrame();
 
-    // 3e. Pre-allocate FPS M4 Carbine viewmodel, tracers & blood bursts
-    this.weaponSystem = new WeaponSystem(scene, this.camera, this.renderer.maxAnisotropy);
-    this.weaponSystem.init(assets.get('m4_rifle'));
-
-    // 3f. Build flush coastal beaches, corner mountains & Ocean AFTER scatter (zero 2nd BVH rebuild)
+    // 6. Coastal Beaches, Ocean & Underground Lab
     this.oceanSystem = new OceanSystem(scene, this.city);
+    this.oceanSystem.setActive(false);
     if (this.oceanSystem.coastalSkirt?.geometry?.boundingBox) {
       this.city.boundingBox.union(this.oceanSystem.coastalSkirt.geometry.boundingBox);
     }
@@ -753,7 +941,6 @@ export class Game {
     if (this.undergroundLab.entranceColliders?.length) {
       this.city._obstacleMeshes.push(...this.undergroundLab.entranceColliders);
     }
-    // Register strait bridges + bunker stairs/colliders into City BVH ONCE
     this.cityExpansion?.attachBridgesToCity?.(this.city);
     this.city.setCoastalHeightSampler((x, z) => (
       this.oceanSystem?.mesh?.visible ? this.oceanSystem.getCoastalGroundY(x, z) : null
@@ -765,8 +952,11 @@ export class Game {
     this.bikeManager?.setOceanSystem(this.oceanSystem);
     this.helicopterManager?.setOceanSystem(this.oceanSystem);
     this.planeManager?.setOceanSystem(this.oceanSystem);
+    this.hero?.setOceanSystem(this.oceanSystem);
+    onProgress?.(98);
+    await nextFrame();
 
-    // 3f-b. Lost Heroine companion (mounted once heroine GLB is provided)
+    // 7. Companion, Wildlife, Mission Boxes, Ships & Minimap
     const heroineGLTF = assets.get('heroine');
     if (heroineGLTF) {
       this.heroineManager = new HeroineManager(
@@ -778,6 +968,7 @@ export class Game {
       );
       this.heroineManager.setOceanSystem(this.oceanSystem);
       this.heroineManager.init(heroineGLTF);
+      this.heroineManager.setSuspended(true);
       this.heroineManager.onRescueDialogue((line) => this._showHeroineDialogue(line));
       if (this.ui.heroineDanceBtn) {
         this.ui.heroineDanceBtn.addEventListener('pointerdown', (e) => e.stopPropagation());
@@ -790,7 +981,6 @@ export class Game {
       }
     }
 
-    // 3f-c. Daytime Wildlife & Predators (Wild Deer, Stag Deer, Red Fox, plus aggressive Bengal Tiger & Grizzly Bear)
     const deerLowpoly = assets.get('animal_deer_lowpoly');
     const deerWalk = assets.get('animal_deer_walk');
     const foxRun = assets.get('animal_fox_run');
@@ -806,6 +996,7 @@ export class Game {
       );
       this.animalManager.setOceanSystem(this.oceanSystem);
       this.animalManager.init({ deerLowpoly, deerWalk, foxRun, tiger, bear });
+      this.animalManager.setSuspended(true);
       this.animalManager.onHarvest((animal) => this._onAnimalHarvested(animal));
     }
 
@@ -813,11 +1004,12 @@ export class Game {
     if (medBoxGLTF) {
       this.medicineBoxMission = new MedicineBoxMission(scene, this.city, this.carManager, this.oceanSystem, this.renderer.maxAnisotropy);
       this.medicineBoxMission.init(medBoxGLTF);
+      this.medicineBoxMission.setSuspended(true);
       this.medicineBoxMission.onCollect = (count, total) => this._onMedicineBoxProgress(count, total);
     }
 
-    // 3g. Moor all 4 coastal vessels + flagship Moskva Helicopter Carrier (with 4 built-in flyable Ka-25 helicopters)
     this.boatManager = new BoatManager(scene, this.city, assets, this.oceanSystem);
+    this.boatManager.setSuspended(true);
     if (this.boatManager?.carrierBoat) {
       this.city.setDynamicSurfaceSampler(this.boatManager.sampleCarrierDeckBound);
       if (this.helicopterManager) {
@@ -827,37 +1019,13 @@ export class Game {
             carrier: this.boatManager.carrierBoat
           });
         }
+        this.helicopterManager.setSuspended(true);
         this.boatManager.setCarrierSyncCallback((carrier, sampleDeckFn) => {
           this.helicopterManager.syncCarrierDeck(carrier, sampleDeckFn);
         });
       }
     }
 
-    // Pre-compile city, vehicle, helicopter, airplanes, boats, ocean, food, corpse, zombie, heroine, medicine & active weapon shaders once during load
-    this.weaponSystem.setShaderWarmup(true);
-    this.medicineManager.setShaderWarmup(true);
-    this.medicineBoxMission?.setShaderWarmup(true);
-    this.undergroundLab?.setActiveStage('all');
-    this.undergroundLab?.setEntranceVisible(true);
-    this.heroineManager?.setShaderWarmup(true);
-    this.animalManager?.setShaderWarmup(true);
-    if (this.helicopterManager) this.helicopterManager.setShaderWarmup(true);
-    if (this.planeManager) this.planeManager.setShaderWarmup(true);
-    if (this.boatManager) this.boatManager.setShaderWarmup(true);
-    if (this.oceanSystem) this.oceanSystem.setActive(true);
-    this.renderer.instance.compile(scene, this.camera.instance);
-    this.weaponSystem.setShaderWarmup(false);
-    this.medicineManager.setShaderWarmup(false);
-    this.medicineBoxMission?.setShaderWarmup(false);
-    this.undergroundLab?.setActiveStage(null);
-    this.undergroundLab?.setEntranceVisible(false);
-    this.heroineManager?.setShaderWarmup(false);
-    this.animalManager?.setShaderWarmup(false);
-    if (this.helicopterManager) this.helicopterManager.setShaderWarmup(false);
-    if (this.planeManager) this.planeManager.setShaderWarmup(false);
-    if (this.boatManager) this.boatManager.setShaderWarmup(false);
-
-    // 3h. Initialize lightweight road-only Minimap & Click-to-Mark World Map
     this.mapSystem = new MapSystem({
       city: this.city,
       airport: this.airport,
@@ -873,57 +1041,70 @@ export class Game {
       if (open && this.isAimMode) this.isAimMode = false;
     });
 
-    // 4. Start inside Safe House first (suspend city, airport, island, ocean, cars, aircraft, boats, foods, medicines, corpses & zombies)
-    this.city.setActive(false);
-    this.airport.setActive(false);
-    this.cityExpansion?.setActive(false);
-    this.islandManager?.setActive(false);
-    if (this.oceanSystem) this.oceanSystem.setActive(false);
-    this.carManager.setSuspended(true);
-    if (this.bikeManager) this.bikeManager.setSuspended(true);
-    if (this.helicopterManager) this.helicopterManager.setSuspended(true);
-    if (this.planeManager) this.planeManager.setSuspended(true);
-    if (this.boatManager) this.boatManager.setSuspended(true);
-    this.foodManager.setSuspended(true);
-    this.medicineManager.setSuspended(true);
-    this.medicineBoxMission?.setSuspended(true);
-    this.corpseManager.setSuspended(true);
-    this.zombieManager.setSuspended(true);
-    this.animalManager?.setSuspended(true);
-    this.heroineManager?.setSuspended(true);
-    this.safeHouse.setActive(true);
-    this.activeZone = 'home';
-    this.sceneManager.setZone('home', this.dayNight.state);
-    this.lighting.setZone('home', this.dayNight.state);
+    // Release startup-only world mesh lists once MapSystem & BVHs are built
+    this.city._groundMeshes.length = 0;
+    this.city._obstacleMeshes.length = 0;
+    if (this.cityExpansion) this.cityExpansion.casaStreetMeshes.length = 0;
+
+    this._vehicleManagers = [
+      this.carManager,
+      this.bikeManager,
+      this.helicopterManager,
+      this.planeManager,
+      this.boatManager
+    ];
+    this.undergroundLab?.setActiveStage(null);
+    this.undergroundLab?.setEntranceVisible(false);
     this._updateFoodHUD();
-    this._updateHealthHUD();
-
-    if (this.ui.respawnBtn) {
-      this.ui.respawnBtn.addEventListener('click', () => this.respawnPlayer());
-    }
-    if (this.ui.recoverRoadBtn) {
-      this.ui.recoverRoadBtn.addEventListener('pointerdown', (e) => e.stopPropagation());
-      this.ui.recoverRoadBtn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        this.recoverToOpenRoad();
-      });
-    }
-
-    // 5. Initialize SWAT Hero inside Safe House
-    const heroGLTF = assets.get('hero');
-    this.hero = new Hero(scene, heroGLTF, this.safeHouse);
-    this.hero.setOceanSystem(this.oceanSystem);
-
-    // Release loader cache wrapper once entities are mounted
+    this._updateMedicineBoxHUD();
     this.assetLoader.dispose();
+    onProgress?.(99);
+    await nextFrame();
+    console.log('[Game] City world preloaded in background.');
+  }
 
-    // 6. Snap cozy interior camera & lighting onto Hero inside Safe House
-    const heroPos = this.hero.getPosition();
-    this.lighting.update(heroPos);
-    this.camera.setInteriorMode(true);
-    this.camera.snapTo(heroPos, this.hero.facingYaw);
+  _updateDistrictCulling(pos, force = false) {
+    if (!pos) return;
+    const dx = pos.x - this._cullLastX;
+    const dz = pos.z - this._cullLastZ;
+    if (!force && dx * dx + dz * dz < 144) return;
+    this._cullLastX = pos.x;
+    this._cullLastZ = pos.z;
+    const maxDist = MobileControls.isMobileScreen() ? 560 : 780;
+    this.cityExpansion?.updateVisibility(pos, maxDist);
+    this.islandManager?.updateVisibility(pos, maxDist);
+  }
 
-    console.log('[Game] Z-Night Safe House ready. Head to the Exit Door [E] to step into the city.');
+  _compileZoneOnce(zone) {
+    if (this._compiledZones.has(zone)) return;
+    this._compiledZones.add(zone);
+    const scene = this.sceneManager.getScene();
+    if (zone === 'home') {
+      this.weaponSystem?.setShaderWarmup(true);
+      this.renderer.instance.compile(scene, this.camera.instance);
+      this.weaponSystem?.setShaderWarmup(false);
+    } else if (zone === 'city') {
+      this.weaponSystem?.setShaderWarmup(true);
+      this.medicineManager?.setShaderWarmup(true);
+      this.medicineBoxMission?.setShaderWarmup(true);
+      this.heroineManager?.setShaderWarmup(true);
+      this.animalManager?.setShaderWarmup(true);
+      this.helicopterManager?.setShaderWarmup(true);
+      this.planeManager?.setShaderWarmup(true);
+      this.boatManager?.setShaderWarmup(true);
+      this.renderer.instance.compile(scene, this.camera.instance);
+      this.weaponSystem?.setShaderWarmup(false);
+      this.medicineManager?.setShaderWarmup(false);
+      this.medicineBoxMission?.setShaderWarmup(false);
+      for (const b of this.medicineBoxMission?.boxes || []) b.group.visible = !b.collected;
+      this.heroineManager?.setShaderWarmup(false);
+      this.animalManager?.setShaderWarmup(false);
+      this.helicopterManager?.setShaderWarmup(false);
+      this.planeManager?.setShaderWarmup(false);
+      this.boatManager?.setShaderWarmup(false);
+    } else {
+      this.renderer.instance.compile(scene, this.camera.instance);
+    }
   }
 
   /**
@@ -951,11 +1132,31 @@ export class Game {
     if (fadeEl) {
       fadeEl.dataset.label = loadingBasementAssets
         ? 'LOADING BASEMENT...'
-        : (targetZone === 'city' ? 'LOADING CITY...' : 'LOADING...');
+        : (targetZone === 'city'
+          ? (this._cityReady ? 'LOADING CITY...' : `LOADING CITY ${this._cityProgress}%...`)
+          : 'LOADING...');
       fadeEl.classList.add('active', 'loading');
     }
 
+    const startDelay = (targetZone === 'city' && !this._cityReady) ? 0 : 240;
     setTimeout(async () => {
+      if (targetZone === 'city' && !this._cityReady) {
+        this._cityProgressCb = (pct) => {
+          if (fadeEl) fadeEl.dataset.label = `LOADING CITY ${pct}%...`;
+        };
+        try {
+          await this._ensureCityReady();
+        } catch (error) {
+          this._cityProgressCb = null;
+          console.error('[Game] Failed to load city assets:', error);
+          this._cityPromise = null;
+          this._showSurvivalToast('City failed to load. Try exiting again.', true, 3000);
+          if (fadeEl) fadeEl.classList.remove('active', 'loading');
+          this.isTransitioning = false;
+          return;
+        }
+        this._cityProgressCb = null;
+      }
       if (targetZone === 'basement' && this.undergroundLab) {
         try {
           const roomsPromise = this.undergroundLab.ensureBasementRoomsLoaded();
@@ -1018,6 +1219,8 @@ export class Game {
         this.camera.setInteriorMode(false);
         this.camera.snapTo(spawn, yaw);
         this.lighting.update(spawn);
+        this._compileZoneOnce('city');
+        this._updateDistrictCulling(spawn, true);
       } else {
         const isBasement = targetZone === 'basement' && this.undergroundLab;
         const isLab = targetZone === 'lab' && this.undergroundLab;
@@ -1078,6 +1281,7 @@ export class Game {
         this.camera.setInteriorMode(true);
         this.camera.snapTo(indoorEntry, entryYaw);
         this.lighting.update(indoorEntry);
+        this._compileZoneOnce(this.activeZone);
       }
 
       this._updatePromptHUD(null, '', '');
@@ -1103,8 +1307,16 @@ export class Game {
             this.ui.loadingScreen.style.display = 'none';
           }
         }, 850);
-      }, 350);
+      }, 60);
     }
+    this._cityStartTimer = setTimeout(() => {
+      if (this.isRunning && !this._cityReady) {
+        this._ensureCityReady().catch((err) => {
+          console.warn('[Game] Background city preload paused:', err?.message || err);
+          this._cityPromise = null;
+        });
+      }
+    }, 160);
 
     this.animationFrameId = requestAnimationFrame(this.tick);
   }
@@ -1126,14 +1338,14 @@ export class Game {
     // Pause 3D simulation & WebGL rendering cleanly when Interactive Full Map modal is open
     if (this.mapSystem?.isOpen) {
       const av = this.carManager?.activeCar || this.bikeManager?.activeBike || this.helicopterManager?.activeHeli || this.planeManager?.activePlane || this.boatManager?.activeBoat;
-      this.mapSystem.update({
-        focusPos: av ? av.group.position : this.hero?.getPosition(),
-        cameraYaw: this.camera?.yaw ?? 0,
-        entityYaw: av ? (av.yaw ?? av.group.rotation.y) : (this.hero?.facingYaw ?? 0),
-        speed: av?.speed ?? 0,
-        activeZone: this.activeZone,
-        isDead: this.isDead
-      });
+      const mCtx = this._mapUpdateCtx;
+      mCtx.focusPos = av ? av.group.position : this.hero?.getPosition();
+      mCtx.cameraYaw = this.camera?.yaw ?? 0;
+      mCtx.entityYaw = av ? (av.yaw ?? av.group.rotation.y) : (this.hero?.facingYaw ?? 0);
+      mCtx.speed = av?.speed ?? 0;
+      mCtx.activeZone = this.activeZone;
+      mCtx.isDead = this.isDead;
+      this.mapSystem.update(mCtx);
       this.input?.endFrame();
       return;
     }
@@ -1317,7 +1529,7 @@ export class Game {
     } else if (!this.isDead && !this.isWon) {
       this.undergroundLab?.updateExterior(dt);
       if (this.carManager && this.hero) {
-        const managers = [this.carManager, this.bikeManager, this.helicopterManager, this.planeManager, this.boatManager];
+        const managers = this._vehicleManagers;
         const activeMgr = inBikeBeforeTick ? this.bikeManager
           : inHeliBeforeTick ? this.helicopterManager
             : inPlaneBeforeTick ? this.planeManager
@@ -1554,20 +1766,19 @@ export class Game {
           (activeHeli && activeHeli.agl < 2.2 ? activeHeli : null) ||
           (activePlane && activePlane.agl < 2.2 ? activePlane : null);
         const lowVehicle = activeCar || activeBike || lowAir;
-        this.zombieManager.update(dt, {
-          heroPos: this.hero.getPosition(),
-          heroMoving: this.hero.isMoving,
-          heroSprinting: this.hero.currentSpeed > 3.2,
-          inVehicle: inVehicleNow,
-          inBike: Boolean(activeBike),
-          carPos: lowVehicle ? lowVehicle.group.position : null,
-          carSpeed: lowVehicle ? (lowVehicle.speed || 0) : 0,
-          carYaw: lowVehicle ? (lowVehicle.yaw || 0) : 0,
-          carRadius: lowVehicle ? (lowVehicle.radius || 1.05) : 1.05,
-          isNight: atmo.isNight,
-          nightFactor: atmo.nightFactor,
-          onAttackHero: (dmg) => this._damageHero(dmg)
-        });
+        const zCtx = this._zombieUpdateCtx;
+        zCtx.heroPos = this.hero.getPosition();
+        zCtx.heroMoving = this.hero.isMoving;
+        zCtx.heroSprinting = this.hero.currentSpeed > 3.2;
+        zCtx.inVehicle = inVehicleNow;
+        zCtx.inBike = Boolean(activeBike);
+        zCtx.carPos = lowVehicle ? lowVehicle.group.position : null;
+        zCtx.carSpeed = lowVehicle ? (lowVehicle.speed || 0) : 0;
+        zCtx.carYaw = lowVehicle ? (lowVehicle.yaw || 0) : 0;
+        zCtx.carRadius = lowVehicle ? (lowVehicle.radius || 1.05) : 1.05;
+        zCtx.isNight = atmo.isNight;
+        zCtx.nightFactor = atmo.nightFactor;
+        this.zombieManager.update(dt, zCtx);
       }
       if (this.animalManager && !this.isDead && this.hero) {
         const aCtx = this._animalUpdateCtx;
@@ -1576,7 +1787,6 @@ export class Game {
         aCtx.isNight = Boolean(atmo.isNight);
         aCtx.activeVehicle = activeCar || (activeHeli?.agl < 2.2 ? activeHeli : null) || (activePlane?.agl < 2.2 ? activePlane : null) || activeBoat;
         aCtx.activeBike = activeBike;
-        aCtx.onAttackHero = (dmg, predator) => this._damageHero(dmg, false, predator?.cfg?.deathTitle || 'MAULED IN THE WILD', 'predator');
         this.animalManager.update(dt, aCtx);
       }
     }
@@ -1587,21 +1797,21 @@ export class Game {
     const weaponAnimalManager = this.activeZone === 'city' ? this.animalManager : null;
     if (this.weaponSystem) {
       this.weaponSystem.setEquipped(m4ActiveNow);
-      this.weaponSystem.update(dt, {
-        hero: this.hero,
-        world: activeWorld,
-        zombieManager: weaponZombieManager,
-        animalManager: weaponAnimalManager,
-        firePressed: m4ActiveNow && fireNow,
-        reloadPressed: m4ActiveNow && reloadNow,
-        isNight: atmo.isNight,
-        onHitFeedback: (fb) => this._onWeaponHit(fb)
-      });
+      const wCtx = this._weaponUpdateCtx;
+      wCtx.hero = this.hero;
+      wCtx.world = activeWorld;
+      wCtx.zombieManager = weaponZombieManager;
+      wCtx.animalManager = weaponAnimalManager;
+      wCtx.firePressed = m4ActiveNow && fireNow;
+      wCtx.reloadPressed = m4ActiveNow && reloadNow;
+      wCtx.isNight = atmo.isNight;
+      this.weaponSystem.update(dt, wCtx);
     }
 
     if (focusPos) this.lighting.update(focusPos);
-    if (this.activeZone === 'city' && this.oceanSystem) {
-      this.oceanSystem.update(dt, this.camera.instance.position, atmo);
+    if (this.activeZone === 'city' && focusPos) {
+      this._updateDistrictCulling(focusPos, false);
+      if (this.oceanSystem) this.oceanSystem.update(dt, this.camera.instance.position, atmo);
     }
 
     // Subtle water-splash vignette only if camera eye dips beneath waves (Hero swims safely, never drowns)
@@ -1624,18 +1834,16 @@ export class Game {
 
     // 6. Update Debug UI stats, Health/Food/Weapon HUDs, Radar Minimap & World Clock
     if (this.mapSystem) {
-      const entityYaw = activeVehicle
+      const mCtx = this._mapUpdateCtx;
+      mCtx.focusPos = focusPos;
+      mCtx.cameraYaw = this.camera ? this.camera.yaw : 0;
+      mCtx.entityYaw = activeVehicle
         ? (activeVehicle.yaw ?? activeVehicle.group.rotation.y)
         : (this.hero ? this.hero.facingYaw : 0);
-      const activeSpeed = activeVehicle ? (activeVehicle.speed ?? 0) : (this.hero?.currentSpeed ?? 0);
-      this.mapSystem.update({
-        focusPos,
-        cameraYaw: this.camera ? this.camera.yaw : 0,
-        entityYaw,
-        speed: activeSpeed,
-        activeZone: this.activeZone,
-        isDead: this.isDead
-      });
+      mCtx.speed = activeVehicle ? (activeVehicle.speed ?? 0) : (this.hero?.currentSpeed ?? 0);
+      mCtx.activeZone = this.activeZone;
+      mCtx.isDead = this.isDead;
+      this.mapSystem.update(mCtx);
     }
     this._updateFoodHUD();
     this._updateHealthHUD();
@@ -1649,13 +1857,6 @@ export class Game {
       weaponAnimalManager
     );
     if (this.input) this.input.endFrame();
-  }
-
-  /**
-   * Public helper for future Zombie Spawner & AI modules to query night danger state.
-   */
-  getZombieSpawnContext() {
-    return this.dayNight ? this.dayNight.getZombieThreatState(this.activeZone) : null;
   }
 
   _handleTimePhaseChange(phase) {
@@ -1834,37 +2035,6 @@ export class Game {
       'Both zombies defeated & both girls saved! Mission Complete — free roam continues!',
       'MISSION COMPLETE'
     );
-  }
-
-  _triggerVictory() {
-    if (this.isWon || this.isDead) return;
-    this.isWon = true;
-    this.isAimMode = false;
-    if (this.heroineManager) {
-      this.heroineManager.state = 'FOLLOWING';
-    }
-    this._updateMedicineBoxHUD();
-    if (this.weaponSystem?._audioCtx) {
-      this.weaponSystem._playTone('sine', 523, 1046, 0.25, 0.075);
-    }
-    this._showHeroineDialogue('All 4 antidote boxes delivered! Cure ready — everyone is saved!', 'MISSION COMPLETE');
-    if (this.ui.gameoverKicker) {
-      this.ui.gameoverKicker.textContent = 'MISSION ACCOMPLISHED // HEROINE SAVED';
-    }
-    if (this.ui.gameoverTitle) {
-      this.ui.gameoverTitle.textContent = 'YOU WON Z-NIGHT!';
-    }
-    if (this.ui.gameoverStats && this.dayNight) {
-      const d = this.dayNight.state.dayCount;
-      this.ui.gameoverStats.textContent = `4/4 Antidote Boxes • ${d} ${d === 1 ? 'Day' : 'Days'}`;
-    }
-    if (this.ui.respawnBtn) {
-      this.ui.respawnBtn.innerHTML = 'Play Again <kbd>R</kbd>';
-    }
-    if (this.ui.gameoverOverlay) {
-      this.ui.gameoverOverlay.classList.add('victory');
-      this.ui.gameoverOverlay.classList.remove('hidden');
-    }
   }
 
   respawnPlayer() {
@@ -2067,7 +2237,7 @@ export class Game {
   }
 
   _updateMedicineBoxHUD() {
-    if (!this.medicineBoxMission || !this.ui.medboxHud) return;
+    if (!this.ui.medboxHud) return;
     const show = !this.isDead;
     if (this._hudCache.medboxVisible !== show) {
       this._hudCache.medboxVisible = show;
@@ -2075,8 +2245,8 @@ export class Game {
     }
     if (!show) return;
 
-    const count = this.medicineBoxMission.collectedCount;
-    const total = this.medicineBoxMission.totalBoxes;
+    const count = this.medicineBoxMission ? this.medicineBoxMission.collectedCount : 0;
+    const total = this.medicineBoxMission ? this.medicineBoxMission.totalBoxes : 4;
     const state = (count >= total || this.prisonMissionDone) ? 'COMPLETE' : 'SEARCHING';
     if (this._hudCache.medboxState !== state) {
       this._hudCache.medboxState = state;
@@ -2179,7 +2349,11 @@ export class Game {
     }
     // [M] Toggle Interactive World Map & Waypoint Marker UI
     if (event.code === 'KeyM' && !this.isDead && !this.isWon) {
-      this.mapSystem?.toggle();
+      if (this.mapSystem) {
+        this.mapSystem.toggle();
+      } else {
+        this._showSurvivalToast(`World Map loading (${this._cityProgress}%)...`, false, 2000);
+      }
     }
     if (event.code === 'Escape' && this.mapSystem?.isOpen) {
       event.preventDefault();
@@ -2278,6 +2452,8 @@ export class Game {
    */
   dispose() {
     this.isRunning = false;
+    clearTimeout(this._cityStartTimer);
+    this._cityProgressCb = null;
     if (this.animationFrameId) {
       cancelAnimationFrame(this.animationFrameId);
     }

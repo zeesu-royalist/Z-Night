@@ -168,27 +168,41 @@ export class AssetLoader {
         }
 
         const reader = res.body.getReader();
-        const chunks = [];
+        let merged = headerLen > 0 ? new Uint8Array(headerLen) : null;
+        const chunks = merged ? null : [];
         let received = 0;
 
         while (true) {
           const { done, value } = await reader.read();
           if (done) break;
           bumpStallTimer();
-          chunks.push(value);
+          if (merged && received + value.byteLength <= merged.byteLength) {
+            merged.set(value, received);
+          } else {
+            if (merged) {
+              const prev = merged.subarray(0, received);
+              merged = null;
+              chunks.push(prev);
+            }
+            chunks.push(value);
+          }
           received += value.byteLength;
           if (expectedTotal > 0 && onProgress) {
             onProgress(Math.min(99, Math.round((received / expectedTotal) * 100)));
           }
         }
 
-        const merged = new Uint8Array(received);
+        if (merged) {
+          return received === merged.byteLength ? merged.buffer : merged.slice(0, received).buffer;
+        }
+        const out = new Uint8Array(received);
         let offset = 0;
         for (let i = 0; i < chunks.length; i++) {
-          merged.set(chunks[i], offset);
+          out.set(chunks[i], offset);
           offset += chunks[i].byteLength;
         }
-        return merged.buffer;
+        chunks.length = 0;
+        return out.buffer;
       } catch (err) {
         lastError = err;
         console.warn(`[AssetLoader] Attempt ${attempt + 1}/${maxRetries} failed for "${url}":`, err?.message || err);
@@ -210,21 +224,24 @@ export class AssetLoader {
    * @param {number} [estimatedBytes=0]
    * @returns {Promise<object>}
    */
-  async loadGLTF(url, onProgress, estimatedBytes = 0) {
+  async loadGLTF(url, onProgress, estimatedBytes = 0, cacheResult = true) {
     if (this.cache.has(url)) {
       if (onProgress) onProgress(100);
       return this.cache.get(url);
     }
 
-    const buffer = await this._fetchBufferWithRetry(url, onProgress, estimatedBytes);
+    let buffer = await this._fetchBufferWithRetry(url, onProgress, estimatedBytes);
     const resourcePath = url.slice(0, url.lastIndexOf('/') + 1);
 
     return new Promise((resolve, reject) => {
+      const bufRef = buffer;
+      buffer = null;
       this.gltfLoader.parse(
-        buffer,
+        bufRef,
         resourcePath,
         (gltf) => {
-          this.cache.set(url, gltf);
+          this._optimizeForMobile(gltf, url);
+          if (cacheResult) this.cache.set(url, gltf);
           if (onProgress) onProgress(100);
           resolve(gltf);
         },
@@ -236,13 +253,65 @@ export class AssetLoader {
     });
   }
 
+  _optimizeForMobile(gltf, url) {
+    const isMobile = typeof window !== 'undefined' && (window.matchMedia?.('(pointer: coarse)')?.matches || navigator.maxTouchPoints > 0);
+    if (!isMobile || !gltf?.scene || url.includes('m4_fps')) return;
+
+    const texLimits = new Map();
+    const markTex = (tex, limit) => {
+      if (!tex?.image) return;
+      const prev = texLimits.get(tex) || 0;
+      if (limit > prev) texLimits.set(tex, limit);
+    };
+
+    gltf.scene.traverse((node) => {
+      if (!node.isMesh || !node.material) return;
+      const mats = Array.isArray(node.material) ? node.material : [node.material];
+      for (let i = 0; i < mats.length; i++) {
+        const m = mats[i];
+        if (!m) continue;
+        markTex(m.map, 512);
+        markTex(m.emissiveMap, 512);
+        markTex(m.alphaMap, 512);
+        markTex(m.normalMap, 256);
+        markTex(m.roughnessMap, 256);
+        markTex(m.metalnessMap, 256);
+        markTex(m.aoMap, 256);
+        markTex(m.bumpMap, 256);
+      }
+    });
+
+    for (const [tex, maxDim] of texLimits) {
+      const img = tex.image;
+      const w = img?.width || img?.naturalWidth || 0;
+      const h = img?.height || img?.naturalHeight || 0;
+      if (w <= maxDim && h <= maxDim) continue;
+      if (!w || !h || typeof document === 'undefined') continue;
+
+      const scale = maxDim / Math.max(w, h);
+      const nw = Math.max(16, Math.round(w * scale));
+      const nh = Math.max(16, Math.round(h * scale));
+      const cvs = document.createElement('canvas');
+      cvs.width = nw;
+      cvs.height = nh;
+      const ctx = cvs.getContext('2d');
+      if (!ctx) continue;
+      ctx.drawImage(img, 0, 0, nw, nh);
+      tex.image = cvs;
+      tex.needsUpdate = true;
+      if (typeof img.close === 'function') {
+        try { img.close(); } catch { /* ignore */ }
+      }
+    }
+  }
+
   /**
    * Load multiple assets with unified weighted progress reporting.
    * @param {Array<{ key: string, url: string, fallbackUrl?: string, weight?: number, bytes?: number, label?: string }>} manifest
    * @param {Function} [onProgress]
    * @returns {Promise<Map<string, object>>}
    */
-  async loadManifest(manifest, onProgress) {
+  async loadManifest(manifest, onProgress, yieldBetweenFn = null) {
     const results = new Map();
     const progressMap = new Map();
     const totalWeight = manifest.reduce((acc, item) => acc + (item.weight || 1), 0);
@@ -262,9 +331,11 @@ export class AssetLoader {
     }
     emitProgress('Initializing asset loader...');
 
-    // Stream compressed GLBs with 4 balanced workers (largest first) to prevent CDN socket starvation
+    // Stream compressed GLBs cleanly; serialize parse on mobile to halve peak JS/WebGL heap spikes
+    const isMobile = typeof window !== 'undefined' && (window.matchMedia?.('(pointer: coarse)')?.matches || navigator.maxTouchPoints > 0);
+    const maxWorkers = isMobile ? 1 : 4;
     const queue = [...manifest].sort((a, b) => (b.weight || 1) - (a.weight || 1));
-    const workerCount = Math.min(4, queue.length);
+    const workerCount = Math.min(maxWorkers, queue.length);
     const runWorker = async () => {
       while (queue.length > 0) {
         const item = queue.shift();
@@ -279,9 +350,11 @@ export class AssetLoader {
               progressMap.set(item.key, pct);
               emitProgress(`Loading ${label} (${pct}%)...`);
             },
-            estBytes
+            estBytes,
+            false
           );
           results.set(item.key, gltf);
+          if (yieldBetweenFn) await yieldBetweenFn();
         } catch (err) {
           if (!item.fallbackUrl) throw err;
           console.warn(`[AssetLoader] Primary URL "${item.url}" failed, trying fallback...`);
@@ -291,9 +364,11 @@ export class AssetLoader {
               progressMap.set(item.key, pct);
               emitProgress(`Loading ${label} (${pct}%)...`);
             },
-            estBytes
+            estBytes,
+            false
           );
           results.set(item.key, gltf);
+          if (yieldBetweenFn) await yieldBetweenFn();
         }
       }
     };

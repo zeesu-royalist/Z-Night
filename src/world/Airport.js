@@ -38,8 +38,6 @@ export class Airport {
 
     this._disposables = [];
     this._helipads = [];
-    this._parkingSpots = [];
-    this._runway = null;
     this._towerBeaconMat = null;
     this._beaconPhase = 0;
 
@@ -278,24 +276,6 @@ export class Airport {
         radius: 2.95
       });
     }
-
-    // Store structured Runway & Apron parking anchors for future Helicopter & Plane phases
-    const runwayX = airportBounds.min.x + (airportBounds.max.x - airportBounds.min.x) * 0.28;
-    const lenZ = airportBounds.max.z - airportBounds.min.z;
-    this._runway = {
-      start: new THREE.Vector3(runwayX, TARGET_GROUND_Y, airportBounds.min.z + 10),
-      end: new THREE.Vector3(runwayX, TARGET_GROUND_Y, airportBounds.max.z - 10),
-      center: new THREE.Vector3(runwayX, TARGET_GROUND_Y, AIRPORT_CENTER_Z),
-      headingYaw: 0,
-      length: Math.max(80, lenZ - 20),
-      width: 14,
-      groundY: TARGET_GROUND_Y
-    };
-
-    this._parkingSpots = [
-      { id: 'stand_1', position: new THREE.Vector3(padX - 8, TARGET_GROUND_Y, AIRPORT_CENTER_Z - 48), yaw: Math.PI / 2 },
-      { id: 'stand_2', position: new THREE.Vector3(padX - 8, TARGET_GROUND_Y, AIRPORT_CENTER_Z + 48), yaw: Math.PI / 2 }
-    ];
   }
 
   _buildTowerBeacon(airportBounds) {
@@ -344,14 +324,6 @@ export class Airport {
 
   getHelipadAnchors() {
     return this._helipads;
-  }
-
-  getRunwayAnchor() {
-    return this._runway;
-  }
-
-  getParkingAnchors() {
-    return this._parkingSpots;
   }
 
   dispose() {

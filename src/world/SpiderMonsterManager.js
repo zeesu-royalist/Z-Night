@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { clone as skeletonClone } from 'three/examples/jsm/utils/SkeletonUtils.js';
 
 const MODEL_URL = '/models/zombies/spider_monster.glb';
-const MODEL_BYTES = 8_110_848;
+const MODEL_BYTES = 2_640_000;
 const MONSTER_COUNT = 1;
 const MONSTER_MAX_HP = 3_000;
 const TARGET_HEIGHT = 0.72;

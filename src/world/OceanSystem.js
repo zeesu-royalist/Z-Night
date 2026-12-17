@@ -275,7 +275,7 @@ function buildCoastalEnvironment(city, seaLevel) {
 
   const groundY = new Float32Array(total);
   const hasGround = new Uint8Array(total);
-  const hasObstacle = new Uint8Array(total);
+  let hasObstacle = new Uint8Array(total);
   const isIslandCell = new Uint8Array(total);
 
   for (let iz = 0; iz < nz; iz++) {
@@ -298,7 +298,7 @@ function buildCoastalEnvironment(city, seaLevel) {
 
   // BFS flood-fill from outer frame isolates open sea vs enclosed inner city yards
   const isSea = new Uint8Array(total);
-  const bfsQueue = new Int32Array(total);
+  let bfsQueue = new Int32Array(total);
   let head = 0;
   let tail = 0;
   const pushSea = (idx) => {
@@ -325,11 +325,14 @@ function buildCoastalEnvironment(city, seaLevel) {
     if (cz + 1 < nz) pushSea(cur + nx);
   }
 
+  hasObstacle = null;
+  bfsQueue = null;
+
   // Identify ALL enclosed interior missing-ground city cells (!isSea && !hasGround)
   // including gaps under trees/awnings/curbs, and diffuse their floor elevations smoothly
   const isHole = new Uint8Array(total);
-  const holeY = new Float32Array(total);
-  const holeHasY = new Uint8Array(total);
+  let holeY = new Float32Array(total);
+  let holeHasY = new Uint8Array(total);
   for (let i = 0; i < total; i++) {
     if (hasGround[i]) {
       holeY[i] = groundY[i];
@@ -338,7 +341,8 @@ function buildCoastalEnvironment(city, seaLevel) {
       isHole[i] = 1;
     }
   }
-  for (let pass = 0; pass < 24; pass++) {
+  for (let pass = 0; pass < 12; pass++) {
+    let changed = false;
     for (let iz = 1; iz < nz - 1; iz++) {
       for (let ix = 1; ix < nx - 1; ix++) {
         const i = iz * nx + ix;
@@ -352,15 +356,17 @@ function buildCoastalEnvironment(city, seaLevel) {
         if (count > 0) {
           holeY[i] = sum / count;
           holeHasY[i] = 1;
+          changed = true;
         }
       }
     }
+    if (!changed) break;
   }
 
   // Compute true curb-top anchor elevation on land boundary (takes local 3x3 max on road/sidewalk
   // so beach ALWAYS meets the TOP of any sidewalk/retaining curb with zero exposed gap below road!)
-  const rimAnchorY = new Float32Array(total);
-  const cornerScore = new Float32Array(total); // Higher = protruding outer city corner angle
+  let rimAnchorY = new Float32Array(total);
+  let cornerScore = new Float32Array(total); // Higher = protruding outer city corner angle
   for (let iz = 1; iz < nz - 1; iz++) {
     for (let ix = 1; ix < nx - 1; ix++) {
       const i = iz * nx + ix;
@@ -407,8 +413,8 @@ function buildCoastalEnvironment(city, seaLevel) {
   // 2-pass Chamfer Euclidean distance transform propagating exact curb-top anchorY & cornerScore
   const distToLand = new Float32Array(total).fill(1e6);
   const anchorY = new Float32Array(total);
-  const anchorCorner = new Float32Array(total);
-  const anchorIsland = new Uint8Array(total);
+  let anchorCorner = new Float32Array(total);
+  let anchorIsland = new Uint8Array(total);
   for (let i = 0; i < total; i++) {
     if (!isSea[i]) {
       distToLand[i] = 0;
@@ -417,6 +423,7 @@ function buildCoastalEnvironment(city, seaLevel) {
       anchorIsland[i] = isIslandCell[i];
     }
   }
+  cornerScore = null;
 
   const dDiag = step * Math.SQRT2;
   for (let iz = 1; iz < nz - 1; iz++) {
@@ -465,7 +472,7 @@ function buildCoastalEnvironment(city, seaLevel) {
   }
 
   // Smooth anchorY strictly over offshore cells (keeps exact road-edge heights locked flush!)
-  const smoothAnchorY = Float32Array.from(anchorY);
+  let smoothAnchorY = Float32Array.from(anchorY);
   for (let iz = 1; iz < nz - 1; iz++) {
     for (let ix = 1; ix < nx - 1; ix++) {
       const i = iz * nx + ix;
@@ -480,7 +487,7 @@ function buildCoastalEnvironment(city, seaLevel) {
     }
   }
 
-  const rawY = new Float32Array(total).fill(SEA_FLOOR_Y);
+  let rawY = new Float32Array(total).fill(SEA_FLOOR_Y);
   const vertActive = new Uint8Array(total);
   const holeVert = new Uint8Array(total);
   const isAirportEdge = new Uint8Array(total);
@@ -697,6 +704,13 @@ function buildCoastalEnvironment(city, seaLevel) {
   // Smooth ONLY vertices beyond the 4.5m road-hug shoulder so road-edge contact never sags!
   let bufA = Float32Array.from(rawY);
   let bufB = Float32Array.from(rawY);
+  holeY = null;
+  holeHasY = null;
+  rimAnchorY = null;
+  anchorCorner = null;
+  anchorIsland = null;
+  smoothAnchorY = null;
+  rawY = null;
   for (let pass = 0; pass < 2; pass++) {
     for (let iz = 1; iz < nz - 1; iz++) {
       for (let ix = 1; ix < nx - 1; ix++) {
@@ -716,8 +730,9 @@ function buildCoastalEnvironment(city, seaLevel) {
     bufB = tmp;
   }
   const finalY = bufA;
+  bufB = null;
 
-  const vertIndex = new Int32Array(total).fill(-1);
+  let vertIndex = new Int32Array(total).fill(-1);
   const vertGridIdx = [];
   const positions = [];
   const uvs = [];
@@ -963,6 +978,7 @@ function buildCoastalEnvironment(city, seaLevel) {
     mesh.matrixAutoUpdate = false;
     mesh.updateMatrix();
   }
+  vertIndex = null;
 
   // Bake crisp 512x512 (~2m) GPU coast depth & shoreline mask so water never leaks under terrain
   const mapRes = 512;
@@ -1261,10 +1277,6 @@ export class OceanSystem {
     this.scene.add(this.mesh);
   }
 
-  getSeaLevel() {
-    return this.seaLevel;
-  }
-
   getWaveHeight(x, z) {
     return this.seaLevel + sampleWaveOffset(x, z, this.time);
   }
@@ -1369,11 +1381,6 @@ export class OceanSystem {
    */
   getSubmersionDepth(x, y, z) {
     return Math.max(0, this.getWaveHeight(x, z) - y);
-  }
-
-  isWaterPoint(x, z, city = this.city) {
-    const gy = city?.getGroundHeight(x, z, 75);
-    return gy === null || gy < this.seaLevel;
   }
 
   /**

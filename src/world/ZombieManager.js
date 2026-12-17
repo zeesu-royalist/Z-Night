@@ -359,10 +359,6 @@ export class ZombieManager {
     this._shadowMesh.count = 0;
   }
 
-  getActiveCount() {
-    return this._activeCount;
-  }
-
   /**
    * Main per-frame update. Handles smooth dawn retreat, night spawning, sensory AI,
    * distance-adaptive animation LOD, and batched shadow updates.

@@ -68,6 +68,7 @@ export class City {
     const groundMeshes = [];
     const obstacleMeshes = [];
     const tunedMats = new Set();
+    const isMobile = typeof window !== 'undefined' && (window.matchMedia?.('(pointer: coarse)')?.matches || navigator.maxTouchPoints > 0);
     let meshCount = 0;
 
     this.model.traverse((child) => {
@@ -100,7 +101,7 @@ export class City {
         mesh.receiveShadow = true;
         groundMeshes.push(mesh);
       } else {
-        mesh.castShadow = true;
+        mesh.castShadow = !isMobile;
         mesh.receiveShadow = true;
         obstacleMeshes.push(mesh);
       }
@@ -166,6 +167,19 @@ export class City {
     this.groundBVH?.dispose();
     this.obstacleBVH?.dispose();
     this.groundBVH = new SpatialBVH(this._groundMeshes);
+    this.obstacleBVH = new SpatialBVH(this._obstacleMeshes);
+    const buildMs = (performance.now() - t0).toFixed(1);
+    console.log(
+      `[City] BVH rebuilt (${this._groundMeshes.length} ground, ${this._obstacleMeshes.length} obstacles) in ${buildMs}ms`
+    );
+  }
+
+  async rebuildBVHAsync(yieldFn) {
+    const t0 = performance.now();
+    this.groundBVH?.dispose();
+    this.obstacleBVH?.dispose();
+    this.groundBVH = new SpatialBVH(this._groundMeshes);
+    if (yieldFn) await yieldFn();
     this.obstacleBVH = new SpatialBVH(this._obstacleMeshes);
     const buildMs = (performance.now() - t0).toFixed(1);
     console.log(

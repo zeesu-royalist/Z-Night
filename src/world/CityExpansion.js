@@ -553,6 +553,7 @@ export class CityExpansion {
   constructor(scene, assets, maxAnisotropy = 4) {
     this.scene = scene;
     this.maxAnisotropy = maxAnisotropy;
+    this.isMobile = typeof window !== 'undefined' && (window.matchMedia?.('(pointer: coarse)')?.matches || navigator.maxTouchPoints > 0);
 
     this.group = new THREE.Group();
     this.group.name = 'CityExpansionDistricts';
@@ -565,6 +566,8 @@ export class CityExpansion {
     this.bridgeBoundingBox = new THREE.Box3();
     this.boundingBox = new THREE.Box3();
     this._districtBoxes = {};
+    this._districtGroups = [];
+    this._mountGroup = null;
     this._disposables = [];
     this.casaHomeDoor = null;
     this.casaShowcaseCar = null;
@@ -573,21 +576,44 @@ export class CityExpansion {
   }
 
   _init(assets) {
+    const mountIn = (key, fn) => {
+      const grp = new THREE.Group();
+      grp.name = `District_${key}`;
+      this.group.add(grp);
+      this._mountGroup = grp;
+      fn();
+      this._mountGroup = null;
+      grp.updateMatrixWorld(true);
+      const b = new THREE.Box3().setFromObject(grp);
+      if (!b.isEmpty()) {
+        const cx = (b.min.x + b.max.x) * 0.5;
+        const cz = (b.min.z + b.max.z) * 0.5;
+        this._districtGroups.push({
+          key,
+          group: grp,
+          cx,
+          cz,
+          radius: Math.hypot(b.max.x - cx, b.max.z - cz)
+        });
+      }
+    };
     if (assets?.industrial?.scene) {
-      this._mountIndustrial(assets.industrial.scene);
+      mountIn('industrial', () => this._mountIndustrial(assets.industrial.scene));
     }
     if (assets?.lakeside?.scene) {
-      this._mountLakeside(assets.lakeside.scene);
+      mountIn('lakeside', () => this._mountLakeside(assets.lakeside.scene));
     }
     if (assets?.persian?.scene) {
-      this._mountPersianCity(assets.persian.scene);
+      mountIn('persian', () => this._mountPersianCity(assets.persian.scene));
     }
     this._mountStraitBridges(assets?.bridge1?.scene, assets?.bridge2?.scene);
     if (assets?.casa?.scene) {
-      this._mountCasaCity(assets.casa.scene);
-    }
-    if (assets?.casaBugatti?.scene && this.casaHomeDoor) {
-      this._mountCasaShowcaseCar(assets.casaBugatti.scene);
+      mountIn('casa', () => {
+        this._mountCasaCity(assets.casa.scene);
+        if (assets?.casaBugatti?.scene && this.casaHomeDoor) {
+          this._mountCasaShowcaseCar(assets.casaBugatti.scene);
+        }
+      });
     }
     // Natural sandy beach paths connecting districts are built directly into OceanSystem's 2m terrain skirt
     // to eliminate saw-tooth intersections and texture seams.
@@ -1205,7 +1231,7 @@ export class CityExpansion {
     mesh.castShadow = false;
     mesh.matrixAutoUpdate = false;
     mesh.updateMatrix();
-    this.group.add(mesh);
+    (this._mountGroup || this.group).add(mesh);
     this.groundMeshes.push(mesh);
     this._disposables.push(geo);
   }
@@ -1328,12 +1354,12 @@ export class CityExpansion {
 
     const mesh = new THREE.Mesh(mergedGeo, mat);
     mesh.name = `${tag}_${matName || 'part'}`;
-    mesh.castShadow = cls.isShadowCaster;
+    mesh.castShadow = !this.isMobile && cls.isShadowCaster;
     mesh.receiveShadow = true;
     mesh.matrixAutoUpdate = false;
     mesh.updateMatrix();
 
-    this.group.add(mesh);
+    (this._mountGroup || this.group).add(mesh);
     this._disposables.push(mergedGeo);
     if (created) created.push({ mesh, geo: mergedGeo, matName, cls });
     if (cls.isGround) {
@@ -2382,7 +2408,7 @@ export class CityExpansion {
     baseMesh.receiveShadow = true;
     baseMesh.matrixAutoUpdate = false;
     baseMesh.updateMatrix();
-    this.group.add(baseMesh);
+    (this._mountGroup || this.group).add(baseMesh);
     this.groundMeshes.push(baseMesh);
     this._disposables.push(baseGeo);
 
@@ -2458,7 +2484,7 @@ export class CityExpansion {
     door.position.set(-632.96, 1.76, -1110.03);
     door.rotation.y = doorYaw;
     door.traverse((n) => { n.matrixAutoUpdate = false; n.updateMatrix(); });
-    this.group.add(door);
+    (this._mountGroup || this.group).add(door);
     this.casaHomeDoor = {
       x: -632.96,
       z: -1110.03,
@@ -2496,11 +2522,11 @@ export class CityExpansion {
       n.matrixAutoUpdate = false;
       n.updateMatrix();
       if (n.isMesh) {
-        n.castShadow = !n.material?.transparent;
+        n.castShadow = !this.isMobile && !n.material?.transparent;
         n.receiveShadow = true;
       }
     });
-    this.group.add(carScene);
+    (this._mountGroup || this.group).add(carScene);
 
     // 12-triangle proxy collider in obstacleMeshes so BVH skips 87k visual car tris
     const colGeo = new THREE.BoxGeometry(0.70, 0.38, 1.62);
@@ -2549,6 +2575,22 @@ export class CityExpansion {
 
   setActive(visible) {
     this.group.visible = Boolean(visible);
+    if (visible) {
+      for (let i = 0; i < this._districtGroups.length; i++) {
+        this._districtGroups[i].group.visible = true;
+      }
+    }
+  }
+
+  updateVisibility(focusPos, maxDist = 780) {
+    if (!focusPos) return;
+    for (let i = 0; i < this._districtGroups.length; i++) {
+      const d = this._districtGroups[i];
+      const dx = focusPos.x - d.cx;
+      const dz = focusPos.z - d.cz;
+      const r = maxDist + d.radius;
+      d.group.visible = dx * dx + dz * dz <= r * r;
+    }
   }
 
   dispose() {

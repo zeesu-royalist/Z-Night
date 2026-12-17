@@ -12,8 +12,8 @@ export class Lighting {
     const isMobile = typeof window !== 'undefined' && (window.matchMedia?.('(pointer: coarse)')?.matches || navigator.maxTouchPoints > 0);
     this.sunOrbitRadius = 142;
     this.sunOffset = new THREE.Vector3(45, 120, 65);
-    this.shadowDist = isMobile ? 36 : 44;
-    this.shadowMapSize = isMobile ? 1024 : 1536;
+    this.shadowDist = isMobile ? 22 : 44;
+    this.shadowMapSize = isMobile ? 512 : 1536;
     this.shadowTexelSize = (this.shadowDist * 2) / this.shadowMapSize;
     this._snappedTarget = new THREE.Vector3();
     this._sunMoved = false;
@@ -42,7 +42,7 @@ export class Lighting {
     this.sunLight.shadow.camera.bottom = -this.shadowDist;
     this.sunLight.shadow.bias = -0.0003;
     this.sunLight.shadow.normalBias = 0.035;
-    this.sunLight.shadow.radius = 2.2;
+    this.sunLight.shadow.radius = isMobile ? 1.0 : 2.2;
     scene.add(this.sunLight, this.sunLight.target);
   }
 
