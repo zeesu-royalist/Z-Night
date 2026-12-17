@@ -102,7 +102,7 @@ const BOAT_SPECS = [
   }
 ];
 
-// Six curated coastal harbors + Moskva Flagship off South/Airport Harbor Bay
+// Curated coastal harbors (Main City + Casa City west bay + Moskva Flagship)
 const INITIAL_HARBORS = [
   { specIndex: 0, dirX: -0.92, dirZ: 0.38 },
   { specIndex: 1, dirX: -0.52, dirZ: 0.85 },
@@ -110,14 +110,17 @@ const INITIAL_HARBORS = [
   { specIndex: 3, dirX: 0.94, dirZ: -0.34 },
   { specIndex: 0, dirX: 0.25, dirZ: -0.97 },
   { specIndex: 1, dirX: -0.84, dirZ: -0.54 },
-  { specIndex: 4, dirX: 0.28, dirZ: 0.96 }
+  { specIndex: 4, dirX: 0.28, dirZ: 0.96 },
+  { specIndex: 0, casa: true, dirX: -0.48, dirZ: -0.88 },
+  { specIndex: 2, casa: true, dirX: -0.98, dirZ: 0.17 },
+  { specIndex: 1, casa: true, dirX: -0.82, dirZ: 0.57 }
 ];
 
 const COAST_PROBE_DIRS = [
   [1, 0], [-1, 0], [0, 1], [0, -1],
   [0.707, 0.707], [-0.707, 0.707], [0.707, -0.707], [-0.707, -0.707]
 ];
-const COAST_PROBE_RADII = [6.5, 13.0, 20.0];
+const COAST_PROBE_RADII = [6.5, 13.0, 20.0, 32.0];
 const HARBOR_RAY_OFFSETS = [0, 0.42, -0.42];
 const LOD_FAR_SQ = 150 * 150;
 const LOD_NEAR_SQ = 135 * 135;
@@ -283,6 +286,7 @@ export class BoatManager {
     }
 
     const center = this.city?.center || new THREE.Vector3(0, 0, 0);
+    const casaCenter = this.city?.casaCenter || null;
     const box = this.city?.boundingBox;
     const islandHalfExtent = box
       ? Math.max(box.max.x - center.x, center.x - box.min.x, box.max.z - center.z, center.z - box.min.z) * 0.72
@@ -290,14 +294,15 @@ export class BoatManager {
 
     for (let i = 0; i < INITIAL_HARBORS.length; i++) {
       const slot = INITIAL_HARBORS[i];
+      const origin = slot.casa ? casaCenter : center;
       const spec = BOAT_SPECS[slot.specIndex];
-      const tpl = this._templates.get(spec.assetKey);
+      const tpl = origin && this._templates.get(spec.assetKey);
       if (!tpl) continue;
 
       const beamRadius = Math.max(tpl.halfWidth, 1.0);
       const mooring = this._findHarborAlongRay(
-        center.x,
-        center.z,
+        origin.x,
+        origin.z,
         slot.dirX,
         slot.dirZ,
         islandHalfExtent,
@@ -579,7 +584,7 @@ export class BoatManager {
       const dist = Math.hypot(bp.x - hp.x, bp.z - hp.z);
       if (dist < 70.0) continue;
 
-      let score = dist * 0.2;
+      let score = Math.min(dist, 420) * 0.2 - (dist > 600 ? 60 : 0);
       if (b.spec.assetKey === preferKey) score += 85;
       if (b.spec.targetLength < 10) score += 32; // Easier shallow surf boarding right next to sand
 

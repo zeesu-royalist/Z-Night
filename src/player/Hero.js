@@ -26,12 +26,12 @@ const RIDER_POSES = {
   kneeOutRLeg: mkQ(1.36, 0, 0.08),
   gripLUpLeg: mkQ(-1.38, 0.04, 0.16),
   gripRUpLeg: mkQ(-1.38, -0.04, -0.16),
-  handL: mkBasisQ(new THREE.Vector3(0.20, 0.10, 0.97), new THREE.Vector3(0.04, 0.99, -0.10)),
-  handR: mkBasisQ(new THREE.Vector3(0.20, -0.10, -0.97), new THREE.Vector3(-0.04, 0.99, -0.10))
+  handL: mkBasisQ(new THREE.Vector3(0.18, 0.02, 0.98), new THREE.Vector3(0.04, 0.99, -0.02)),
+  handR: mkBasisQ(new THREE.Vector3(0.18, -0.02, -0.98), new THREE.Vector3(-0.04, 0.99, -0.02))
 };
 const IK = {
-  gripL: new THREE.Vector3(0.156, 0.422, 0.078),
-  gripR: new THREE.Vector3(-0.156, 0.422, 0.078),
+  gripL: new THREE.Vector3(0.155, 0.433, 0.068),
+  gripR: new THREE.Vector3(-0.155, 0.433, 0.068),
   poleL: new THREE.Vector3(0.56, -0.82, -0.35).normalize(),
   poleR: new THREE.Vector3(-0.56, -0.82, -0.35).normalize(),
   inv: new THREE.Matrix4(), mat: new THREE.Matrix4(),
@@ -237,6 +237,10 @@ export class Hero {
       lUpLeg: bone('swatLeftUpLeg_059'), lLeg: bone('swatLeftLeg_060'), lFoot: bone('swatLeftFoot_061'),
       rUpLeg: bone('swatRightUpLeg_064'), rLeg: bone('swatRightLeg_065')
     };
+    this._hipsParents = [];
+    for (let p = this._riderBones.hips?.parent; p && p !== this.model; p = p.parent) {
+      this._hipsParents.unshift(p);
+    }
     this._riderState = { tuck: 0, lean: 0, look: 0, accel: 0, plant: 0, idleTime: 0 };
   }
 
@@ -246,6 +250,25 @@ export class Hero {
         const q0 = srcTrack.values.slice(0, 4);
         tracks.push(new THREE.QuaternionKeyframeTrack(srcTrack.name, times2, [...q0, ...q0]));
       }
+    }
+  }
+
+  _addHandGripTracks(addQuatTrack, fingerCurls, thumbAngles) {
+    const handSpecs = [
+      ['Left', -1, [['Index', 24], ['Middle', 20], ['Ring', 28], ['Pinky', 32]], [16, 17, 18]],
+      ['Right', 1, [['Index', 44], ['Middle', 48], ['Ring', 52], ['Pinky', 55]], [40, 41, 42]]
+    ];
+    for (const [side, sz, fingers, thumbs] of handSpecs) {
+      for (const [fn, id] of fingers) {
+        fingerCurls.forEach((c, idx) => {
+          const e = new THREE.Euler(0, 0, sz * c);
+          addQuatTrack(`swat${side}Hand${fn}${idx + 1}_0${id + idx}`, [e, e]);
+        });
+      }
+      thumbAngles.forEach(([rx, ry, rz], idx) => {
+        const e = new THREE.Euler(rx, -sz * ry, sz * rz);
+        addQuatTrack(`swat${side}HandThumb${idx + 1}_0${thumbs[idx]}`, [e, e]);
+      });
     }
   }
 
@@ -272,24 +295,11 @@ export class Hero {
       tracks.push(new THREE.QuaternionKeyframeTrack(`${boneName}.quaternion`, times, values));
     };
 
-    // Tight closed-fist motorcycle grip around both handlebars (curls fingers around grips instead of open hands)
-    const addClosedHandGrip = (side, signZ) => {
-      const fingers = side === 'Left'
-        ? [['Index', 24], ['Middle', 20], ['Ring', 28], ['Pinky', 32]]
-        : [['Index', 44], ['Middle', 48], ['Ring', 52], ['Pinky', 55]];
-      for (const [fName, baseId] of fingers) {
-        addQuatTrack(`swat${side}Hand${fName}1_0${baseId}`, [new THREE.Euler(0, 0, signZ * 0.95), new THREE.Euler(0, 0, signZ * 0.95)]);
-        addQuatTrack(`swat${side}Hand${fName}2_0${baseId + 1}`, [new THREE.Euler(0, 0, signZ * 1.18), new THREE.Euler(0, 0, signZ * 1.18)]);
-        addQuatTrack(`swat${side}Hand${fName}3_0${baseId + 2}`, [new THREE.Euler(0, 0, signZ * 0.88), new THREE.Euler(0, 0, signZ * 0.88)]);
-      }
-      const thumbIds = side === 'Left' ? [16, 17, 18] : [40, 41, 42];
-      const ySgn = side === 'Left' ? 1 : -1;
-      addQuatTrack(`swat${side}HandThumb1_0${thumbIds[0]}`, [new THREE.Euler(0.32, ySgn * 0.20, signZ * 0.45), new THREE.Euler(0.32, ySgn * 0.20, signZ * 0.45)]);
-      addQuatTrack(`swat${side}HandThumb2_0${thumbIds[1]}`, [new THREE.Euler(0.15, ySgn * 0.10, signZ * 0.55), new THREE.Euler(0.15, ySgn * 0.10, signZ * 0.55)]);
-      addQuatTrack(`swat${side}HandThumb3_0${thumbIds[2]}`, [new THREE.Euler(0.10, 0, signZ * 0.45), new THREE.Euler(0.10, 0, signZ * 0.45)]);
-    };
-    addClosedHandGrip('Left', -1);
-    addClosedHandGrip('Right', 1);
+    this._addHandGripTracks(
+      addQuatTrack,
+      [0.52, 0.68, 0.48],
+      [[0.08, 0.14, -0.02], [0.05, 0.22, 0.10], [0.04, 0.20, 0.12]]
+    );
 
     // Subtle grounded hips bob + slight alert turn
     tracks.push(
@@ -422,23 +432,11 @@ export class Hero {
       tracks.push(new THREE.QuaternionKeyframeTrack(`${boneName}.quaternion`, eulers.length === 3 ? times3 : times2, values));
     };
 
-    // Closed motorcycle grip fists for both hands (uniformly parameterized over Left & Right fingers)
-    const fingerSpecs = [
-      ['Left', -1, [['Index', 24], ['Middle', 20], ['Ring', 28], ['Pinky', 32]], [16, 17, 18]],
-      ['Right', 1, [['Index', 44], ['Middle', 48], ['Ring', 52], ['Pinky', 55]], [40, 41, 42]]
-    ];
-    for (const [side, sz, fingers, thumbs] of fingerSpecs) {
-      for (const [fn, id] of fingers) {
-        [0.95, 1.18, 0.88].forEach((c, idx) => {
-          const e = new THREE.Euler(0, 0, sz * c);
-          addQuatTrack(`swat${side}Hand${fn}${idx + 1}_0${id + idx}`, [e, e]);
-        });
-      }
-      [[0.32, 0.20, 0.45], [0.15, 0.10, 0.55], [0.10, 0, 0.45]].forEach(([rx, ry, rz], idx) => {
-        const e = new THREE.Euler(rx, -sz * ry, sz * rz);
-        addQuatTrack(`swat${side}HandThumb${idx + 1}_0${thumbs[idx]}`, [e, e]);
-      });
-    }
+    this._addHandGripTracks(
+      addQuatTrack,
+      [1.08, 1.25, 0.95],
+      [[0.22, 0.35, 0.05], [0.15, 0.45, 0.12], [0.10, 0.35, 0.12]]
+    );
 
     tracks.push(
       new THREE.VectorKeyframeTrack('swatHips_01.position', times3, [
@@ -698,6 +696,7 @@ export class Hero {
     syncNode(bikeState.riderMount);
     syncNode(this.group);
     syncNode(this.model);
+    for (let i = 0; i < this._hipsParents.length; i++) syncNode(this._hipsParents[i]);
     syncNode(b.hips);
     syncNode(b.spine);
     syncNode(b.spine1);

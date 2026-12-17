@@ -642,6 +642,8 @@ export class Game {
       false
     );
     this.city.setExpansionTester((x, z) => this.cityExpansion?.containsPoint({ x, z }) || null);
+    const casaBox = this.cityExpansion?._districtBoxes?.casa;
+    this.city.casaCenter = casaBox ? { x: casaBox.cx, z: casaBox.cz } : null;
     this.islandManager = new IslandManager(
       scene,
       {

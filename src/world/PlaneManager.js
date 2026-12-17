@@ -331,6 +331,10 @@ export class PlaneManager {
         }
       }
 
+      if (spec.kind === 'su27' && /^(stab_(roll_)?[lr]|flaperon_[lr])$/.test(lower)) {
+        node.rotation.x = 0;
+      }
+
       if (!node.isMesh) return;
       node.castShadow = true;
       node.receiveShadow = true;
