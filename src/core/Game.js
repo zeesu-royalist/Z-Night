@@ -753,9 +753,9 @@ export class Game {
 
     const bgYield = async () => {
       await yieldToFrame();
-      // Give mobile Safe House rendering a gentle 24ms breather between background slices until player exits
+      // Give mobile Safe House rendering a gentle 32ms breather between background slices until player exits
       if (!this._cityProgressCb) {
-        const ms = MobileControls.isMobileScreen() ? 24 : 8;
+        const ms = MobileControls.isMobileScreen() ? 32 : 8;
         await new Promise((r) => setTimeout(r, ms));
       }
     };
@@ -866,8 +866,7 @@ export class Game {
     await nextFrame();
 
     // 4. Drivable vehicles (cars, bikes, helicopters, planes — suspended until exit)
-    this.carManager = new CarManager(scene, this.city, this.renderer.maxAnisotropy);
-    this.carManager.init(assets);
+    this.carManager = await CarManager.createAsync(scene, this.city, this.renderer.maxAnisotropy, assets, nextFrame);
     this.carManager.setSuspended(true);
     assets.delete('cars_asphalt');
     assets.delete('cars_lada');
@@ -909,8 +908,7 @@ export class Game {
     this.medicineManager.onCollect((detail) => this._onMedicineCollected(detail));
     this.medicineManager.setSuspended(true);
 
-    this.corpseManager = new CorpseManager(scene, this.city, this.carManager, this.renderer.maxAnisotropy);
-    this.corpseManager.init(assets);
+    this.corpseManager = await CorpseManager.createAsync(scene, this.city, this.carManager, this.renderer.maxAnisotropy, assets, nextFrame);
     this.corpseManager.setSuspended(true);
     assets.delete('corpse_hl2');
     assets.delete('corpse_mummy');
@@ -1060,7 +1058,7 @@ export class Game {
       }
     }
 
-    this.mapSystem = new MapSystem({
+    this.mapSystem = await MapSystem.createAsync({
       city: this.city,
       airport: this.airport,
       cityExpansion: this.cityExpansion,
@@ -1069,12 +1067,15 @@ export class Game {
       heroineManager: this.heroineManager,
       medicineBoxMission: this.medicineBoxMission,
       ui: this.ui
-    });
+    }, nextFrame);
     this.mapSystem.setOpenChangeCallback((open) => {
       this.input?.onBlur?.();
       if (open && this.isAimMode) this.isAimMode = false;
     });
     this.city.setRoadQuery(this.mapSystem);
+
+    // Split & merge monolithic city geometry into frustum/distance-cullable spatial chunks AFTER BVH & atlas bake
+    await this.city.optimizeRenderChunksAsync(nextFrame);
 
     // Release startup-only world mesh lists once MapSystem & BVHs are built
     this.city._groundMeshes.length = 0;
@@ -1106,13 +1107,14 @@ export class Game {
     this._cullLastX = pos.x;
     this._cullLastZ = pos.z;
     const isMob = MobileControls.isMobileScreen();
-    const maxDist = isMob ? 360 : 780;
+    const maxDist = isMob ? 275 : 780;
+    this.city?.updateVisibility(pos, isMob ? 305 : 850);
     this.cityExpansion?.updateVisibility(pos, maxDist);
     this.islandManager?.updateVisibility(pos, maxDist);
     if (this.airport && isMob) {
       const adx = pos.x + 308;
       const adz = pos.z - 78;
-      this.airport.setActive(adx * adx + adz * adz <= 460 * 460);
+      this.airport.setActive(adx * adx + adz * adz <= 360 * 360);
     }
   }
 
@@ -1196,6 +1198,11 @@ export class Game {
         : (targetZone === 'city'
           ? (this._cityReady ? 'LOADING CITY...' : `LOADING CITY ${this._cityProgress}%...`)
           : 'LOADING...');
+      if (targetZone === 'city' && !this._cityReady) {
+        fadeEl.dataset.sublabel = "IT WILL TAKE SOME TIME\nDON'T EXIT OR CANCEL";
+      } else {
+        delete fadeEl.dataset.sublabel;
+      }
       fadeEl.classList.add('active', 'loading');
     }
 
@@ -1212,11 +1219,15 @@ export class Game {
           console.error('[Game] Failed to load city assets:', error);
           this._cityPromise = null;
           this._showSurvivalToast('City failed to load. Try exiting again.', true, 3000);
-          if (fadeEl) fadeEl.classList.remove('active', 'loading');
+          if (fadeEl) {
+            delete fadeEl.dataset.sublabel;
+            fadeEl.classList.remove('active', 'loading');
+          }
           this.isTransitioning = false;
           return;
         }
         this._cityProgressCb = null;
+        if (fadeEl) delete fadeEl.dataset.sublabel;
       }
       if (targetZone === 'basement' && this.undergroundLab) {
         const wasCity = this.activeZone === 'city';
@@ -1280,6 +1291,7 @@ export class Game {
         this.camera.setInteriorMode(false);
         this.camera.snapTo(spawn, yaw);
         this.lighting.update(spawn);
+        this.renderer.invalidateShadows();
         this._compileZoneOnce('city');
         this._updateDistrictCulling(spawn, true);
       } else {
@@ -1327,6 +1339,7 @@ export class Game {
         this.camera.setInteriorMode(true);
         this.camera.snapTo(indoorEntry, entryYaw);
         this.lighting.update(indoorEntry);
+        this.renderer.invalidateShadows();
         this._compileZoneOnce(this.activeZone);
       }
 
@@ -1392,8 +1405,10 @@ export class Game {
     }
 
     // Clamped delta time avoids negative spikes or huge jumps after tab switch
-    const dt = Math.max(0, Math.min((timestamp - this.lastTime) / 1000, 0.05));
+    const frameDeltaMs = timestamp - this.lastTime;
+    const dt = Math.max(0, Math.min(frameDeltaMs / 1000, 0.05));
     this.lastTime = timestamp;
+    if (!this.isTransitioning) this.renderer?.recordFramePacing(frameDeltaMs);
     if (this._breachCooldown > 0) this._breachCooldown = Math.max(0, this._breachCooldown - dt);
 
     // Pause 3D simulation & WebGL rendering cleanly when Interactive Full Map modal is open
@@ -2287,7 +2302,7 @@ export class Game {
       this.ui.heroineDanceBtn.classList.toggle('hidden', nextDanceState === 'hidden');
       this.ui.heroineDanceBtn.classList.toggle('dancing', nextDanceState === 'dancing');
       if (nextDanceState !== 'hidden') {
-        this.ui.heroineDanceBtn.innerHTML = nextDanceState === 'dancing' ? '&#9724; Stop Dance' : '&#128131; Dance';
+        this.ui.heroineDanceBtn.innerHTML = nextDanceState === 'dancing' ? '&#9724; Stop Dance' : 'Dance';
       }
     }
   }

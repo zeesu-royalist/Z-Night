@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { SpatialBVH } from '../systems/SpatialBVH.js';
+import { buildSpatialChunksAsync } from '../systems/AssetLoader.js';
 import { createModernDoor } from './DoorBuilder.js';
 
 const CARDINAL_X = [1, -1, 0, 0];
@@ -41,6 +42,8 @@ export class City {
     this.obstacleBVH = null;
     this._groundMeshes = [];
     this._obstacleMeshes = [];
+    this._chunkGroups = [];
+    this._chunkDisposables = [];
     this._coastalHeightFn = null;
     this._dynamicSurfaceFn = null;
     this._isExteriorSeaFn = null;
@@ -105,7 +108,7 @@ export class City {
         groundMeshes.push(mesh);
       } else {
         mesh.castShadow = !isMobile;
-        mesh.receiveShadow = true;
+        mesh.receiveShadow = !(isMobile && (name.includes('birch') || name.includes('tree')));
         obstacleMeshes.push(mesh);
       }
 
@@ -190,6 +193,55 @@ export class City {
     );
   }
 
+  async optimizeRenderChunksAsync(yieldFn = null, chunkSize = 128) {
+    if (this._chunkGroups.length) return;
+    const entries = [];
+    const oldMeshes = [];
+
+    this.model.updateMatrixWorld(true);
+    this.model.traverse((child) => {
+      if (!child.isMesh || !child.visible || !child.geometry || Array.isArray(child.material) || !child.material) return;
+      entries.push({
+        geo: child.geometry,
+        mat: child.material,
+        castShadow: child.castShadow,
+        receiveShadow: child.receiveShadow,
+        matrixWorld: child.matrixWorld
+      });
+      oldMeshes.push(child);
+    });
+
+    if (entries.length < 16) return;
+    const { chunks, disposables } = await buildSpatialChunksAsync(entries, {
+      chunkSize,
+      minSplitTris: 900,
+      yieldFn
+    });
+
+    for (let i = 0; i < oldMeshes.length; i++) {
+      oldMeshes[i].parent?.remove(oldMeshes[i]);
+      oldMeshes[i].geometry?.dispose?.();
+    }
+    this.model.clear();
+    for (let i = 0; i < chunks.length; i++) {
+      this.model.add(chunks[i].group);
+    }
+    this._chunkGroups = chunks;
+    this._chunkDisposables = disposables;
+    console.log(`[City] Spatial chunked ${oldMeshes.length} meshes -> ${chunks.length} frustum cells.`);
+  }
+
+  updateVisibility(focusPos, maxDist = 320) {
+    if (!focusPos || !this._chunkGroups.length) return;
+    for (let i = 0; i < this._chunkGroups.length; i++) {
+      const c = this._chunkGroups[i];
+      const dx = focusPos.x - c.cx;
+      const dz = focusPos.z - c.cz;
+      const r = maxDist + c.radius;
+      c.group.visible = dx * dx + dz * dz <= r * r;
+    }
+  }
+
   /**
    * Merge adjacent static world zone meshes (e.g. Airport) into City's single BVH & bounds.
    */
@@ -244,6 +296,11 @@ export class City {
   setActive(active) {
     this.model.visible = active;
     if (this.returnMarker) this.returnMarker.visible = active;
+    if (active) {
+      for (let i = 0; i < this._chunkGroups.length; i++) {
+        this._chunkGroups[i].group.visible = true;
+      }
+    }
   }
 
   isNearSafeHouseReturn(heroPos) {
@@ -849,6 +906,12 @@ export class City {
    */
   dispose() {
     this.scene.remove(this.model);
+    if (this.returnMarker) this.scene.remove(this.returnMarker);
+    for (let i = 0; i < this._chunkDisposables.length; i++) {
+      this._chunkDisposables[i]?.dispose?.();
+    }
+    this._chunkDisposables.length = 0;
+    this._chunkGroups.length = 0;
     if (this.groundBVH) {
       this.groundBVH.dispose();
       this.groundBVH = null;

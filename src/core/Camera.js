@@ -23,11 +23,13 @@ export class Camera {
   constructor(domElement) {
     this.domElement = domElement;
 
+    this._isMobile = typeof window !== 'undefined' && (window.matchMedia?.('(pointer: coarse)')?.matches || navigator.maxTouchPoints > 0);
+    this._baseFar = this._isMobile ? 520 : 780;
     this.instance = new THREE.PerspectiveCamera(
       58,
       window.innerWidth / window.innerHeight,
       0.03,
-      780 // Covers full city, airport & high-altitude airplane airspace cleanly
+      this._baseFar
     );
 
     // Spherical follow parameters (proportional to city & 0.68m hero scale)
@@ -229,6 +231,11 @@ export class Camera {
       return;
     }
 
+    const targetFar = activeCar?.isAircraft ? 780 : this._baseFar;
+    if (this.instance.far !== targetFar) {
+      this.instance.far = targetFar;
+      this.instance.updateProjectionMatrix();
+    }
     const isBike = Boolean(activeCar?.leanPivot);
     const fovBoost = isBike ? 8.5 : (activeCar?.chassisPivot ? 6.0 : 0);
     const targetFov = fovBoost > 0

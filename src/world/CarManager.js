@@ -30,6 +30,12 @@ export class CarManager {
     this.cars = [];      // Placed world vehicle instances
     this.carGrid = new Map(); // O(1) spatial hash grid (16m cells) for fast collision & prompt lookup
     this.carCellSize = 16;
+    this.carsGroup = new THREE.Group();
+    this.carsGroup.name = 'CityCarsGroup';
+    this.scene.add(this.carsGroup);
+    this._renderCellSize = 64;
+    this._renderCells = new Map();
+    this._cellArray = [];
     this.activeCar = null;
     this.nearestCar = null;
     this.isSuspended = false;
@@ -75,11 +81,38 @@ export class CarManager {
     this.oceanSystem = oceanSystem;
   }
 
+  static async createAsync(scene, city, maxAnisotropy = 4, assets, yieldFn = null) {
+    const mgr = new CarManager(scene, city, maxAnisotropy);
+    await mgr.initAsync(assets, yieldFn);
+    return mgr;
+  }
+
   /**
    * Initialize all car templates from loaded GLTF packs and populate the city.
    * @param {Map<string, object>} assets
    */
   init(assets) {
+    this._extractPacks(assets);
+    this._scatterAcrossCitySync();
+    this._matCache.clear();
+  }
+
+  async initAsync(assets, yieldFn = null) {
+    const next = yieldFn || (() => Promise.resolve());
+    const asphaltGltf = assets.get('cars_asphalt');
+    const ladaGltf = assets.get('cars_lada');
+    const passengerGltf = assets.get('cars_passenger');
+
+    if (asphaltGltf) { this._extractAsphaltPack(asphaltGltf.scene); await next(); }
+    if (ladaGltf) { this._extractLadaPack(ladaGltf.scene); await next(); }
+    if (passengerGltf) { this._extractPassengerPack(passengerGltf.scene); await next(); }
+
+    console.log(`[CarManager] Extracted ${this.templates.length} unique vehicle templates from 3 GLB packs.`);
+    await this._scatterAcrossCityAsync(next);
+    this._matCache.clear();
+  }
+
+  _extractPacks(assets) {
     const asphaltGltf = assets.get('cars_asphalt');
     const ladaGltf = assets.get('cars_lada');
     const passengerGltf = assets.get('cars_passenger');
@@ -89,9 +122,6 @@ export class CarManager {
     if (passengerGltf) this._extractPassengerPack(passengerGltf.scene);
 
     console.log(`[CarManager] Extracted ${this.templates.length} unique vehicle templates from 3 GLB packs.`);
-
-    this._scatterAcrossCity();
-    this._matCache.clear();
   }
 
   /**
@@ -386,7 +416,7 @@ export class CarManager {
       wt.node.traverse((sub) => {
         if (!sub.isMesh) return;
         sub.castShadow = false;
-        sub.receiveShadow = true;
+        sub.receiveShadow = !this.isMobile;
         if (Array.isArray(sub.material) || !sub.geometry) return;
         wheelPartCount++;
         const wMat = this._upgradeMat(sub.material, 'wheel');
@@ -404,7 +434,7 @@ export class CarManager {
           if (merged) {
             const m = new THREE.Mesh(merged, b.material);
             m.castShadow = false;
-            m.receiveShadow = true;
+            m.receiveShadow = !this.isMobile;
             spinPivot.add(m);
           }
         }
@@ -490,8 +520,28 @@ export class CarManager {
    * Procedurally scatter abandoned vehicles across city streets & parking lots
    * (inspired by I Am Legend), plus curated foreground avenue cars ahead of spawn.
    */
-  _scatterAcrossCity() {
-    if (this.templates.length === 0) return;
+  _scatterAcrossCitySync() {
+    const ctx = this._prepareScatterCandidates();
+    if (!ctx) return;
+    this._finishScatterFromCasa(ctx.heroSpawn, ctx.placements, ctx.coreCandidates, ctx.outerCandidates, ctx.indSparse, ctx.persianSparse, ctx.casaInner, ctx.casaEdge, ctx.casaBeach);
+  }
+
+  async _scatterAcrossCityAsync(yieldFn) {
+    const ctx = await this._prepareScatterCandidatesAsync(yieldFn);
+    if (!ctx) return;
+    await this._finishScatterFromCasaAsync(ctx.heroSpawn, ctx.placements, ctx.coreCandidates, ctx.outerCandidates, ctx.indSparse, ctx.persianSparse, ctx.casaInner, ctx.casaEdge, ctx.casaBeach, yieldFn);
+  }
+
+  _prepareScatterCandidates() {
+    return this._runScatterPrep(null);
+  }
+
+  _prepareScatterCandidatesAsync(yieldFn) {
+    return this._runScatterPrep(yieldFn);
+  }
+
+  _runScatterPrep(yieldFn) {
+    if (this.templates.length === 0) return null;
 
     const placements = [];
     const heroSpawn = this.city.getStreetSpawnPoint();
@@ -537,11 +587,9 @@ export class CarManager {
           const dxHero = x - heroSpawn.x;
           const dzHero = z - heroSpawn.z;
           if (dxHero * dxHero + dzHero * dzHero < 20) continue;
-          // Keep the road directly adjacent to Hero's Safe House uncrowded (only curated sparse spots)
           if (x >= -65 && x <= 26 && Math.abs(z - heroSpawn.z) < 11) continue;
           if (this.city.isIslandPoint?.(x, z)) continue;
           if (this.city.isExpansionPoint?.(x, z)) continue;
-          // Keep Lakeside mountains and extended coastal slopes completely free of abandoned cars
           if (x >= 218 && x <= 468 && z >= 475 && z <= 645) continue;
           const groundY = this.city.getGroundHeight(x, z, 80);
           if (groundY !== null && this._isSpotClear(x, groundY, z, 0.90)) {
@@ -570,12 +618,6 @@ export class CarManager {
       return out.slice(0, maxPick);
     };
 
-    const coreCandidates = collectTier(coreBox.minX, coreBox.maxX, coreBox.minZ, coreBox.maxZ, 5.8, false);
-    const outerCandidates = collectTier(minX, maxX, minZ, maxZ, 9.0, true);
-    const indSparse = collectSparseExpansion('industrial', 2);
-    const persianSparse = collectSparseExpansion('persian', 2);
-
-    // Off-road scatter inside Casa City: pack cars INSIDE built-up city blocks (w >= 2 walls), keep beach/outer grass sparse
     const casaStreetMeshes = (this.city._groundMeshes || []).filter((m) => m?.userData?.isCasaStreet);
     const casaRoadBVH = casaStreetMeshes.length ? new SpatialBVH(casaStreetMeshes) : null;
     const isOrientedSpotClear = (x, gy, z, yaw, padW, padL, roadPadW, roadPadL) => {
@@ -585,7 +627,6 @@ export class CarManager {
       const sinY = Math.sin(yaw);
       const cosY = Math.cos(yaw);
 
-      // 8-direction scalar obstacle clearance (zero array allocations per grid probe)
       if (bvh) {
         const diagDist = Math.hypot(padW, padL);
         const testRay = (vx, vz, dist) => {
@@ -604,7 +645,6 @@ export class CarManager {
         ) return false;
       }
 
-      // Rectangular road avoidance (0 overlap on Casa narrow streets)
       if (casaRoadBVH) {
         for (let sx = -1; sx <= 1; sx++) {
           for (let sz = -1; sz <= 1; sz++) {
@@ -615,7 +655,6 @@ export class CarManager {
         }
       }
 
-      // Check flat support under actual wheelbase corners (compact cars fit raised 1.75m courtyards/plazas cleanly)
       for (const sx of [-0.40, 0.40]) {
         for (const sz of [-1.05, 1.05]) {
           const px = x + cosY * sx + sinY * sz;
@@ -627,9 +666,6 @@ export class CarManager {
       return true;
     };
 
-    const casaInner = [];
-    const casaEdge = [];
-    const casaBeach = [];
     const casaMinX = Math.max(minX, -1380);
     const casaMaxX = Math.min(maxX, -40);
     const casaMinZ = Math.max(minZ, -1440);
@@ -637,8 +673,7 @@ export class CarManager {
     const bvh = this.city.obstacleBVH;
     const casaYawA = -0.45;
     const casaYawB = casaYawA + Math.PI * 0.5;
-
-    for (let gx = casaMinX; gx <= casaMaxX; gx += 3.0) {
+    const scanCasaRow = (gx, casaInner, casaEdge, casaBeach) => {
       for (let gz = casaMinZ; gz <= casaMaxZ; gz += 3.0) {
         const x = gx + (this._rand() - 0.5) * 2.2;
         const z = gz + (this._rand() - 0.5) * 2.2;
@@ -659,7 +694,6 @@ export class CarManager {
           if (bvh.raycast(x, py, z, 0, 0, -1, 0, 20, this._hit)) nearWalls++;
         }
 
-        // Choose Casa-aligned street axis with greater open length
         const clrA = this._probeAxisClearance(x, gy, z, Math.sin(casaYawA), Math.cos(casaYawA));
         const clrB = this._probeAxisClearance(x, gy, z, Math.sin(casaYawB), Math.cos(casaYawB));
         const bestYaw = (clrA >= clrB ? casaYawA : casaYawB) + (this._rand() > 0.5 ? Math.PI : 0);
@@ -682,15 +716,59 @@ export class CarManager {
         else if (nearWalls === 1) casaEdge.push(spot);
         else casaBeach.push(spot);
       }
-    }
-    shuffle(casaInner);
-    shuffle(casaEdge);
-    shuffle(casaBeach);
-    if (casaRoadBVH) casaRoadBVH.dispose();
+    };
 
-    // Spatial hash occupancy filter (O(1) spacing check across all cars)
-    const maxTotalCars = 960;
-    const coreQuota = 660;
+    if (!yieldFn) {
+      const coreCandidates = collectTier(coreBox.minX, coreBox.maxX, coreBox.minZ, coreBox.maxZ, 5.8, false);
+      const outerCandidates = collectTier(minX, maxX, minZ, maxZ, 9.0, true);
+      const indSparse = collectSparseExpansion('industrial', 2);
+      const persianSparse = collectSparseExpansion('persian', 2);
+      const casaInner = [], casaEdge = [], casaBeach = [];
+      for (let gx = casaMinX; gx <= casaMaxX; gx += 3.0) scanCasaRow(gx, casaInner, casaEdge, casaBeach);
+      shuffle(casaInner); shuffle(casaEdge); shuffle(casaBeach);
+      if (casaRoadBVH) casaRoadBVH.dispose();
+      return { heroSpawn, placements, coreCandidates, outerCandidates, indSparse, persianSparse, casaInner, casaEdge, casaBeach };
+    }
+
+    return (async () => {
+      const coreCandidates = collectTier(coreBox.minX, coreBox.maxX, coreBox.minZ, coreBox.maxZ, 5.8, false);
+      await yieldFn();
+      const outerCandidates = collectTier(minX, maxX, minZ, maxZ, 9.0, true);
+      await yieldFn();
+      const indSparse = collectSparseExpansion('industrial', 2);
+      const persianSparse = collectSparseExpansion('persian', 2);
+      const casaInner = [], casaEdge = [], casaBeach = [];
+      let lastYield = performance.now();
+      for (let gx = casaMinX; gx <= casaMaxX; gx += 3.0) {
+        scanCasaRow(gx, casaInner, casaEdge, casaBeach);
+        if (performance.now() - lastYield >= 6) {
+          await yieldFn();
+          lastYield = performance.now();
+        }
+      }
+      shuffle(casaInner); shuffle(casaEdge); shuffle(casaBeach);
+      if (casaRoadBVH) casaRoadBVH.dispose();
+      return { heroSpawn, placements, coreCandidates, outerCandidates, indSparse, persianSparse, casaInner, casaEdge, casaBeach };
+    })();
+  }
+
+  _finishScatterFromCasa(heroSpawn, placements, coreCandidates, outerCandidates, indSparse, persianSparse, casaInner, casaEdge, casaBeach) {
+    return this._runScatterFinish(heroSpawn, placements, coreCandidates, outerCandidates, indSparse, persianSparse, casaInner, casaEdge, casaBeach, null);
+  }
+
+  _finishScatterFromCasaAsync(heroSpawn, placements, coreCandidates, outerCandidates, indSparse, persianSparse, casaInner, casaEdge, casaBeach, yieldFn) {
+    return this._runScatterFinish(heroSpawn, placements, coreCandidates, outerCandidates, indSparse, persianSparse, casaInner, casaEdge, casaBeach, yieldFn);
+  }
+
+  _runScatterFinish(heroSpawn, placements, coreCandidates, outerCandidates, indSparse, persianSparse, casaInner, casaEdge, casaBeach, yieldFn) {
+    const shuffle = (arr) => {
+      for (let i = arr.length - 1; i > 0; i--) {
+        const j = Math.floor(this._rand() * (i + 1));
+        [arr[i], arr[j]] = [arr[j], arr[i]];
+      }
+    };
+    const maxTotalCars = this.isMobile ? 680 : 960;
+    const coreQuota = this.isMobile ? 480 : 660;
     const occGrid = new Map();
     const occCell = 6;
     const occKey = (x, z) => this._cellKey(Math.floor(x / occCell), Math.floor(z / occCell));
@@ -753,15 +831,12 @@ export class CarManager {
     placeCandidates(coreCandidates, coreQuota, 3.85 * 3.85);
     placeCandidates(outerCandidates, maxTotalCars, 4.6 * 4.6);
     placeCandidates(coreCandidates, maxTotalCars, 3.85 * 3.85);
-    // Sprinkle only 2 rare vehicles per drivable expansion district (none on Lakeside mountains)
     placeCandidates(indSparse, maxTotalCars + 2, 34 * 34);
     placeCandidates(persianSparse, maxTotalCars + 4, 34 * 34);
-    // Pack abandoned vehicles densely INSIDE Casa City blocks, lightly along outer edges, and keep beachside sparse (~22)
-    placeCandidates(casaInner, placements.length + 340, 4.4 * 4.4);
-    placeCandidates(casaEdge, placements.length + 45, 13 * 13);
-    placeCandidates(casaBeach, placements.length + 22, 26 * 26);
+    placeCandidates(casaInner, placements.length + (this.isMobile ? 200 : 340), 4.4 * 4.4);
+    placeCandidates(casaEdge, placements.length + (this.isMobile ? 28 : 45), 13 * 13);
+    placeCandidates(casaBeach, placements.length + (this.isMobile ? 14 : 22), 26 * 26);
 
-    // Build weighted deck: keep Asphalt/Lada street cars common (~86%) and scenic passenger pack moderately rare (~14%)
     const order = [];
     const commonOrder = [];
     for (let idx = 0; idx < this.templates.length; idx++) {
@@ -777,23 +852,38 @@ export class CarManager {
     const commonPool = commonOrder.length ? commonOrder : order;
     const starterAvoidSq = 28 * 28;
 
-    for (let i = 0; i < placements.length; i++) {
+    const spawnAt = (i) => {
       const spot = placements[i];
       const dxH = spot.x - heroSpawn.x;
       const dzH = spot.z - heroSpawn.z;
       const nearSpawn = dxH * dxH + dzH * dzH < starterAvoidSq;
       const pool = nearSpawn ? commonPool : (spot.compactOnly ? compactPool : order);
       const tpl = this.templates[pool[i % pool.length]];
-      // Clamp swerve angle on long vehicles (bus/limo/trucks) so they stay inside street lanes
       let yaw = spot.yaw;
       if (tpl.length > 2.8) {
         const base = Math.round(yaw / (Math.PI / 2)) * (Math.PI / 2);
         yaw = base + THREE.MathUtils.clamp(yaw - base, -0.14, 0.14);
       }
       this._spawnCarInstance(tpl, spot.x, spot.y, spot.z, yaw);
+    };
+
+    if (!yieldFn) {
+      for (let i = 0; i < placements.length; i++) spawnAt(i);
+      console.log(`[CarManager] Scattered ${this.cars.length} abandoned drivable cars across city streets.`);
+      return;
     }
 
-    console.log(`[CarManager] Scattered ${this.cars.length} abandoned drivable cars across city streets.`);
+    return (async () => {
+      let lastYield = performance.now();
+      for (let i = 0; i < placements.length; i++) {
+        spawnAt(i);
+        if ((i & 31) === 31 && performance.now() - lastYield >= 6) {
+          await yieldFn();
+          lastYield = performance.now();
+        }
+      }
+      console.log(`[CarManager] Scattered ${this.cars.length} abandoned drivable cars across city streets.`);
+    })();
   }
 
   /**
@@ -863,6 +953,7 @@ export class CarManager {
       shadowsEnabled: true,
       contactEnabled: true,
       gridKey: 0,
+      renderCell: null,
       yaw,
       speed: 0,
       steerAngle: 0,
@@ -886,9 +977,43 @@ export class CarManager {
     this._alignCarToSlope(car, 0);
     this._freezeCarMatrices(car, true);
     this._updateCarGridCell(car);
+    this._attachToRenderCell(car);
 
-    this.scene.add(group);
     this.cars.push(car);
+  }
+
+  _getOrCreateRenderCell(x, z) {
+    const cs = this._renderCellSize;
+    const rx = Math.floor(x / cs);
+    const rz = Math.floor(z / cs);
+    const key = this._cellKey(rx, rz);
+    let cell = this._renderCells.get(key);
+    if (!cell) {
+      const grp = new THREE.Group();
+      grp.matrixAutoUpdate = false;
+      grp.updateMatrix();
+      this.carsGroup.add(grp);
+      cell = { key, cx: (rx + 0.5) * cs, cz: (rz + 0.5) * cs, group: grp, cars: [], visible: true };
+      this._renderCells.set(key, cell);
+      this._cellArray.push(cell);
+    }
+    return cell;
+  }
+
+  _attachToRenderCell(car) {
+    const p = car.group.position;
+    const cell = this._getOrCreateRenderCell(p.x, p.z);
+    if (car.renderCell === cell) {
+      if (car.group.parent !== cell.group) cell.group.add(car.group);
+      return;
+    }
+    if (car.renderCell) {
+      const idx = car.renderCell.cars.indexOf(car);
+      if (idx !== -1) car.renderCell.cars.splice(idx, 1);
+    }
+    cell.cars.push(car);
+    cell.group.add(car.group);
+    car.renderCell = cell;
   }
 
   _cellKey(cx, cz) {
@@ -1030,6 +1155,7 @@ export class CarManager {
     const car = this.nearestCar;
     car.isDriven = true;
     car.lastGroundY = car.group.position.y;
+    if (car.group.parent !== this.carsGroup) this.carsGroup.add(car.group);
     this._freezeCarMatrices(car, false);
     this.activeCar = car;
     this.nearestCar = null;
@@ -1067,6 +1193,7 @@ export class CarManager {
     const groundY = this.city.getGroundHeight(exitX, exitZ, Math.max(cp.y + 0.9, 3.0));
     hero.exitVehicleAt(exitX, groundY !== null ? groundY : cp.y, exitZ, car.yaw);
     this._updateCarGridCell(car);
+    this._attachToRenderCell(car);
     camera.setVehicleMode(false, hero.getPosition(), hero.facingYaw);
     return true;
   }
@@ -1077,12 +1204,9 @@ export class CarManager {
    */
   setSuspended(suspended) {
     this.isSuspended = suspended;
+    this.carsGroup.visible = !suspended;
     if (suspended) {
       this.nearestCar = null;
-      for (let i = 0; i < this.cars.length; i++) {
-        this.cars[i].isVisible = false;
-        this.cars[i].group.visible = false;
-      }
     } else {
       this._lastLodPos.set(1e6, 0, 1e6);
     }
@@ -1335,58 +1459,77 @@ export class CarManager {
     }
 
     this._lastLodPos.copy(focusPos);
-    const maxNearSq = this.isMobile ? 60 * 60 : 98 * 98;
-    const maxVisDistSq = this.isMobile ? 78 * 78 : 114 * 114;
-    const maxShadowDistSq = this.isMobile ? 12 * 12 : 32 * 32;
-    const maxContactDistSq = this.isMobile ? 32 * 32 : 52 * 52;
+    const maxNearR = this.isMobile ? 50 : 98;
+    const maxVisR = this.isMobile ? 64 : 114;
+    const maxNearSq = maxNearR * maxNearR;
+    const maxVisDistSq = maxVisR * maxVisR;
+    const cellNearSq = (maxNearR + 46) * (maxNearR + 46);
+    const cellLeadSq = (maxVisR + 46) * (maxVisR + 46);
+    const maxShadowDistSq = this.isMobile ? 9 * 9 : 32 * 32;
+    const maxContactDistSq = this.isMobile ? 22 * 22 : 52 * 52;
 
-    for (let i = 0; i < this.cars.length; i++) {
-      const car = this.cars[i];
-      if (car === this.activeCar) {
-        if (!car.isVisible) {
-          car.isVisible = true;
-          car.group.visible = true;
-        }
-        if (!car.shadowsEnabled) {
-          car.shadowsEnabled = true;
-          for (let s = 0; s < car.shadowMeshes.length; s++) car.shadowMeshes[s].castShadow = true;
-        }
-        if (car.contactShadow && !car.contactEnabled) {
-          car.contactEnabled = true;
-          car.contactShadow.visible = true;
-        }
-        continue;
+    if (this.activeCar) {
+      const car = this.activeCar;
+      if (!car.isVisible) { car.isVisible = true; car.group.visible = true; }
+      if (!car.shadowsEnabled) {
+        car.shadowsEnabled = true;
+        for (let s = 0; s < car.shadowMeshes.length; s++) car.shadowMeshes[s].castShadow = true;
       }
+      if (car.contactShadow && !car.contactEnabled) {
+        car.contactEnabled = true;
+        car.contactShadow.visible = true;
+      }
+    }
 
-      const cp = car.group.position;
-      const dx = cp.x - focusPos.x;
-      const dz = cp.z - focusPos.z;
-      const dSq = dx * dx + dz * dz;
+    for (let c = 0; c < this._cellArray.length; c++) {
+      const cell = this._cellArray[c];
+      const cdx = cell.cx - focusPos.x;
+      const cdz = cell.cz - focusPos.z;
+      const ldx = cell.cx - leadX;
+      const ldz = cell.cz - leadZ;
+      const cellVisible = (cdx * cdx + cdz * cdz <= cellNearSq) || (ldx * ldx + ldz * ldz <= cellLeadSq);
 
-      let wantVisible = dSq <= maxNearSq;
-      if (!wantVisible) {
-        const dxLead = cp.x - leadX;
-        const dzLead = cp.z - leadZ;
-        wantVisible = dxLead * dxLead + dzLead * dzLead <= maxVisDistSq;
+      if (cell.visible !== cellVisible) {
+        cell.visible = cellVisible;
+        cell.group.visible = cellVisible;
       }
-      if (car.isVisible !== wantVisible) {
-        car.isVisible = wantVisible;
-        car.group.visible = wantVisible;
-      }
-      if (!wantVisible) continue;
+      if (!cellVisible) continue;
 
-      const wantShadows = dSq <= maxShadowDistSq;
-      if (car.shadowsEnabled !== wantShadows) {
-        car.shadowsEnabled = wantShadows;
-        for (let s = 0; s < car.shadowMeshes.length; s++) {
-          car.shadowMeshes[s].castShadow = wantShadows;
+      const bucket = cell.cars;
+      for (let i = 0; i < bucket.length; i++) {
+        const car = bucket[i];
+        if (car === this.activeCar) continue;
+
+        const cp = car.group.position;
+        const dx = cp.x - focusPos.x;
+        const dz = cp.z - focusPos.z;
+        const dSq = dx * dx + dz * dz;
+
+        let wantVisible = dSq <= maxNearSq;
+        if (!wantVisible) {
+          const dxLead = cp.x - leadX;
+          const dzLead = cp.z - leadZ;
+          wantVisible = dxLead * dxLead + dzLead * dzLead <= maxVisDistSq;
         }
-      }
-      if (car.contactShadow) {
-        const wantContact = dSq <= maxContactDistSq;
-        if (car.contactEnabled !== wantContact) {
-          car.contactEnabled = wantContact;
-          car.contactShadow.visible = wantContact;
+        if (car.isVisible !== wantVisible) {
+          car.isVisible = wantVisible;
+          car.group.visible = wantVisible;
+        }
+        if (!wantVisible) continue;
+
+        const wantShadows = dSq <= maxShadowDistSq;
+        if (car.shadowsEnabled !== wantShadows) {
+          car.shadowsEnabled = wantShadows;
+          for (let s = 0; s < car.shadowMeshes.length; s++) {
+            car.shadowMeshes[s].castShadow = wantShadows;
+          }
+        }
+        if (car.contactShadow) {
+          const wantContact = dSq <= maxContactDistSq;
+          if (car.contactEnabled !== wantContact) {
+            car.contactEnabled = wantContact;
+            car.contactShadow.visible = wantContact;
+          }
         }
       }
     }
@@ -1406,14 +1549,12 @@ export class CarManager {
       mat.dispose?.();
     }
     this._matCache.clear();
-    for (const car of this.cars) {
-      this.scene.remove(car.group);
-    }
+    this.scene.remove(this.carsGroup);
     this.templates = [];
     this.cars = [];
     this.carGrid.clear();
-    this._matCache.clear();
-    this.templates = [];
+    this._renderCells.clear();
+    this._cellArray.length = 0;
     this.activeCar = null;
     this.nearestCar = null;
   }

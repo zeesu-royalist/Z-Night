@@ -14,10 +14,16 @@ export class Renderer {
     const isTouchDevice = typeof window !== 'undefined' && (window.matchMedia?.('(pointer: coarse)')?.matches || navigator.maxTouchPoints > 0);
     this._isTouchDevice = isTouchDevice;
     this._shadowFrame = 0;
+    this._baseDpr = Math.min(typeof window !== 'undefined' ? (window.devicePixelRatio || 1) : 1, isTouchDevice ? 1.25 : 1.5);
+    this._curDpr = this._baseDpr;
+    this._emaFrameMs = 16.6;
+    this._dprCooldown = 0;
+    this._vpW = typeof window !== 'undefined' ? window.innerWidth : 1280;
+    this._vpH = typeof window !== 'undefined' ? window.innerHeight : 720;
 
     this.instance = new THREE.WebGLRenderer({
       canvas: this.canvas,
-      antialias: true,
+      antialias: !isTouchDevice,
       powerPreference: 'high-performance',
       stencil: false,
       depth: true,
@@ -53,14 +59,50 @@ export class Renderer {
 
     this.instance.shadowMap.enabled = true;
     this.instance.shadowMap.type = THREE.PCFShadowMap;
+    if (this._isTouchDevice) {
+      this.instance.shadowMap.autoUpdate = false;
+      this.instance.shadowMap.needsUpdate = true;
+    }
 
-    // Cap pixel ratio at 1.5x (crisp Retina/AMOLED clarity on mobile while saving 44-75% fill-rate vs raw 2x-3x DPR)
-    this.instance.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
+    // Cap pixel ratio at 1.25x on touch/mobile (crisp textures without 4x MSAA stall) and 1.5x desktop
+    this.instance.setPixelRatio(this._curDpr);
 
     // Cache capped anisotropic filtering level (4x mobile keeps roads & walls sharp; 8x desktop)
     this.maxAnisotropy = Math.min(this.instance.capabilities.getMaxAnisotropy(), this._isTouchDevice ? 4 : 8);
 
     this.resize(window.innerWidth, window.innerHeight);
+  }
+
+  invalidateShadows() {
+    this.instance.shadowMap.needsUpdate = true;
+  }
+
+  /**
+   * Hysteresis-guarded Adaptive Dynamic Resolution Scaling for mobile touch devices.
+   * Keeps UI/HUD CSS crisp while scaling only WebGL backbuffer between 0.96x and 1.25x under sustained load.
+   */
+  recordFramePacing(deltaMs) {
+    if (!this._isTouchDevice || deltaMs <= 1 || deltaMs >= 120) return;
+    this._emaFrameMs = this._emaFrameMs * 0.90 + deltaMs * 0.10;
+    if (this._dprCooldown > 0) {
+      this._dprCooldown--;
+      return;
+    }
+
+    const minDpr = 0.96;
+    let nextDpr = this._curDpr;
+    if (this._emaFrameMs > 26.5 && this._curDpr > minDpr + 0.02) {
+      nextDpr = Math.max(minDpr, +(this._curDpr - 0.14).toFixed(2));
+    } else if (this._emaFrameMs < 18.5 && this._curDpr < this._baseDpr - 0.02) {
+      nextDpr = Math.min(this._baseDpr, +(this._curDpr + 0.12).toFixed(2));
+    }
+
+    if (Math.abs(nextDpr - this._curDpr) >= 0.04) {
+      this._curDpr = nextDpr;
+      this._dprCooldown = 50;
+      this.instance.setPixelRatio(this._curDpr);
+      this.instance.setSize(this._vpW, this._vpH, false);
+    }
   }
 
   /**
@@ -69,6 +111,8 @@ export class Renderer {
    * @param {number} height
    */
   resize(width, height) {
+    this._vpW = width;
+    this._vpH = height;
     this.instance.setSize(width, height, false);
   }
 
@@ -79,6 +123,9 @@ export class Renderer {
    */
   render(scene, camera) {
     if (this.isContextLost) return;
+    if (this._isTouchDevice && (++this._shadowFrame & 1) === 0) {
+      this.instance.shadowMap.needsUpdate = true;
+    }
     this.instance.render(scene, camera);
   }
 

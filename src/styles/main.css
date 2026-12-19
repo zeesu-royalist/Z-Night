@@ -589,7 +589,22 @@ html.force-landscape #game-viewport {
   color: #38bdf8;
   font: 600 12px var(--font-mono);
   letter-spacing: 0.12em;
+  white-space: nowrap;
   transform: translate(-50%, -50%);
+}
+
+.zone-fade.loading[data-sublabel]::before {
+  content: attr(data-sublabel);
+  position: absolute;
+  top: calc(50% + 24px);
+  left: 50%;
+  width: min(86vw, 340px);
+  color: rgba(226, 232, 240, 0.72);
+  font: 500 10px/1.55 var(--font-mono);
+  letter-spacing: 0.08em;
+  text-align: center;
+  white-space: pre-line;
+  transform: translateX(-50%);
 }
 
 /* Minimal Background-Free Survival HUD (Health & Food) */

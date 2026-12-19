@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { clone as skeletonClone } from 'three/examples/jsm/utils/SkeletonUtils.js';
 
+const IS_MOBILE_Z = typeof window !== 'undefined' && (window.matchMedia?.('(pointer: coarse)')?.matches || navigator.maxTouchPoints > 0);
 // Pool & horde cap: zombies knocked by vehicles lie flat temporarily then revive cleanly
 const POOL_SIZE = 18;
 const MAX_ALIVE_NIGHT = 10;
@@ -840,7 +841,8 @@ export class ZombieManager {
    */
   _updateAnimationLOD(z, dist, clampedDt) {
     if (z.action.paused) return;
-    if (dist <= 20.0) {
+    const nearCut = IS_MOBILE_Z ? 14.0 : 20.0;
+    if (dist <= nearCut) {
       if (z.animAccum > 0) {
         z.mixer.update(clampedDt + z.animAccum);
         z.animAccum = 0;
@@ -850,7 +852,8 @@ export class ZombieManager {
       return;
     }
     z.animAccum += clampedDt;
-    if (((z.index + this._frameCounter) & 1) === 0) {
+    const step = (IS_MOBILE_Z && dist > 23.0) ? 3 : 2;
+    if (((z.index + this._frameCounter) % step) === 0) {
       z.mixer.update(z.animAccum);
       z.animAccum = 0;
     }

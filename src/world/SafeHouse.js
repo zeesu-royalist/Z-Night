@@ -272,7 +272,7 @@ export class SafeHouse {
     const windowSun = new THREE.DirectionalLight(0xeef6ff, 1.45);
     windowSun.position.set(...p.sunPos);
     windowSun.castShadow = true;
-    const sm = isMobile ? 768 : 1024;
+    const sm = isMobile ? 512 : 1024;
     windowSun.shadow.mapSize.set(sm, sm);
     windowSun.shadow.camera.near = 0.5;
     windowSun.shadow.camera.far = 9;

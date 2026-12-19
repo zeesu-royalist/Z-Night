@@ -1,7 +1,8 @@
 import * as THREE from 'three';
 
-const TARGET_CORPSES = 5000;
-const VISIBLE_RADIUS_SQ = 66 * 66;
+const IS_MOBILE = typeof window !== 'undefined' && (window.matchMedia?.('(pointer: coarse)')?.matches || navigator.maxTouchPoints > 0);
+const TARGET_CORPSES = IS_MOBILE ? 3200 : 5000;
+const VISIBLE_RADIUS_SQ = IS_MOBILE ? 52 * 52 : 66 * 66;
 const STREAM_STEP_SQ = 6 * 6;
 const GRID_CELL = 32;
 const TARGET_BODY_LENGTH = 0.60;
@@ -80,6 +81,12 @@ export class CorpseManager {
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   }
 
+  static async createAsync(scene, city, carManager, maxAnisotropy = 4, assets, yieldFn = null) {
+    const mgr = new CorpseManager(scene, city, carManager, maxAnisotropy);
+    await mgr.initAsync(assets, yieldFn);
+    return mgr;
+  }
+
   init(assets) {
     const sources = [
       { key: 'corpse_hl2', label: 'Fallen Victim', tint: 0xb8aca5 },
@@ -93,10 +100,34 @@ export class CorpseManager {
     }
 
     if (this.variants.length === 0) return;
-    this._scatterAcrossCity();
+    this._scatterAcrossCitySync();
 
     console.log(
-      `[CorpseManager] Built ${this.variants.length} natural ground-draped poses | Scattered ${this.corpses.length} bodies citywide (streamed <=58m).`
+      `[CorpseManager] Built ${this.variants.length} natural ground-draped poses | Scattered ${this.corpses.length} bodies citywide.`
+    );
+  }
+
+  async initAsync(assets, yieldFn = null) {
+    const next = yieldFn || (() => Promise.resolve());
+    const sources = [
+      { key: 'corpse_hl2', label: 'Fallen Victim', tint: 0xb8aca5 },
+      { key: 'corpse_mummy', label: 'Burned Corpse', tint: 0x947e78 },
+      { key: 'corpse_zombie', label: 'Decayed Corpse', tint: 0xc2b6ad }
+    ];
+
+    for (const src of sources) {
+      const gltf = assets.get(src.key);
+      if (gltf?.scene) {
+        this._extractVariants(src.key, src.label, gltf.scene, src.tint);
+        await next();
+      }
+    }
+
+    if (this.variants.length === 0) return;
+    await this._scatterAcrossCityAsync(next);
+
+    console.log(
+      `[CorpseManager] Built ${this.variants.length} natural ground-draped poses | Scattered ${this.corpses.length} bodies citywide.`
     );
   }
 
@@ -259,7 +290,15 @@ export class CorpseManager {
     baseGeo.dispose();
   }
 
-  _scatterAcrossCity() {
+  _scatterAcrossCitySync() {
+    return this._runScatter(null);
+  }
+
+  _scatterAcrossCityAsync(yieldFn) {
+    return this._runScatter(yieldFn);
+  }
+
+  _runScatter(yieldFn) {
     const spots = [];
     const heroSpawn = this.city.getStreetSpawnPoint();
     const occSet = new Set();
@@ -287,7 +326,6 @@ export class CorpseManager {
       return true;
     };
 
-    // 1. Eerie early avenue casualties visible once stepping out of SafeHouse
     const earlySpots = [
       { x: heroSpawn.x - 5.8, z: heroSpawn.z - 0.6 },
       { x: heroSpawn.x - 9.2, z: heroSpawn.z - 0.5 },
@@ -328,46 +366,44 @@ export class CorpseManager {
       }
     };
 
-    // 2. Heavy clusters beside abandoned cars (~48% of all corpses, prioritizing Casa vehicles first)
-    if (this.carManager?.cars?.length) {
-      const cars = this.carManager.cars;
-      const casaCars = [];
-      const otherCars = [];
-      for (let i = 0; i < cars.length; i++) {
-        const p = cars[i].group.position;
-        if (this.city.getExpansionZone?.(p.x, p.z) === 'casa') casaCars.push(cars[i]);
-        else otherCars.push(cars[i]);
+    const prepareSpotCands = () => {
+      if (this.carManager?.cars?.length) {
+        const cars = this.carManager.cars;
+        const casaCars = [];
+        const otherCars = [];
+        for (let i = 0; i < cars.length; i++) {
+          const p = cars[i].group.position;
+          if (this.city.getExpansionZone?.(p.x, p.z) === 'casa') casaCars.push(cars[i]);
+          else otherCars.push(cars[i]);
+        }
+        shuffle(casaCars);
+        shuffle(otherCars);
+
+        spawnCarClusters(casaCars, spots.length + (IS_MOBILE ? 380 : 600));
+        const carBodyQuota = Math.floor(TARGET_CORPSES * 0.44);
+        spawnCarClusters(otherCars, carBodyQuota);
       }
-      shuffle(casaCars);
-      shuffle(otherCars);
 
-      spawnCarClusters(casaCars, spots.length + 600);
-      const carBodyQuota = Math.floor(TARGET_CORPSES * 0.44);
-      spawnCarClusters(otherCars, carBodyQuota);
-    }
-
-    // 3. Dense citywide street, intersection, plaza & alley sweep (downtown core + Casa City)
-    const b = this.city.boundingBox;
-    const coreBox = {
-      minX: Math.max(b.min.x + 8, -220),
-      maxX: Math.min(b.max.x - 8, 220),
-      minZ: Math.max(b.min.z + 8, -300),
-      maxZ: Math.min(b.max.z - 8, 200)
+      const b = this.city.boundingBox;
+      const coreBox = {
+        minX: Math.max(b.min.x + 8, -220),
+        maxX: Math.min(b.max.x - 8, 220),
+        minZ: Math.max(b.min.z + 8, -300),
+        maxZ: Math.min(b.max.z - 8, 200)
+      };
+      const cands = [];
+      for (let gx = coreBox.minX; gx <= coreBox.maxX; gx += 4.6) {
+        for (let gz = coreBox.minZ; gz <= coreBox.maxZ; gz += 4.6) {
+          cands.push({ x: gx + (this._rand() - 0.5) * 3.8, z: gz + (this._rand() - 0.5) * 3.8 });
+        }
+      }
+      shuffle(cands);
+      return { b, coreBox, cands };
     };
-    const cands = [];
-    for (let gx = coreBox.minX; gx <= coreBox.maxX; gx += 4.6) {
-      for (let gz = coreBox.minZ; gz <= coreBox.maxZ; gz += 4.6) {
-        cands.push({ x: gx + (this._rand() - 0.5) * 3.8, z: gz + (this._rand() - 0.5) * 3.8 });
-      }
-    }
-    shuffle(cands);
 
-    const casaInnerCands = [];
-    const casaEdgeCands = [];
-    const casaOpenCands = [];
-    const bvh = this.city.obstacleBVH;
-    for (let gx = Math.max(b.min.x + 8, -1380); gx <= Math.min(b.max.x - 8, -40); gx += 3.0) {
-      for (let gz = Math.max(b.min.z + 8, -1440); gz <= Math.min(b.max.z - 8, 140); gz += 3.0) {
+    const casaInnerCands = [], casaEdgeCands = [], casaOpenCands = [];
+    const scanCasaRow = (gx, b, casaZ0, casaZ1, bvh) => {
+      for (let gz = casaZ0; gz <= casaZ1; gz += 3.0) {
         const x = gx + (this._rand() - 0.5) * 2.2;
         const z = gz + (this._rand() - 0.5) * 2.2;
         if (this.city.getExpansionZone?.(x, z) !== 'casa') continue;
@@ -382,46 +418,36 @@ export class CorpseManager {
         else if (nearWalls === 1) casaEdgeCands.push({ x, z });
         else casaOpenCands.push({ x, z });
       }
-    }
-    shuffle(casaInnerCands);
-    shuffle(casaEdgeCands);
-    shuffle(casaOpenCands);
+    };
 
-    const outerCands = [];
-    for (let gx = b.min.x + 8; gx <= b.max.x - 8; gx += 7.5) {
-      for (let gz = b.min.z + 8; gz <= b.max.z - 8; gz += 7.5) {
-        const x = gx + (this._rand() - 0.5) * 5.0;
-        const z = gz + (this._rand() - 0.5) * 5.0;
-        if (x >= coreBox.minX && x <= coreBox.maxX && z >= coreBox.minZ && z <= coreBox.maxZ) continue;
-        if (this.city.isIslandPoint?.(x, z)) continue;
-        if (this.city.getExpansionZone?.(x, z) === 'casa') continue;
-        outerCands.push({ x, z });
+    const collectOuterCands = (b, coreBox) => {
+      const outerCands = [];
+      for (let gx = b.min.x + 8; gx <= b.max.x - 8; gx += 7.5) {
+        for (let gz = b.min.z + 8; gz <= b.max.z - 8; gz += 7.5) {
+          const x = gx + (this._rand() - 0.5) * 5.0;
+          const z = gz + (this._rand() - 0.5) * 5.0;
+          if (x >= coreBox.minX && x <= coreBox.maxX && z >= coreBox.minZ && z <= coreBox.maxZ) continue;
+          if (this.city.isIslandPoint?.(x, z)) continue;
+          if (this.city.getExpansionZone?.(x, z) === 'casa') continue;
+          outerCands.push({ x, z });
+        }
       }
-    }
-    shuffle(outerCands);
+      shuffle(outerCands);
+      return outerCands;
+    };
 
-    const coreQuota = Math.floor(TARGET_CORPSES * 0.78);
-    const fillFromList = (list, quota) => {
-      for (let i = 0; i < list.length && spots.length < quota; i++) {
-        const base = list[i];
-        if (tryAddSpot(base.x, base.z) && this._rand() > 0.45 && spots.length < quota) {
-          const extras = this._rand() > 0.62 ? 2 : 1;
-          for (let e = 0; e < extras && spots.length < quota; e++) {
-            const ang = this._rand() * Math.PI * 2;
-            const dist = 0.85 + this._rand() * 1.15;
-            tryAddSpot(base.x + Math.cos(ang) * dist, base.z + Math.sin(ang) * dist);
-          }
+    const addCandGroup = (base) => {
+      if (tryAddSpot(base.x, base.z) && this._rand() > 0.45) {
+        const extras = this._rand() > 0.62 ? 2 : 1;
+        for (let e = 0; e < extras; e++) {
+          const ang = this._rand() * Math.PI * 2;
+          const dist = 0.85 + this._rand() * 1.15;
+          tryAddSpot(base.x + Math.cos(ang) * dist, base.z + Math.sin(ang) * dist);
         }
       }
     };
-    fillFromList(casaInnerCands, spots.length + 1250);
-    fillFromList(casaEdgeCands, spots.length + 220);
-    fillFromList(casaOpenCands, spots.length + 110);
-    fillFromList(cands, coreQuota);
-    fillFromList(outerCands, TARGET_CORPSES);
-    fillFromList(cands, TARGET_CORPSES);
 
-    for (let i = 0; i < spots.length; i++) {
+    const addSpotMatrix = (i) => {
       const sp = spots[i];
       const varIdx = Math.floor(this._rand() * this.variants.length);
       const { bodyMatrix, stainMatrix } = this._computeMatrices(sp);
@@ -432,40 +458,101 @@ export class CorpseManager {
       let bucket = this.corpseGrid.get(gk);
       if (!bucket) this.corpseGrid.set(gk, (bucket = []));
       bucket.push(item);
+    };
+
+    const finalizeMeshes = () => {
+      const perVariantCap = 240;
+      for (let v = 0; v < this.variants.length; v++) {
+        const variant = this.variants[v];
+        const mesh = new THREE.InstancedMesh(variant.geometry, variant.material, perVariantCap);
+        mesh.castShadow = false;
+        mesh.receiveShadow = !IS_MOBILE;
+        mesh.frustumCulled = false;
+        mesh.count = 0;
+        mesh.visible = false;
+        variant.instancedMesh = mesh;
+        this.group.add(mesh);
+      }
+
+      this.stainTex = createCorpseStainTexture();
+      const stainGeo = new THREE.PlaneGeometry(0.74, 0.90);
+      stainGeo.rotateX(-Math.PI / 2);
+      const stainMat = new THREE.MeshBasicMaterial({
+        map: this.stainTex,
+        transparent: true,
+        opacity: 0.90,
+        depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -3
+      });
+      this.stainMesh = new THREE.InstancedMesh(stainGeo, stainMat, 360);
+      this.stainMesh.frustumCulled = false;
+      this.stainMesh.renderOrder = 2;
+      this.stainMesh.count = 0;
+      this.stainMesh.visible = false;
+      this.group.add(this.stainMesh);
+
+      this._streamVisible(heroSpawn, true);
+    };
+
+    if (!yieldFn) {
+      const { b, coreBox, cands } = prepareSpotCands();
+      const casaX0 = Math.max(b.min.x + 8, -1380), casaX1 = Math.min(b.max.x - 8, -40);
+      const casaZ0 = Math.max(b.min.z + 8, -1440), casaZ1 = Math.min(b.max.z - 8, 140);
+      for (let gx = casaX0; gx <= casaX1; gx += 3.0) scanCasaRow(gx, b, casaZ0, casaZ1, this.city.obstacleBVH);
+      shuffle(casaInnerCands); shuffle(casaEdgeCands); shuffle(casaOpenCands);
+      const outerCands = collectOuterCands(b, coreBox);
+      const fillSync = (list, quota) => { for (let i = 0; i < list.length && spots.length < quota; i++) addCandGroup(list[i]); };
+      fillSync(casaInnerCands, spots.length + (IS_MOBILE ? 800 : 1250));
+      fillSync(casaEdgeCands, spots.length + (IS_MOBILE ? 140 : 220));
+      fillSync(casaOpenCands, spots.length + (IS_MOBILE ? 75 : 110));
+      fillSync(cands, Math.floor(TARGET_CORPSES * 0.78));
+      fillSync(outerCands, TARGET_CORPSES);
+      fillSync(cands, TARGET_CORPSES);
+      for (let i = 0; i < spots.length; i++) addSpotMatrix(i);
+      finalizeMeshes();
+      return;
     }
 
-    const perVariantCap = 240;
-    for (let v = 0; v < this.variants.length; v++) {
-      const variant = this.variants[v];
-      const mesh = new THREE.InstancedMesh(variant.geometry, variant.material, perVariantCap);
-      mesh.castShadow = false;
-      mesh.receiveShadow = true;
-      mesh.frustumCulled = false;
-      mesh.count = 0;
-      mesh.visible = false;
-      variant.instancedMesh = mesh;
-      this.group.add(mesh);
-    }
-
-    this.stainTex = createCorpseStainTexture();
-    const stainGeo = new THREE.PlaneGeometry(0.74, 0.90);
-    stainGeo.rotateX(-Math.PI / 2);
-    const stainMat = new THREE.MeshBasicMaterial({
-      map: this.stainTex,
-      transparent: true,
-      opacity: 0.90,
-      depthWrite: false,
-      polygonOffset: true,
-      polygonOffsetFactor: -3
-    });
-    this.stainMesh = new THREE.InstancedMesh(stainGeo, stainMat, 360);
-    this.stainMesh.frustumCulled = false;
-    this.stainMesh.renderOrder = 2;
-    this.stainMesh.count = 0;
-    this.stainMesh.visible = false;
-    this.group.add(this.stainMesh);
-
-    this._streamVisible(heroSpawn, true);
+    return (async () => {
+      let lastYield = performance.now();
+      const maybeYield = async () => {
+        if (performance.now() - lastYield >= 6) {
+          await yieldFn();
+          lastYield = performance.now();
+        }
+      };
+      const { b, coreBox, cands } = prepareSpotCands();
+      await yieldFn();
+      lastYield = performance.now();
+      const casaX0 = Math.max(b.min.x + 8, -1380), casaX1 = Math.min(b.max.x - 8, -40);
+      const casaZ0 = Math.max(b.min.z + 8, -1440), casaZ1 = Math.min(b.max.z - 8, 140);
+      for (let gx = casaX0; gx <= casaX1; gx += 3.0) {
+        scanCasaRow(gx, b, casaZ0, casaZ1, this.city.obstacleBVH);
+        await maybeYield();
+      }
+      shuffle(casaInnerCands); shuffle(casaEdgeCands); shuffle(casaOpenCands);
+      const outerCands = collectOuterCands(b, coreBox);
+      await yieldFn();
+      lastYield = performance.now();
+      const fillAsync = async (list, quota) => {
+        for (let i = 0; i < list.length && spots.length < quota; i++) {
+          addCandGroup(list[i]);
+          if ((i & 63) === 63) await maybeYield();
+        }
+      };
+      await fillAsync(casaInnerCands, spots.length + (IS_MOBILE ? 800 : 1250));
+      await fillAsync(casaEdgeCands, spots.length + (IS_MOBILE ? 140 : 220));
+      await fillAsync(casaOpenCands, spots.length + (IS_MOBILE ? 75 : 110));
+      await fillAsync(cands, Math.floor(TARGET_CORPSES * 0.78));
+      await fillAsync(outerCands, TARGET_CORPSES);
+      await fillAsync(cands, TARGET_CORPSES);
+      for (let i = 0; i < spots.length; i++) {
+        addSpotMatrix(i);
+        if ((i & 63) === 63) await maybeYield();
+      }
+      finalizeMeshes();
+    })();
   }
 
   _computeMatrices(sp) {

@@ -109,14 +109,30 @@ export class MapSystem {
       if (wp && Number.isFinite(wp.x) && Number.isFinite(wp.z)) this.waypoint = { x: wp.x, z: wp.z };
     } catch { /* ignore */ }
 
-    this._bakeAtlas();
+    if (!deps?.deferBake) this._bakeAtlasSync();
     for (const [el, ev, cb, opt] of this._events) el?.addEventListener(ev, cb, opt);
+  }
+
+  static async createAsync(deps, yieldFn = null) {
+    const inst = new MapSystem({ ...deps, deferBake: true });
+    await inst._bakeAtlasAsync(yieldFn);
+    return inst;
   }
 
   setOpenChangeCallback(cb) { this._onToggle = cb; }
   _saveWp() { try { localStorage.setItem(STORAGE_KEY, JSON.stringify(this.waypoint)); } catch { /* ignore */ } }
 
-  _bakeAtlas() {
+  _bakeAtlasSync() {
+    const ctx = this._prepareBakeAtlas();
+    this._runBakeSteps(ctx, null);
+  }
+
+  async _bakeAtlasAsync(yieldFn) {
+    const ctx = this._prepareBakeAtlas();
+    await this._runBakeSteps(ctx, yieldFn);
+  }
+
+  _prepareBakeAtlas() {
     const t0 = performance.now();
     const bridgeSet = new Set(this.cityExpansion?.bridgeGroundMeshes || []);
     const airportSet = new Set(this.airport?.groundMeshes || []);
@@ -155,7 +171,10 @@ export class MapSystem {
       this.worldMinX = (rMinX + rMaxX - span) * 0.5;
       this.worldMinZ = (rMinZ + rMaxZ - span) * 0.5;
     }
+    return { t0, roadList };
+  }
 
+  _runBakeSteps({ t0, roadList }, yieldFn) {
     const S = ATLAS_SIZE, total = S * S;
     const img = this.atlasCtx.createImageData(S, S);
     const pixels = new Uint32Array(img.data.buffer);
@@ -163,26 +182,28 @@ export class MapSystem {
     const pack = (r, g, b) => (255 << 24) | (b << 16) | (g << 8) | r;
     const COL_SEA = pack(50, 69, 89), COL_LAND = pack(68, 71, 67), COL_SHORE = pack(34, 43, 52);
     const COL_ROAD = pack(176, 181, 188), COL_BRIDGE = pack(206, 212, 220), COL_EDGE = pack(28, 32, 38);
-
     const hasGrid = Boolean(this.oceanSystem?._coastGrid);
-    for (let py = 0; py < S; py += 4) {
-      const wz = this.worldMinZ + ((py + 2) / S) * this.worldSize;
-      for (let px = 0; px < S; px += 4) {
-        const wx = this.worldMinX + ((px + 2) / S) * this.worldSize;
-        const sea = hasGrid && this.oceanSystem.isExteriorSeaPoint(wx, wz);
-        const col = sea ? COL_SEA : COL_LAND, pv = sea ? 0 : 1;
-        for (let dy = 0; dy < 4; dy++) {
-          const row = (py + dy) * S + px;
-          pixels[row] = pixels[row + 1] = pixels[row + 2] = pixels[row + 3] = col;
-          prio[row] = prio[row + 1] = prio[row + 2] = prio[row + 3] = pv;
+
+    const fillCoast = () => {
+      for (let py = 0; py < S; py += 4) {
+        const wz = this.worldMinZ + ((py + 2) / S) * this.worldSize;
+        for (let px = 0; px < S; px += 4) {
+          const wx = this.worldMinX + ((px + 2) / S) * this.worldSize;
+          const sea = hasGrid && this.oceanSystem.isExteriorSeaPoint(wx, wz);
+          const col = sea ? COL_SEA : COL_LAND, pv = sea ? 0 : 1;
+          for (let dy = 0; dy < 4; dy++) {
+            const row = (py + dy) * S + px;
+            pixels[row] = pixels[row + 1] = pixels[row + 2] = pixels[row + 3] = col;
+            prio[row] = prio[row + 1] = prio[row + 2] = prio[row + 3] = pv;
+          }
         }
       }
-    }
+    };
 
-    const scale = S / this.worldSize;
-    for (const [mesh, lp, minNySq] of roadList) {
+    const rasterizeMesh = ([mesh, lp, minNySq]) => {
       const pos = mesh.geometry.attributes.position;
-      if (!pos) continue;
+      if (!pos) return;
+      const scale = S / this.worldSize;
       const e = mesh.matrixWorld.elements, idx = mesh.geometry.index, count = idx ? idx.count : pos.count;
       const idxArr = idx?.array || null, arr = (!pos.isInterleavedBufferAttribute && !pos.normalized) ? pos.array : null, pStride = arr ? pos.itemSize : 3;
       const ax0 = e[0] * scale, ax4 = e[4] * scale, ax8 = e[8] * scale, ax12 = (e[12] - this.worldMinX) * scale;
@@ -214,7 +235,7 @@ export class MapSystem {
 
         // Incremental edge evaluation: additions only inside pixel loop
         const a0 = e01x * sgn, b0 = -e01y * sgn, a1 = e12x * sgn, b1 = -e12y * sgn, a2 = e20x * sgn, b2 = -e20y * sgn;
-        const t0 = -(Math.abs(e01x) + Math.abs(e01y)) * 0.35, t1 = -(Math.abs(e12x) + Math.abs(e12y)) * 0.35, t2 = -(Math.abs(e20x) + Math.abs(e20y)) * 0.35;
+        const t0e = -(Math.abs(e01x) + Math.abs(e01y)) * 0.35, t1e = -(Math.abs(e12x) + Math.abs(e12y)) * 0.35, t2e = -(Math.abs(e20x) + Math.abs(e20y)) * 0.35;
         let w0Row = a0 * (minY + 0.5 - sy0) + b0 * (minX + 0.5 - sx0);
         let w1Row = a1 * (minY + 0.5 - sy1) + b1 * (minX + 0.5 - sx1);
         let w2Row = a2 * (minY + 0.5 - sy2) + b2 * (minX + 0.5 - sx2);
@@ -222,39 +243,62 @@ export class MapSystem {
         for (let py = minY; py <= maxY; py++) {
           let w0 = w0Row, w1 = w1Row, w2 = w2Row, pid = py * S + minX;
           for (let px = minX; px <= maxX; px++, pid++, w0 += b0, w1 += b1, w2 += b2) {
-            if (prio[pid] < lp && w0 >= t0 && w1 >= t1 && w2 >= t2) { pixels[pid] = col; prio[pid] = lp; }
+            if (prio[pid] < lp && w0 >= t0e && w1 >= t1e && w2 >= t2e) { pixels[pid] = col; prio[pid] = lp; }
           }
           w0Row += a0; w1Row += a1; w2Row += a2;
         }
       }
-    }
+    };
 
-    // Crisp 1px outer borders in-place (marks pixels outside roads/shoreline without extra full copy)
-    for (let y = 1; y < S - 1; y++) {
-      const row = y * S;
-      for (let x = 1; x < S - 1; x++) {
-        const pid = row + x, p = prio[pid];
-        if (p >= 2) continue;
-        if ((prio[pid - 1] & 6) || (prio[pid + 1] & 6) || (prio[pid - S] & 6) || (prio[pid + S] & 6)) pixels[pid] = COL_EDGE;
-        else if (p === 1 && ((prio[pid - 1] & 3) === 0 || (prio[pid + 1] & 3) === 0 || (prio[pid - S] & 3) === 0 || (prio[pid + S] & 3) === 0)) pixels[pid] = COL_SHORE;
+    const finishBake = () => {
+      // Crisp 1px outer borders in-place (marks pixels outside roads/shoreline without extra full copy)
+      for (let y = 1; y < S - 1; y++) {
+        const row = y * S;
+        for (let x = 1; x < S - 1; x++) {
+          const pid = row + x, p = prio[pid];
+          if (p >= 2) continue;
+          if ((prio[pid - 1] & 6) || (prio[pid + 1] & 6) || (prio[pid - S] & 6) || (prio[pid + S] & 6)) pixels[pid] = COL_EDGE;
+          else if (p === 1 && ((prio[pid - 1] & 3) === 0 || (prio[pid + 1] & 3) === 0 || (prio[pid - S] & 3) === 0 || (prio[pid + S] & 3) === 0)) pixels[pid] = COL_SHORE;
+        }
       }
+
+      this.atlasCtx.putImageData(img, 0, 0);
+
+      // Reuse prio (384x384) in-place as inward road-depth grid (0 = off-road, 1..255 = distance inside road)
+      for (let i = 0; i < total; i++) {
+        const x = i % S, y = (i - x) / S;
+        prio[i] = (x > 0 && y > 0 && x < S - 1 && y < S - 1 && prio[i] >= 2)
+          ? Math.min(255, Math.min(prio[i - 1], prio[i - S]) + 1)
+          : 0;
+      }
+      for (let i = total - S - 2; i > S; i--) {
+        if (prio[i]) prio[i] = Math.min(prio[i], Math.min(prio[i + 1], prio[i + S]) + 1);
+      }
+      this._roadGrid = prio;
+
+      console.log(`[MapSystem] Baked ${S}x${S} road atlas in ${(performance.now() - t0).toFixed(1)}ms`);
+    };
+
+    if (!yieldFn) {
+      fillCoast();
+      for (let r = 0; r < roadList.length; r++) rasterizeMesh(roadList[r]);
+      finishBake();
+      return;
     }
 
-    this.atlasCtx.putImageData(img, 0, 0);
-
-    // Reuse prio (384x384) in-place as inward road-depth grid (0 = off-road, 1..255 = distance inside road)
-    for (let i = 0; i < total; i++) {
-      const x = i % S, y = (i - x) / S;
-      prio[i] = (x > 0 && y > 0 && x < S - 1 && y < S - 1 && prio[i] >= 2)
-        ? Math.min(255, Math.min(prio[i - 1], prio[i - S]) + 1)
-        : 0;
-    }
-    for (let i = total - S - 2; i > S; i--) {
-      if (prio[i]) prio[i] = Math.min(prio[i], Math.min(prio[i + 1], prio[i + S]) + 1);
-    }
-    this._roadGrid = prio;
-
-    console.log(`[MapSystem] Baked ${S}x${S} road atlas in ${(performance.now() - t0).toFixed(1)}ms`);
+    return (async () => {
+      fillCoast();
+      let lastYield = performance.now();
+      for (let r = 0; r < roadList.length; r++) {
+        rasterizeMesh(roadList[r]);
+        if (performance.now() - lastYield >= 6) {
+          await yieldFn();
+          lastYield = performance.now();
+        }
+      }
+      await yieldFn();
+      finishBake();
+    })();
   }
 
   /** O(1) lookup: inward road pixel depth (0 if off-road). */

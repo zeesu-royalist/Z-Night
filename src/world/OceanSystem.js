@@ -1,10 +1,11 @@
 import * as THREE from 'three';
 import { PERSIAN_BASEMENT_ENTRANCE } from './CityExpansion.js';
 
+const IS_MOBILE_OCEAN = typeof window !== 'undefined' && (window.matchMedia?.('(pointer: coarse)')?.matches || navigator.maxTouchPoints > 0);
 const SEA_LEVEL = 0.50;
 const SEA_FLOOR_Y = SEA_LEVEL - 2.3;
 const OCEAN_SIZE = 1520;
-const OCEAN_SEGMENTS = 48;
+const OCEAN_SEGMENTS = IS_MOBILE_OCEAN ? 36 : 48;
 const SNAP_STEP = OCEAN_SIZE / OCEAN_SEGMENTS;
 const COAST_STEP = 2; // Ultra-fine 2m coastline eliminates 2m road cracks & hugs every road curb flush
 
@@ -1228,26 +1229,34 @@ export class OceanSystem {
 
           if (landMask > 0.55 && depthNorm < 0.05) discard;
 
-          vec2 uv1 = vWorldPos.xz * 0.14 + vec2(uTime * 0.020, uTime * 0.014);
-          vec2 rotXz = vec2(
-            vWorldPos.x * 0.80 - vWorldPos.z * 0.60,
-            vWorldPos.x * 0.60 + vWorldPos.z * 0.80
-          );
-          vec2 uv2 = rotXz * 0.23 + vec2(-uTime * 0.016, uTime * 0.024);
-          vec3 n1 = texture2D(uNormalMap, uv1).xyz * 2.0 - 1.0;
-          vec3 n2 = texture2D(uNormalMap, uv2).xyz * 2.0 - 1.0;
-
           vec3 toCam = cameraPosition - vWorldPos;
           float camDist = length(toCam);
           vec3 V = toCam / max(camDist, 0.001);
           float detailFade = 1.0 - smoothstep(18.0, 140.0, camDist);
-          float normalStrength = mix(0.06, 0.24, detailFade);
 
-          vec3 N = normalize(vec3(
-            (n1.x + n2.x * 0.72) * normalStrength,
-            1.0,
-            (n1.y + n2.y * 0.72) * normalStrength
-          ));
+          vec3 n1 = vec3(0.0);
+          vec3 n2 = vec3(0.0);
+          vec3 N = vec3(0.0, 1.0, 0.0);
+          if (detailFade > 0.01 || (shoreBand > 0.01 && depthNorm < 0.25)) {
+            vec2 uv1 = vWorldPos.xz * 0.14 + vec2(uTime * 0.020, uTime * 0.014);
+            vec2 rotXz = vec2(
+              vWorldPos.x * 0.80 - vWorldPos.z * 0.60,
+              vWorldPos.x * 0.60 + vWorldPos.z * 0.80
+            );
+            vec2 uv2 = rotXz * 0.23 + vec2(-uTime * 0.016, uTime * 0.024);
+            n1 = texture2D(uNormalMap, uv1).xyz * 2.0 - 1.0;
+            n2 = texture2D(uNormalMap, uv2).xyz * 2.0 - 1.0;
+            float normalStrength = mix(0.06, 0.24, detailFade);
+            N = normalize(vec3(
+              (n1.x + n2.x * 0.72) * normalStrength,
+              1.0,
+              (n1.y + n2.y * 0.72) * normalStrength
+            ));
+          } else {
+            vec2 uv1 = vWorldPos.xz * 0.14 + vec2(uTime * 0.020, uTime * 0.014);
+            n1 = texture2D(uNormalMap, uv1).xyz * 2.0 - 1.0;
+            N = normalize(vec3(n1.x * 0.06, 1.0, n1.y * 0.06));
+          }
 
           float shallowMix = smoothstep(0.04, 0.68, depthNorm);
           vec3 waterBody = mix(uShallowColor, uDeepColor, shallowMix);
@@ -1273,12 +1282,14 @@ export class OceanSystem {
           vec3 glintCol = mix(uSunColor, vec3(0.76, 0.87, 1.0), uNightFactor);
           col += glintCol * (h128 * 1.4 + h16 * 0.16) * lightUp * mix(1.0, 0.52, uNightFactor);
 
-          float rippleNoise = (n1.x - n2.y) * 0.5 + 0.5;
-          float surfWave = sin(depthNorm * 24.0 - uTime * 2.4 + rippleNoise * 2.6);
-          float shoreEdge = (1.0 - smoothstep(0.0, 0.18, depthNorm)) * shoreBand;
-          float foamMask = smoothstep(0.24, 0.72, shoreEdge * (0.76 + surfWave * 0.36));
-          vec3 foamColor = mix(vec3(0.86, 0.93, 0.96), vec3(0.35, 0.48, 0.62), uNightFactor);
-          col = mix(col, foamColor, clamp(foamMask * 0.70, 0.0, 0.74));
+          if (shoreBand > 0.01 && depthNorm < 0.25) {
+            float rippleNoise = (n1.x - n2.y) * 0.5 + 0.5;
+            float surfWave = sin(depthNorm * 24.0 - uTime * 2.4 + rippleNoise * 2.6);
+            float shoreEdge = (1.0 - smoothstep(0.0, 0.18, depthNorm)) * shoreBand;
+            float foamMask = smoothstep(0.24, 0.72, shoreEdge * (0.76 + surfWave * 0.36));
+            vec3 foamColor = mix(vec3(0.86, 0.93, 0.96), vec3(0.35, 0.48, 0.62), uNightFactor);
+            col = mix(col, foamColor, clamp(foamMask * 0.70, 0.0, 0.74));
+          }
 
           gl_FragColor = vec4(col, 1.0);
           #include <tonemapping_fragment>

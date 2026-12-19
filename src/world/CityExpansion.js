@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { splitGeometryIntoSpatialCells } from '../systems/AssetLoader.js';
 import { createModernDoor } from './DoorBuilder.js';
 
 const TARGET_COAST_Y = 0.88;
@@ -567,6 +568,7 @@ export class CityExpansion {
     this.boundingBox = new THREE.Box3();
     this._districtBoxes = {};
     this._districtGroups = [];
+    this._subChunks = [];
     this._mountGroup = null;
     this._disposables = [];
     this.casaHomeDoor = null;
@@ -1392,39 +1394,66 @@ export class CityExpansion {
     }
     mat.needsUpdate = true;
 
-    const mesh = new THREE.Mesh(mergedGeo, mat);
-    mesh.name = `${tag}_${matName || 'part'}`;
-    mesh.castShadow = !this.isMobile && cls.isShadowCaster;
-    mesh.receiveShadow = true;
-    mesh.matrixAutoUpdate = false;
-    mesh.updateMatrix();
+    const triCount = (mergedGeo.index ? mergedGeo.index.count : (mergedGeo.attributes.position?.count || 0)) / 3;
+    const shouldSplitChunks = (tag === 'Persian' || tag === 'Casa') && triCount >= 4500;
 
-    (this._mountGroup || this.group).add(mesh);
-    this._disposables.push(mergedGeo);
-    if (created) created.push({ mesh, geo: mergedGeo, matName, cls });
-    if (cls.isGround) {
-      this.groundMeshes.push(mesh);
-      if (cls.extractCliffCollider) {
-        let cliffGeo = buildSteepCliffColliderGeometry(mergedGeo, 0.72);
-        if (cliffGeo && cls.cliffSkipBoxes) {
-          cliffGeo = carvePerimeterGates(cliffGeo, cls.cliffSkipBoxes);
-          if (!cliffGeo.attributes.position.count) {
-            cliffGeo.dispose();
-            cliffGeo = null;
-          }
-        }
-        if (cliffGeo) {
-          const cliffCollider = new THREE.Mesh(cliffGeo);
-          cliffCollider.name = `${mesh.name}_cliffCollider`;
-          cliffCollider.matrixAutoUpdate = false;
-          cliffCollider.updateMatrix();
-          cliffCollider.updateMatrixWorld(true);
-          this.obstacleMeshes.push(cliffCollider);
-          this._disposables.push(cliffGeo);
+    if (cls.isGround && cls.extractCliffCollider) {
+      let cliffGeo = buildSteepCliffColliderGeometry(mergedGeo, 0.72);
+      if (cliffGeo && cls.cliffSkipBoxes) {
+        cliffGeo = carvePerimeterGates(cliffGeo, cls.cliffSkipBoxes);
+        if (!cliffGeo.attributes.position.count) {
+          cliffGeo.dispose();
+          cliffGeo = null;
         }
       }
-    } else if (!cls.isVisualClutter) {
-      this.obstacleMeshes.push(mesh);
+      if (cliffGeo) {
+        const cliffCollider = new THREE.Mesh(cliffGeo);
+        cliffCollider.name = `${tag}_${matName || 'part'}_cliffCollider`;
+        cliffCollider.matrixAutoUpdate = false;
+        cliffCollider.updateMatrix();
+        cliffCollider.updateMatrixWorld(true);
+        this.obstacleMeshes.push(cliffCollider);
+        this._disposables.push(cliffGeo);
+      }
+    }
+
+    const mountChunk = (geo, chunkTag) => {
+      geo.computeBoundingBox();
+      geo.computeBoundingSphere();
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.name = chunkTag ? `${tag}_${matName || 'part'}_${chunkTag}` : `${tag}_${matName || 'part'}`;
+      mesh.castShadow = !this.isMobile && cls.isShadowCaster;
+      mesh.receiveShadow = true;
+      mesh.matrixAutoUpdate = false;
+      mesh.updateMatrix();
+
+      (this._mountGroup || this.group).add(mesh);
+      this._disposables.push(geo);
+      if (created) created.push({ mesh, geo, matName, cls });
+      if (cls.isGround) {
+        this.groundMeshes.push(mesh);
+      } else if (!cls.isVisualClutter) {
+        this.obstacleMeshes.push(mesh);
+      }
+      if (shouldSplitChunks && geo.boundingBox && !geo.boundingBox.isEmpty()) {
+        const bb = geo.boundingBox;
+        const cx = (bb.min.x + bb.max.x) * 0.5;
+        const cz = (bb.min.z + bb.max.z) * 0.5;
+        this._subChunks.push({
+          parentKey: tag.toLowerCase(),
+          mesh,
+          cx,
+          cz,
+          radius: Math.hypot(bb.max.x - cx, bb.max.z - cz)
+        });
+      }
+    };
+
+    if (shouldSplitChunks) {
+      const cells = splitGeometryIntoSpatialCells(mergedGeo, 136, 4500);
+      for (const [ck, cellGeo] of cells) mountChunk(cellGeo, ck);
+    } else {
+      mountChunk(mergedGeo, '');
     }
   }
 
@@ -2619,6 +2648,9 @@ export class CityExpansion {
       for (let i = 0; i < this._districtGroups.length; i++) {
         this._districtGroups[i].group.visible = true;
       }
+      for (let i = 0; i < this._subChunks.length; i++) {
+        this._subChunks[i].mesh.visible = true;
+      }
     }
   }
 
@@ -2631,6 +2663,14 @@ export class CityExpansion {
       const r = maxDist + d.radius;
       d.group.visible = dx * dx + dz * dz <= r * r;
     }
+    const subMax = Math.min(maxDist, this.isMobile ? 235 : 780);
+    for (let i = 0; i < this._subChunks.length; i++) {
+      const c = this._subChunks[i];
+      const dx = focusPos.x - c.cx;
+      const dz = focusPos.z - c.cz;
+      const r = subMax + c.radius;
+      c.mesh.visible = dx * dx + dz * dz <= r * r;
+    }
   }
 
   dispose() {
@@ -2641,6 +2681,8 @@ export class CityExpansion {
       this._disposables[i].dispose();
     }
     this._disposables.length = 0;
+    this._districtGroups.length = 0;
+    this._subChunks.length = 0;
     this.groundMeshes.length = 0;
     this.obstacleMeshes.length = 0;
   }

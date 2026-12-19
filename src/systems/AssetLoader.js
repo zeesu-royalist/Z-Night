@@ -60,6 +60,136 @@ export function mergeCleanGeometries(geos) {
 }
 
 /**
+ * Partition a static Float32 BufferGeometry into spatial XZ grid cells (disposes srcGeo only when split).
+ * Preserves all vertex positions, normals, UVs, and triangle windings identically.
+ * @param {THREE.BufferGeometry} srcGeo
+ * @param {number} cellSize
+ * @param {number} [minSplitTris=900]
+ * @returns {Map<string, THREE.BufferGeometry>}
+ */
+export function splitGeometryIntoSpatialCells(srcGeo, cellSize = 132, minSplitTris = 900) {
+  const cells = new Map();
+  const posAttr = srcGeo?.attributes?.position;
+  if (!posAttr || posAttr.count < 3) return cells;
+
+  const cleanGeo = srcGeo.index ? prepareCleanGeometry(srcGeo, null) : srcGeo;
+  const pos = cleanGeo.attributes.position;
+  const triCount = Math.floor(pos.count / 3);
+
+  if (triCount < minSplitTris) {
+    if (!cleanGeo.boundingBox) cleanGeo.computeBoundingBox();
+    const bb = cleanGeo.boundingBox;
+    const cx = Math.floor(((bb.min.x + bb.max.x) * 0.5) / cellSize);
+    const cz = Math.floor(((bb.min.z + bb.max.z) * 0.5) / cellSize);
+    cells.set(`${cx}_${cz}`, cleanGeo);
+    if (cleanGeo !== srcGeo) srcGeo.dispose();
+    return cells;
+  }
+
+  const pArr = pos.array;
+  const nArr = cleanGeo.attributes.normal?.array || null;
+  const uArr = cleanGeo.attributes.uv?.array || null;
+  const buckets = new Map();
+  const invThreeCell = 1 / (3 * cellSize);
+
+  for (let t = 0; t < triCount; t++) {
+    const pOff = t * 9;
+    const cx = Math.floor((pArr[pOff] + pArr[pOff + 3] + pArr[pOff + 6]) * invThreeCell);
+    const cz = Math.floor((pArr[pOff + 2] + pArr[pOff + 5] + pArr[pOff + 8]) * invThreeCell);
+    const key = `${cx}_${cz}`;
+    let b = buckets.get(key);
+    if (!b) buckets.set(key, (b = { pos: [], norm: nArr ? [] : null, uv: uArr ? [] : null }));
+    for (let k = 0; k < 9; k++) b.pos.push(pArr[pOff + k]);
+    if (b.norm) {
+      for (let k = 0; k < 9; k++) b.norm.push(nArr[pOff + k]);
+    }
+    if (b.uv) {
+      const uOff = t * 6;
+      for (let k = 0; k < 6; k++) b.uv.push(uArr[uOff + k]);
+    }
+  }
+
+  if (cleanGeo !== srcGeo) cleanGeo.dispose();
+  srcGeo.dispose();
+
+  for (const [key, b] of buckets) {
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(new Float32Array(b.pos), 3));
+    if (b.norm) g.setAttribute('normal', new THREE.Float32BufferAttribute(new Float32Array(b.norm), 3));
+    if (b.uv) g.setAttribute('uv', new THREE.Float32BufferAttribute(new Float32Array(b.uv), 2));
+    cells.set(key, g);
+  }
+  return cells;
+}
+
+/**
+ * Spatial-grid + same-material batcher for static hierarchies.
+ * Splits giant meshes across cells, merges matching materials per cell, and builds tight chunk culling data.
+ */
+export async function buildSpatialChunksAsync(entries, { chunkSize = 132, minSplitTris = 900, yieldFn = null } = {}) {
+  const cellMap = new Map();
+  let lastYield = typeof performance !== 'undefined' ? performance.now() : 0;
+  const maybeYield = async () => {
+    if (yieldFn && performance.now() - lastYield >= 6) {
+      await yieldFn();
+      lastYield = performance.now();
+    }
+  };
+
+  for (let i = 0; i < entries.length; i++) {
+    const entry = entries[i];
+    const clean = prepareCleanGeometry(entry.geo, entry.matrixWorld || null);
+    const split = splitGeometryIntoSpatialCells(clean, chunkSize, minSplitTris);
+    for (const [cellKey, cellGeo] of split) {
+      let matMap = cellMap.get(cellKey);
+      if (!matMap) cellMap.set(cellKey, (matMap = new Map()));
+      const bKey = `${entry.mat.uuid}_${entry.castShadow ? 1 : 0}_${entry.receiveShadow ? 1 : 0}`;
+      let b = matMap.get(bKey);
+      if (!b) matMap.set(bKey, (b = { mat: entry.mat, castShadow: entry.castShadow, receiveShadow: entry.receiveShadow, geos: [] }));
+      b.geos.push(cellGeo);
+    }
+    await maybeYield();
+  }
+
+  const chunks = [];
+  const disposables = [];
+  const box = new THREE.Box3();
+  const center = new THREE.Vector3();
+
+  for (const [cellKey, matMap] of cellMap) {
+    const grp = new THREE.Group();
+    grp.name = `CityChunk_${cellKey}`;
+    grp.matrixAutoUpdate = false;
+    grp.updateMatrix();
+    box.makeEmpty();
+
+    for (const b of matMap.values()) {
+      const merged = mergeCleanGeometries(b.geos);
+      if (!merged) continue;
+      merged.computeBoundingBox();
+      merged.computeBoundingSphere();
+      if (merged.boundingBox) box.union(merged.boundingBox);
+      const mesh = new THREE.Mesh(merged, b.mat);
+      mesh.castShadow = b.castShadow;
+      mesh.receiveShadow = b.receiveShadow;
+      mesh.matrixAutoUpdate = false;
+      mesh.updateMatrix();
+      grp.add(mesh);
+      disposables.push(merged);
+    }
+
+    if (grp.children.length > 0 && !box.isEmpty()) {
+      box.getCenter(center);
+      const radius = Math.hypot(box.max.x - center.x, box.max.z - center.z);
+      chunks.push({ group: grp, cx: center.x, cz: center.z, radius });
+    }
+    await maybeYield();
+  }
+
+  return { chunks, disposables };
+}
+
+/**
  * KHRMaterialsPbrSpecularGlossinessPlugin
  * Converts legacy glTF KHR_materials_pbrSpecularGlossiness materials
  * into standard Three.js MeshStandardMaterial so diffuse, specular/glossiness,
