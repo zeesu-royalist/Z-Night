@@ -42,6 +42,7 @@ export class BikeManager {
     this.carManager = carManager;
     this.oceanSystem = null;
     this.maxAnisotropy = maxAnisotropy;
+    this.isMobile = typeof window !== 'undefined' && (window.matchMedia?.('(pointer: coarse)')?.matches || navigator.maxTouchPoints > 0);
 
     this.template = null;
     this.bikes = [];
@@ -173,7 +174,10 @@ export class BikeManager {
     const wSize = new THREE.Vector3();
     for (const wt of wheelNodes) {
       wt.node.traverse((sub) => {
-        if (sub.isMesh) sub.castShadow = sub.receiveShadow = true;
+        if (sub.isMesh) {
+          sub.castShadow = !this.isMobile;
+          sub.receiveShadow = !this.isMobile;
+        }
       });
       wBox.setFromObject(wt.node);
       wBox.getCenter(wCenter);
@@ -195,7 +199,8 @@ export class BikeManager {
     rawClone.traverse((n) => {
       if (!n.isMesh || wheelSubSet.has(n)) return;
       if (Array.isArray(n.material) || !n.geometry) {
-        n.castShadow = n.receiveShadow = true;
+        n.castShadow = !this.isMobile;
+        n.receiveShadow = true;
         return;
       }
       const mat = n.material;
@@ -210,7 +215,8 @@ export class BikeManager {
     for (const bucket of batches.values()) {
       if (bucket.meshes.length === 1) {
         const m = bucket.meshes[0];
-        m.castShadow = m.receiveShadow = true;
+        m.castShadow = !this.isMobile;
+        m.receiveShadow = true;
         chassisPivot.attach(m);
         continue;
       }
@@ -219,10 +225,14 @@ export class BikeManager {
       if (merged) {
         for (const m of bucket.meshes) m.parent?.remove(m);
         const batch = new THREE.Mesh(merged, bucket.material);
-        batch.castShadow = batch.receiveShadow = true;
+        batch.castShadow = !this.isMobile;
+        batch.receiveShadow = true;
         chassisPivot.add(batch);
       } else {
-        for (const m of bucket.meshes) m.castShadow = m.receiveShadow = true;
+        for (const m of bucket.meshes) {
+          m.castShadow = !this.isMobile;
+          m.receiveShadow = true;
+        }
       }
     }
 

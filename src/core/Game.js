@@ -1107,14 +1107,14 @@ export class Game {
     this._cullLastX = pos.x;
     this._cullLastZ = pos.z;
     const isMob = MobileControls.isMobileScreen();
-    const maxDist = isMob ? 275 : 780;
-    this.city?.updateVisibility(pos, isMob ? 305 : 850);
+    const maxDist = isMob ? 260 : 780;
+    this.city?.updateVisibility(pos, isMob ? 260 : 850);
     this.cityExpansion?.updateVisibility(pos, maxDist);
     this.islandManager?.updateVisibility(pos, maxDist);
     if (this.airport && isMob) {
       const adx = pos.x + 308;
       const adz = pos.z - 78;
-      this.airport.setActive(adx * adx + adz * adz <= 360 * 360);
+      this.airport.setActive(adx * adx + adz * adz <= 340 * 340);
     }
   }
 

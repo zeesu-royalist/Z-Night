@@ -46,7 +46,8 @@ function mergeStaticAircraftMeshes(root, skipSet) {
     for (const src of bucket.sources) src.parent?.remove(src);
     createdGeos.push(merged);
     const mesh = new THREE.Mesh(merged, bucket.material);
-    mesh.castShadow = true;
+    const isMob = typeof window !== 'undefined' && (window.matchMedia?.('(pointer: coarse)')?.matches || navigator.maxTouchPoints > 0);
+    mesh.castShadow = !isMob;
     mesh.receiveShadow = true;
     mesh.frustumCulled = false;
     root.add(mesh);
@@ -109,7 +110,8 @@ function buildPropellerPivot(name, sourceMeshes, root, disposables) {
     disposables.push(merged);
 
     const mesh = new THREE.Mesh(merged, bucket.material);
-    mesh.castShadow = true;
+    const isMob = typeof window !== 'undefined' && (window.matchMedia?.('(pointer: coarse)')?.matches || navigator.maxTouchPoints > 0);
+    mesh.castShadow = !isMob;
     mesh.receiveShadow = true;
     mesh.frustumCulled = false;
     pivot.add(mesh);
@@ -151,6 +153,7 @@ export class PlaneManager {
     this.airport = airport;
     this.oceanSystem = null;
     this.maxAnisotropy = maxAnisotropy;
+    this.isMobile = typeof window !== 'undefined' && (window.matchMedia?.('(pointer: coarse)')?.matches || navigator.maxTouchPoints > 0);
 
     this.planes = [];
     this.activePlane = null;
@@ -336,7 +339,7 @@ export class PlaneManager {
       }
 
       if (!node.isMesh) return;
-      node.castShadow = true;
+      node.castShadow = !this.isMobile;
       node.receiveShadow = true;
       node.frustumCulled = true;
 
@@ -613,19 +616,21 @@ export class PlaneManager {
         const dx = hp.x - pos.x;
         const dz = hp.z - pos.z;
         const dSq = dx * dx + dz * dz;
-        const vis = dSq <= 270 * 270;
+        const vis = dSq <= (this.isMobile ? 210 * 210 : 270 * 270);
         if (p.group.visible !== vis) p.group.visible = vis;
-        if (vis) {
+        if (vis && !this.isMobile) {
           const wantShadow = dSq <= 60 * 60;
           if (p._shadowOn !== wantShadow) {
             p._shadowOn = wantShadow;
             p.group.traverse((n) => { if (n.isMesh && !n.material?.transparent && n !== p.contactShadow) n.castShadow = wantShadow; });
           }
         }
-      } else if (!p.group.visible || !p._shadowOn) {
+      } else if (!p.group.visible || (!this.isMobile && !p._shadowOn)) {
         p.group.visible = true;
-        p._shadowOn = true;
-        p.group.traverse((n) => { if (n.isMesh && !n.material?.transparent && n !== p.contactShadow) n.castShadow = true; });
+        if (!this.isMobile) {
+          p._shadowOn = true;
+          p.group.traverse((n) => { if (n.isMesh && !n.material?.transparent && n !== p.contactShadow) n.castShadow = true; });
+        }
       }
     }
 

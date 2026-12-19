@@ -14,7 +14,7 @@ export class Renderer {
     const isTouchDevice = typeof window !== 'undefined' && (window.matchMedia?.('(pointer: coarse)')?.matches || navigator.maxTouchPoints > 0);
     this._isTouchDevice = isTouchDevice;
     this._shadowFrame = 0;
-    this._baseDpr = Math.min(typeof window !== 'undefined' ? (window.devicePixelRatio || 1) : 1, isTouchDevice ? 1.25 : 1.5);
+    this._baseDpr = Math.min(typeof window !== 'undefined' ? (window.devicePixelRatio || 1) : 1, isTouchDevice ? 1.15 : 1.5);
     this._curDpr = this._baseDpr;
     this._emaFrameMs = 16.6;
     this._dprCooldown = 0;
@@ -78,31 +78,11 @@ export class Renderer {
   }
 
   /**
-   * Hysteresis-guarded Adaptive Dynamic Resolution Scaling for mobile touch devices.
-   * Keeps UI/HUD CSS crisp while scaling only WebGL backbuffer between 0.96x and 1.25x under sustained load.
+   * Avoid mid-gameplay WebGL backbuffer resizing on mobile (setSize stalls Chrome/Safari GPUs for 100-300ms).
+   * Static 1.15x DPR keeps textures crisp via 4x anisotropy with zero frame hitching.
    */
-  recordFramePacing(deltaMs) {
-    if (!this._isTouchDevice || deltaMs <= 1 || deltaMs >= 120) return;
-    this._emaFrameMs = this._emaFrameMs * 0.90 + deltaMs * 0.10;
-    if (this._dprCooldown > 0) {
-      this._dprCooldown--;
-      return;
-    }
-
-    const minDpr = 0.96;
-    let nextDpr = this._curDpr;
-    if (this._emaFrameMs > 26.5 && this._curDpr > minDpr + 0.02) {
-      nextDpr = Math.max(minDpr, +(this._curDpr - 0.14).toFixed(2));
-    } else if (this._emaFrameMs < 18.5 && this._curDpr < this._baseDpr - 0.02) {
-      nextDpr = Math.min(this._baseDpr, +(this._curDpr + 0.12).toFixed(2));
-    }
-
-    if (Math.abs(nextDpr - this._curDpr) >= 0.04) {
-      this._curDpr = nextDpr;
-      this._dprCooldown = 50;
-      this.instance.setPixelRatio(this._curDpr);
-      this.instance.setSize(this._vpW, this._vpH, false);
-    }
+  recordFramePacing(_deltaMs) {
+    // Intentionally no-op: keep stable allocated backbuffer to eliminate mobile compositor stalls.
   }
 
   /**
@@ -123,7 +103,7 @@ export class Renderer {
    */
   render(scene, camera) {
     if (this.isContextLost) return;
-    if (this._isTouchDevice && (++this._shadowFrame & 1) === 0) {
+    if (this._isTouchDevice && (++this._shadowFrame % 3) === 0) {
       this.instance.shadowMap.needsUpdate = true;
     }
     this.instance.render(scene, camera);

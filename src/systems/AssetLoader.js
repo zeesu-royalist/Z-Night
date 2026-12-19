@@ -60,71 +60,262 @@ export function mergeCleanGeometries(geos) {
 }
 
 /**
- * Partition a static Float32 BufferGeometry into spatial XZ grid cells (disposes srcGeo only when split).
- * Preserves all vertex positions, normals, UVs, and triangle windings identically.
+ * Eliminate Three.js transmission double-scene render passes on ALL devices (big FPS win on A330/Lada),
+ * and downgrade heavyweight MeshPhysicalMaterial clearcoat/ior shaders to crisp MeshStandardMaterial on mobile.
+ */
+export function sanitizeSceneMaterials(root, isMobile = false) {
+  if (!root) return;
+  const cache = new Map();
+  const convert = (m) => {
+    if (!m) return m;
+    if (cache.has(m.uuid)) return cache.get(m.uuid);
+
+    const hasTrans = typeof m.transmission === 'number' && m.transmission > 0;
+    const isPhys = Boolean(m.isMeshPhysicalMaterial);
+
+    if (hasTrans) {
+      m.transmission = 0;
+      m.transparent = false;
+      m.opacity = 1.0;
+      m.depthWrite = true;
+      m.roughness = Math.min(m.roughness ?? 0.12, 0.14);
+      m.metalness = Math.max(m.metalness ?? 0.25, 0.28);
+      if (m.color && m.color.r > 0.7 && m.color.g > 0.7 && m.color.b > 0.7) {
+        m.color.setHex(0x0c131c);
+      }
+      m.needsUpdate = true;
+    }
+
+    if (isMobile && isPhys) {
+      const std = new THREE.MeshStandardMaterial({
+        name: m.name,
+        color: m.color ? m.color.clone() : new THREE.Color(1, 1, 1),
+        map: m.map || null,
+        normalMap: m.normalMap || null,
+        roughnessMap: m.roughnessMap || null,
+        metalnessMap: m.metalnessMap || null,
+        emissive: m.emissive ? m.emissive.clone() : new THREE.Color(0, 0, 0),
+        emissiveMap: m.emissiveMap || null,
+        emissiveIntensity: m.emissiveIntensity ?? 1,
+        aoMap: m.aoMap || null,
+        aoMapIntensity: m.aoMapIntensity ?? 1,
+        alphaMap: m.alphaMap || null,
+        alphaTest: m.alphaTest || 0,
+        transparent: Boolean(m.transparent),
+        opacity: m.opacity ?? 1,
+        depthWrite: m.depthWrite !== false,
+        depthTest: m.depthTest !== false,
+        side: m.side ?? THREE.FrontSide,
+        vertexColors: Boolean(m.vertexColors),
+        roughness: m.roughness ?? 0.5,
+        metalness: m.metalness ?? 0.0,
+        envMapIntensity: m.envMapIntensity ?? 1.0
+      });
+      if (m.normalScale) std.normalScale.copy(m.normalScale);
+      m.dispose?.();
+      cache.set(m.uuid, std);
+      return std;
+    }
+
+    cache.set(m.uuid, m);
+    return m;
+  };
+
+  root.traverse((n) => {
+    if (!n.isMesh || !n.material) return;
+    if (Array.isArray(n.material)) {
+      let changed = false;
+      const next = n.material.map((mat) => {
+        const res = convert(mat);
+        if (res !== mat) changed = true;
+        return res;
+      });
+      if (changed) n.material = next;
+    } else {
+      const res = convert(n.material);
+      if (res !== n.material) n.material = res;
+    }
+  });
+}
+
+/**
+ * Partition a static BufferGeometry into spatial XZ grid cells via two-pass typed-array scatter
+ * (zero dynamic JS Array.push GC churn). Applies optional matrixWorld directly while copying.
+ * Disposes srcGeo only when disposeSource is true.
  * @param {THREE.BufferGeometry} srcGeo
  * @param {number} cellSize
  * @param {number} [minSplitTris=900]
+ * @param {THREE.Matrix4|null} [matrixWorld=null]
+ * @param {boolean} [disposeSource=true]
  * @returns {Map<string, THREE.BufferGeometry>}
  */
-export function splitGeometryIntoSpatialCells(srcGeo, cellSize = 132, minSplitTris = 900) {
+export function splitGeometryIntoSpatialCells(srcGeo, cellSize = 132, minSplitTris = 900, matrixWorld = null, disposeSource = true) {
   const cells = new Map();
   const posAttr = srcGeo?.attributes?.position;
   if (!posAttr || posAttr.count < 3) return cells;
 
-  const cleanGeo = srcGeo.index ? prepareCleanGeometry(srcGeo, null) : srcGeo;
-  const pos = cleanGeo.attributes.position;
-  const triCount = Math.floor(pos.count / 3);
+  const idxAttr = srcGeo.index;
+  const vertCount = idxAttr ? idxAttr.count : posAttr.count;
+  const triCount = Math.floor(vertCount / 3);
 
   if (triCount < minSplitTris) {
-    if (!cleanGeo.boundingBox) cleanGeo.computeBoundingBox();
-    const bb = cleanGeo.boundingBox;
+    const clean = matrixWorld || idxAttr ? prepareCleanGeometry(srcGeo, matrixWorld) : srcGeo;
+    if (!clean.boundingBox) clean.computeBoundingBox();
+    const bb = clean.boundingBox;
     const cx = Math.floor(((bb.min.x + bb.max.x) * 0.5) / cellSize);
     const cz = Math.floor(((bb.min.z + bb.max.z) * 0.5) / cellSize);
-    cells.set(`${cx}_${cz}`, cleanGeo);
-    if (cleanGeo !== srcGeo) srcGeo.dispose();
+    cells.set(`${cx}_${cz}`, clean);
+    if (disposeSource && clean !== srcGeo) srcGeo.dispose();
     return cells;
   }
 
-  const pArr = pos.array;
-  const nArr = cleanGeo.attributes.normal?.array || null;
-  const uArr = cleanGeo.attributes.uv?.array || null;
-  const buckets = new Map();
+  const normAttr = srcGeo.attributes.normal || null;
+  const uvAttr = srcGeo.attributes.uv || null;
+  const fastPos = (!posAttr.isInterleavedBufferAttribute && !posAttr.normalized && posAttr.itemSize === 3) ? posAttr.array : null;
+  const fastNorm = (normAttr && !normAttr.isInterleavedBufferAttribute && !normAttr.normalized && normAttr.itemSize === 3) ? normAttr.array : null;
+  const fastUv = (uvAttr && !uvAttr.isInterleavedBufferAttribute && !uvAttr.normalized && uvAttr.itemSize === 2) ? uvAttr.array : null;
+  const idxArr = idxAttr?.array || null;
+
+  const me = matrixWorld?.elements || null;
+  let n0 = 1, n1 = 0, n2 = 0, n3 = 0, n4 = 1, n5 = 0, n6 = 0, n7 = 0, n8 = 1;
+  if (me && normAttr) {
+    const nm = new THREE.Matrix3().getNormalMatrix(matrixWorld).elements;
+    n0 = nm[0]; n1 = nm[1]; n2 = nm[2];
+    n3 = nm[3]; n4 = nm[4]; n5 = nm[5];
+    n6 = nm[6]; n7 = nm[7]; n8 = nm[8];
+  }
+
+  // Pass 1: Assign each triangle to a spatial cell ID & count exact triangles per cell
+  const triCellIds = new Int32Array(triCount);
+  const cellKeyToId = new Map();
+  const cellKeys = [];
+  const cellCounts = [];
   const invThreeCell = 1 / (3 * cellSize);
 
   for (let t = 0; t < triCount; t++) {
-    const pOff = t * 9;
-    const cx = Math.floor((pArr[pOff] + pArr[pOff + 3] + pArr[pOff + 6]) * invThreeCell);
-    const cz = Math.floor((pArr[pOff + 2] + pArr[pOff + 5] + pArr[pOff + 8]) * invThreeCell);
-    const key = `${cx}_${cz}`;
-    let b = buckets.get(key);
-    if (!b) buckets.set(key, (b = { pos: [], norm: nArr ? [] : null, uv: uArr ? [] : null }));
-    for (let k = 0; k < 9; k++) b.pos.push(pArr[pOff + k]);
-    if (b.norm) {
-      for (let k = 0; k < 9; k++) b.norm.push(nArr[pOff + k]);
+    const i0 = t * 3;
+    const v0 = idxArr ? idxArr[i0] : (idxAttr ? idxAttr.getX(i0) : i0);
+    const v1 = idxArr ? idxArr[i0 + 1] : (idxAttr ? idxAttr.getX(i0 + 1) : i0 + 1);
+    const v2 = idxArr ? idxArr[i0 + 2] : (idxAttr ? idxAttr.getX(i0 + 2) : i0 + 2);
+
+    const o0 = v0 * 3, o1 = v1 * 3, o2 = v2 * 3;
+    let ax = fastPos ? fastPos[o0] : posAttr.getX(v0);
+    let ay = fastPos ? fastPos[o0 + 1] : posAttr.getY(v0);
+    let az = fastPos ? fastPos[o0 + 2] : posAttr.getZ(v0);
+    let bx = fastPos ? fastPos[o1] : posAttr.getX(v1);
+    let by = fastPos ? fastPos[o1 + 1] : posAttr.getY(v1);
+    let bz = fastPos ? fastPos[o1 + 2] : posAttr.getZ(v1);
+    let cxp = fastPos ? fastPos[o2] : posAttr.getX(v2);
+    let cyp = fastPos ? fastPos[o2 + 1] : posAttr.getY(v2);
+    let czp = fastPos ? fastPos[o2 + 2] : posAttr.getZ(v2);
+
+    let wx, wz;
+    if (me) {
+      wx = (me[0] * (ax + bx + cxp) + me[4] * (ay + by + cyp) + me[8] * (az + bz + czp)) * invThreeCell + me[12] / cellSize;
+      wz = (me[2] * (ax + bx + cxp) + me[6] * (ay + by + cyp) + me[10] * (az + bz + czp)) * invThreeCell + me[14] / cellSize;
+    } else {
+      wx = (ax + bx + cxp) * invThreeCell;
+      wz = (az + bz + czp) * invThreeCell;
     }
-    if (b.uv) {
-      const uOff = t * 6;
-      for (let k = 0; k < 6; k++) b.uv.push(uArr[uOff + k]);
+
+    const hash = ((Math.floor(wx) + 2048) & 0xfff) | (((Math.floor(wz) + 2048) & 0xfff) << 12);
+    let cid = cellKeyToId.get(hash);
+    if (cid === undefined) {
+      cid = cellKeys.length;
+      cellKeyToId.set(hash, cid);
+      cellKeys.push(`${Math.floor(wx)}_${Math.floor(wz)}`);
+      cellCounts.push(0);
+    }
+    triCellIds[t] = cid;
+    cellCounts[cid]++;
+  }
+
+  // Allocate exact-sized typed arrays once per cell (0 resizing, 0 JS Array.push)
+  const numCells = cellKeys.length;
+  const outPos = new Array(numCells);
+  const outNorm = normAttr ? new Array(numCells) : null;
+  const outUv = uvAttr ? new Array(numCells) : null;
+  const cursors = new Int32Array(numCells);
+
+  for (let c = 0; c < numCells; c++) {
+    const cnt = cellCounts[c];
+    outPos[c] = new Float32Array(cnt * 9);
+    if (outNorm) outNorm[c] = new Float32Array(cnt * 9);
+    if (outUv) outUv[c] = new Float32Array(cnt * 6);
+  }
+
+  // Pass 2: Scatter triangles directly into exact typed arrays
+  for (let t = 0; t < triCount; t++) {
+    const cid = triCellIds[t];
+    const dst = cursors[cid]++;
+    const pDst = outPos[cid];
+    const nDst = outNorm ? outNorm[cid] : null;
+    const uDst = outUv ? outUv[cid] : null;
+    const i0 = t * 3;
+    let pOff = dst * 9;
+    let uOff = dst * 6;
+
+    for (let k = 0; k < 3; k++) {
+      const vi = idxArr ? idxArr[i0 + k] : (idxAttr ? idxAttr.getX(i0 + k) : i0 + k);
+      const o3 = vi * 3;
+      const px = fastPos ? fastPos[o3] : posAttr.getX(vi);
+      const py = fastPos ? fastPos[o3 + 1] : posAttr.getY(vi);
+      const pz = fastPos ? fastPos[o3 + 2] : posAttr.getZ(vi);
+      if (me) {
+        pDst[pOff] = me[0] * px + me[4] * py + me[8] * pz + me[12];
+        pDst[pOff + 1] = me[1] * px + me[5] * py + me[9] * pz + me[13];
+        pDst[pOff + 2] = me[2] * px + me[6] * py + me[10] * pz + me[14];
+      } else {
+        pDst[pOff] = px;
+        pDst[pOff + 1] = py;
+        pDst[pOff + 2] = pz;
+      }
+
+      if (nDst) {
+        let nx = fastNorm ? fastNorm[o3] : normAttr.getX(vi);
+        let ny = fastNorm ? fastNorm[o3 + 1] : normAttr.getY(vi);
+        let nz = fastNorm ? fastNorm[o3 + 2] : normAttr.getZ(vi);
+        if (me) {
+          const rx = n0 * nx + n3 * ny + n6 * nz;
+          const ry = n1 * nx + n4 * ny + n7 * nz;
+          const rz = n2 * nx + n5 * ny + n8 * nz;
+          const invL = 1 / (Math.hypot(rx, ry, rz) || 1);
+          nDst[pOff] = rx * invL;
+          nDst[pOff + 1] = ry * invL;
+          nDst[pOff + 2] = rz * invL;
+        } else {
+          nDst[pOff] = nx;
+          nDst[pOff + 1] = ny;
+          nDst[pOff + 2] = nz;
+        }
+      }
+
+      if (uDst) {
+        const o2 = vi * 2;
+        uDst[uOff] = fastUv ? fastUv[o2] : uvAttr.getX(vi);
+        uDst[uOff + 1] = fastUv ? fastUv[o2 + 1] : uvAttr.getY(vi);
+        uOff += 2;
+      }
+      pOff += 3;
     }
   }
 
-  if (cleanGeo !== srcGeo) cleanGeo.dispose();
-  srcGeo.dispose();
+  if (disposeSource) srcGeo.dispose();
 
-  for (const [key, b] of buckets) {
+  for (let c = 0; c < numCells; c++) {
     const g = new THREE.BufferGeometry();
-    g.setAttribute('position', new THREE.Float32BufferAttribute(new Float32Array(b.pos), 3));
-    if (b.norm) g.setAttribute('normal', new THREE.Float32BufferAttribute(new Float32Array(b.norm), 3));
-    if (b.uv) g.setAttribute('uv', new THREE.Float32BufferAttribute(new Float32Array(b.uv), 2));
-    cells.set(key, g);
+    g.setAttribute('position', new THREE.Float32BufferAttribute(outPos[c], 3));
+    if (outNorm) g.setAttribute('normal', new THREE.Float32BufferAttribute(outNorm[c], 3));
+    else g.computeVertexNormals();
+    if (outUv) g.setAttribute('uv', new THREE.Float32BufferAttribute(outUv[c], 2));
+    cells.set(cellKeys[c], g);
   }
   return cells;
 }
 
 /**
  * Spatial-grid + same-material batcher for static hierarchies.
- * Splits giant meshes across cells, merges matching materials per cell, and builds tight chunk culling data.
+ * Splits giant meshes across cells directly from source attributes (zero extra Float32 clone).
  */
 export async function buildSpatialChunksAsync(entries, { chunkSize = 132, minSplitTris = 900, yieldFn = null } = {}) {
   const cellMap = new Map();
@@ -138,8 +329,7 @@ export async function buildSpatialChunksAsync(entries, { chunkSize = 132, minSpl
 
   for (let i = 0; i < entries.length; i++) {
     const entry = entries[i];
-    const clean = prepareCleanGeometry(entry.geo, entry.matrixWorld || null);
-    const split = splitGeometryIntoSpatialCells(clean, chunkSize, minSplitTris);
+    const split = splitGeometryIntoSpatialCells(entry.geo, chunkSize, minSplitTris, entry.matrixWorld || null, false);
     for (const [cellKey, cellGeo] of split) {
       let matMap = cellMap.get(cellKey);
       if (!matMap) cellMap.set(cellKey, (matMap = new Map()));
@@ -370,6 +560,8 @@ export class AssetLoader {
         bufRef,
         resourcePath,
         (gltf) => {
+          const isMobile = typeof window !== 'undefined' && (window.matchMedia?.('(pointer: coarse)')?.matches || navigator.maxTouchPoints > 0);
+          sanitizeSceneMaterials(gltf?.scene, isMobile);
           if (cacheResult) this.cache.set(url, gltf);
           if (onProgress) onProgress(100);
           resolve(gltf);

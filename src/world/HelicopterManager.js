@@ -159,7 +159,8 @@ function splitAndMountBellRotors(propMesh, mastHeadMesh, bodyPivot) {
         disposables.push(staticGeo);
         const staticMesh = new THREE.Mesh(staticGeo, mastHeadMesh.material);
         staticMesh.name = 'BellStaticMastBody';
-        staticMesh.castShadow = true;
+        const isMobS = typeof window !== 'undefined' && (window.matchMedia?.('(pointer: coarse)')?.matches || navigator.maxTouchPoints > 0);
+        staticMesh.castShadow = !isMobS;
         staticMesh.receiveShadow = true;
         bodyPivot.add(staticMesh);
         mastHeadMesh.parent?.remove(mastHeadMesh);
@@ -187,8 +188,9 @@ function splitAndMountBellRotors(propMesh, mastHeadMesh, bodyPivot) {
     mainRotorPivot.name = 'BellMainRotorPivot';
     mainRotorPivot.position.copy(pivotPos);
 
+    const isMobR = typeof window !== 'undefined' && (window.matchMedia?.('(pointer: coarse)')?.matches || navigator.maxTouchPoints > 0);
     const mainMesh = new THREE.Mesh(mainGeo, propMesh.material);
-    mainMesh.castShadow = true;
+    mainMesh.castShadow = !isMobR;
     mainMesh.receiveShadow = true;
     mainRotorPivot.add(mainMesh);
 
@@ -197,7 +199,7 @@ function splitAndMountBellRotors(propMesh, mastHeadMesh, bodyPivot) {
       headGeo.translate(-pivotPos.x, -pivotPos.y, -pivotPos.z);
       disposables.push(headGeo);
       const headMesh = new THREE.Mesh(headGeo, mastHeadMesh.material);
-      headMesh.castShadow = true;
+      headMesh.castShadow = !isMobR;
       headMesh.receiveShadow = true;
       mainRotorPivot.add(headMesh);
     }
@@ -218,7 +220,8 @@ function splitAndMountBellRotors(propMesh, mastHeadMesh, bodyPivot) {
     tailRotorPivot.position.copy(tc);
 
     const tailMesh = new THREE.Mesh(tailGeo, propMesh.material);
-    tailMesh.castShadow = true;
+    const isMobT = typeof window !== 'undefined' && (window.matchMedia?.('(pointer: coarse)')?.matches || navigator.maxTouchPoints > 0);
+    tailMesh.castShadow = !isMobT;
     tailMesh.receiveShadow = true;
     tailRotorPivot.add(tailMesh);
     bodyPivot.add(tailRotorPivot);
@@ -357,9 +360,10 @@ export class HelicopterManager {
     let bellPropMesh = null;
     let bellMastHeadMesh = null;
 
+    const isMobH = typeof window !== 'undefined' && (window.matchMedia?.('(pointer: coarse)')?.matches || navigator.maxTouchPoints > 0);
     rawScene.traverse((node) => {
       if (!node.isMesh) return;
-      node.castShadow = true;
+      node.castShadow = !isMobH;
       node.receiveShadow = true;
       node.frustumCulled = true;
 
@@ -540,8 +544,9 @@ export class HelicopterManager {
 
     const bodyPivot = new THREE.Group();
     bodyPivot.name = `${id}_BodyPivot`;
+    const isMobC = typeof window !== 'undefined' && (window.matchMedia?.('(pointer: coarse)')?.matches || navigator.maxTouchPoints > 0);
     const bodyMesh = new THREE.Mesh(bodyGeo, material);
-    bodyMesh.castShadow = true;
+    bodyMesh.castShadow = !isMobC;
     bodyMesh.receiveShadow = true;
     bodyPivot.add(bodyMesh);
     this._disposables.push(bodyGeo);
@@ -552,7 +557,7 @@ export class HelicopterManager {
       mainRotorPivot.name = `${id}_MainRotorPivot`;
       mainRotorPivot.position.set(0, upperOffsetY, 0);
       const uMesh = new THREE.Mesh(upperRotorGeo, material);
-      uMesh.castShadow = true;
+      uMesh.castShadow = !isMobC;
       mainRotorPivot.add(uMesh);
       bodyPivot.add(mainRotorPivot);
       this._disposables.push(upperRotorGeo);
@@ -564,7 +569,7 @@ export class HelicopterManager {
       coaxLowerPivot.name = `${id}_CoaxLowerPivot`;
       coaxLowerPivot.position.set(0, lowerOffsetY, 0);
       const lMesh = new THREE.Mesh(lowerRotorGeo, material);
-      lMesh.castShadow = true;
+      lMesh.castShadow = !isMobC;
       coaxLowerPivot.add(lMesh);
       bodyPivot.add(coaxLowerPivot);
       this._disposables.push(lowerRotorGeo);
@@ -880,13 +885,14 @@ export class HelicopterManager {
       const h = this.helicopters[i];
       this._updateRotors(h, dt);
       if (h !== this.activeHeli) {
+        const isMobH = typeof window !== 'undefined' && (window.matchMedia?.('(pointer: coarse)')?.matches || navigator.maxTouchPoints > 0);
         const pos = h.group.position;
         const dx = hp.x - pos.x;
         const dz = hp.z - pos.z;
         const dSq = dx * dx + dz * dz;
-        const vis = dSq <= 260 * 260;
+        const vis = dSq <= (isMobH ? 200 * 200 : 260 * 260);
         if (h.group.visible !== vis) h.group.visible = vis;
-        if (vis) {
+        if (vis && !isMobH) {
           const wantShadow = dSq <= 55 * 55;
           if (h._shadowOn !== wantShadow) {
             h._shadowOn = wantShadow;
@@ -894,9 +900,12 @@ export class HelicopterManager {
           }
         }
       } else if (!h.group.visible || !h._shadowOn) {
+        const isMobH = typeof window !== 'undefined' && (window.matchMedia?.('(pointer: coarse)')?.matches || navigator.maxTouchPoints > 0);
         h.group.visible = true;
-        h._shadowOn = true;
-        h.group.traverse((n) => { if (n.isMesh && !n.material?.transparent) n.castShadow = true; });
+        if (!isMobH) {
+          h._shadowOn = true;
+          h.group.traverse((n) => { if (n.isMesh && !n.material?.transparent) n.castShadow = true; });
+        }
       }
     }
 

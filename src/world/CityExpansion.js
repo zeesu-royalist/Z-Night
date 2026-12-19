@@ -1395,7 +1395,7 @@ export class CityExpansion {
     mat.needsUpdate = true;
 
     const triCount = (mergedGeo.index ? mergedGeo.index.count : (mergedGeo.attributes.position?.count || 0)) / 3;
-    const shouldSplitChunks = (tag === 'Persian' || tag === 'Casa') && triCount >= 4500;
+    const shouldSplitChunks = (tag === 'Persian' || tag === 'Casa' || tag === 'Industrial') && triCount >= 4500;
 
     if (cls.isGround && cls.extractCliffCollider) {
       let cliffGeo = buildSteepCliffColliderGeometry(mergedGeo, 0.72);
@@ -2663,7 +2663,7 @@ export class CityExpansion {
       const r = maxDist + d.radius;
       d.group.visible = dx * dx + dz * dz <= r * r;
     }
-    const subMax = Math.min(maxDist, this.isMobile ? 235 : 780);
+    const subMax = Math.min(maxDist, this.isMobile ? 200 : 780);
     for (let i = 0; i < this._subChunks.length; i++) {
       const c = this._subChunks[i];
       const dx = focusPos.x - c.cx;

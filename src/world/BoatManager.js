@@ -187,9 +187,10 @@ function buildNormalizedBoatTemplate(rawScene, spec) {
   const halfWidth = (rotSize.x * finalScale) * 0.5;
   const carrierBundle = spec.isCarrier ? buildCarrierDeckBundle(normalized, alignPivot, halfLength) : null;
 
+  const isMobile = typeof window !== 'undefined' && (window.matchMedia?.('(pointer: coarse)')?.matches || navigator.maxTouchPoints > 0);
   normalized.traverse((node) => {
     if (!node.isMesh) return;
-    node.castShadow = true;
+    node.castShadow = !isMobile;
     node.receiveShadow = true;
     node.frustumCulled = true;
   });
