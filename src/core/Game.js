@@ -1040,6 +1040,7 @@ export class Game {
       this.input?.onBlur?.();
       if (open && this.isAimMode) this.isAimMode = false;
     });
+    this.city.setRoadQuery(this.mapSystem);
 
     // Release startup-only world mesh lists once MapSystem & BVHs are built
     this.city._groundMeshes.length = 0;
@@ -1405,10 +1406,6 @@ export class Game {
       this.camera.setFirstPersonMode(shootingActive);
     }
 
-    const useCameraHeading = Boolean(
-      this.input && (MobileControls.isMobileScreen() || this.input.hasVirtualMovement())
-    );
-
     if (this.hero) {
       if (onFootCombatZone) {
         this.hero.group.visible = !shootingActive;
@@ -1434,8 +1431,7 @@ export class Game {
             this.activeZone === 'city' ? this.carManager : null,
             this.activeZone === 'city' ? this.helicopterManager : null,
             this.activeZone === 'city' ? this.planeManager : null,
-            this.camera ? this.camera.yaw : 0,
-            useCameraHeading,
+            this.camera,
             this.activeZone === 'city' ? this.bikeManager : null
           );
         }
@@ -1677,7 +1673,7 @@ export class Game {
         this.hero.group.visible = !m4ActiveNow;
       }
     }
-    this.camera.update(dt, this.hero, this.input, activeWorld, activeVehicle, useCameraHeading);
+    this.camera.update(dt, this.hero, this.input, activeWorld, activeVehicle);
 
     if (this.mobileControls) {
       let interactLabel = '';
@@ -2399,7 +2395,7 @@ export class Game {
 
     const refPos = targetVeh ? targetVeh.group.position : this.hero.getPosition();
     const clearRadius = activeCar ? Math.max(1.25, activeCar.radius + 0.35) : (activeBike ? 1.05 : 0.78);
-    const road = this.city.findNearestOpenRoad(
+    const road = this.city.findNearestRoadCenter(
       refPos.x, refPos.y, refPos.z, clearRadius, this.oceanSystem,
       (tx, ty, tz) => {
         if (!this.carManager) return true;

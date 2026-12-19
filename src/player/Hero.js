@@ -1,6 +1,13 @@
 import * as THREE from 'three';
 import { createContactShadowMesh } from '../systems/ContactShadow.js';
-// new 
+
+const TAU = Math.PI * 2;
+const wrapAngle = (a) => {
+  let d = a % TAU;
+  if (d > Math.PI) d -= TAU;
+  else if (d < -Math.PI) d += TAU;
+  return d;
+};
 const mkQ = (x, y, z) => new THREE.Quaternion().setFromEuler(new THREE.Euler(x, y, z));
 const mkBasisQ = (ax, ay) => {
   const x = ax.clone().normalize(), y = ay.clone().normalize();
@@ -74,7 +81,7 @@ export class Hero {
     this.collisionRadius = 0.26;
     this.runSpeed = 2.45;
     this.sprintSpeed = 3.75;
-    this.steerSpeed = 2.65; // Heading turn rate (rad/s) for A/D steering
+    this.steerSpeed = 2.65; // Heading turn rate (rad/s) for A/D key steering
     this.turnSpeed = 10.0;  // Smooth U-turn alignment rate
 
     // State
@@ -91,6 +98,7 @@ export class Hero {
     this.facingYaw = -Math.PI / 2; // Face straight down the 86m main avenue (-X)
     this._wasBackward = false;
     this._reverseTargetYaw = this.facingYaw;
+    this._isMobile = typeof window !== 'undefined' && (window.matchMedia?.('(pointer: coarse)')?.matches || navigator.maxTouchPoints > 0);
     this._sprintTimer = 0;
     this._sprintCooldown = 0;
 
@@ -1008,6 +1016,21 @@ export class Hero {
     return active;
   }
 
+  _turnTowards(targetYaw, rate, dt) {
+    const diff = wrapAngle(targetYaw - this.facingYaw);
+    this.facingYaw = wrapAngle(this.facingYaw + diff * (1 - Math.exp(-rate * dt)));
+    return diff;
+  }
+
+  _setCameraMoveDir(yaw, fwdAxis, strafeAxis) {
+    const sinY = Math.sin(yaw);
+    const cosY = Math.cos(yaw);
+    const dx = sinY * fwdAxis + cosY * strafeAxis;
+    const dz = cosY * fwdAxis - sinY * strafeAxis;
+    const invLen = 1 / (Math.hypot(dx, dz) || 1);
+    return this._moveDir.set(dx * invLen, 0, dz * invLen);
+  }
+
   /**
    * First-person WASD locomotion (W/S forward/back, A/D strafe) aligned to camera yaw.
    */
@@ -1024,12 +1047,7 @@ export class Hero {
     const sprinting = this._resolveSprint(dt, moveInput.sprint, fwdAxis !== 0 || strafeAxis !== 0);
 
     if (fwdAxis !== 0 || strafeAxis !== 0) {
-      const sinY = Math.sin(this.facingYaw);
-      const cosY = Math.cos(this.facingYaw);
-      const dirX = sinY * fwdAxis + cosY * strafeAxis;
-      const dirZ = cosY * fwdAxis - sinY * strafeAxis;
-      const len = Math.hypot(dirX, dirZ) || 1;
-      this._moveDir.set(dirX / len, 0, dirZ / len);
+      this._setCameraMoveDir(this.facingYaw, fwdAxis, strafeAxis);
 
       const speedBase = sprinting ? this.sprintSpeed : this.runSpeed;
       this.isMoving = true;
@@ -1052,7 +1070,7 @@ export class Hero {
     this._updateJumpPhysics(dt);
   }
 
-  update(dt, input, carManager = null, helicopterManager = null, planeManager = null, cameraYaw = 0, useCameraHeading = false, bikeManager = null) {
+  update(dt, input, carManager = null, helicopterManager = null, planeManager = null, camera = null, bikeManager = null) {
     if (this.inVehicle) return;
 
     this._startJump(input);
@@ -1063,44 +1081,32 @@ export class Hero {
     const sprinting = this._resolveSprint(dt, moveInput.sprint, hasInput);
 
     if (hasInput) {
-      if (useCameraHeading && fwdAxis !== 0 && steerAxis === 0) {
-        // Mobile camera-steered locomotion: Hero runs in exact direction camera faces (or opposite on Back)
+      const isDraggingCam = Boolean(input?.isDragging);
+      const camSteerForward = Boolean(camera?.manualAim) && fwdAxis > 0 && steerAxis === 0;
+      const mobileStraight = this._isMobile && fwdAxis !== 0 && steerAxis === 0;
+
+      if (isDraggingCam || camSteerForward || mobileStraight) {
         this._wasBackward = false;
-        const targetYaw = fwdAxis > 0 ? cameraYaw : cameraYaw + Math.PI;
-        const angleDiff = Math.atan2(
-          Math.sin(targetYaw - this.facingYaw),
-          Math.cos(targetYaw - this.facingYaw)
-        );
-        this.facingYaw += angleDiff * (1 - Math.exp(-22 * dt));
-        this.facingYaw = Math.atan2(Math.sin(this.facingYaw), Math.cos(this.facingYaw));
-        this.group.rotation.y = this.facingYaw;
-        this._moveDir.set(Math.sin(cameraYaw) * fwdAxis, 0, Math.cos(cameraYaw) * fwdAxis);
+        this._setCameraMoveDir(camera ? camera.yaw : 0, fwdAxis, steerAxis);
+        const angleDiff = this._turnTowards(Math.atan2(this._moveDir.x, this._moveDir.z), 22, dt);
+        if (camera && mobileStraight) camera.manualAim = true;
+        else if (camera && !isDraggingCam && Math.abs(angleDiff) < 0.04) camera.manualAim = false;
       } else {
-        // Desktop WASD tank-steer: S U-turns relative to heading, A/D turns left/right
+        if (camera) camera.manualAim = false;
         if (moveInput.backward && !moveInput.forward) {
           if (!this._wasBackward) {
             this._reverseTargetYaw = this.facingYaw + Math.PI;
             this._wasBackward = true;
           }
-          if (steerAxis !== 0) {
-            this._reverseTargetYaw += steerAxis * this.steerSpeed * dt;
-          }
-          const angleDiff = Math.atan2(
-            Math.sin(this._reverseTargetYaw - this.facingYaw),
-            Math.cos(this._reverseTargetYaw - this.facingYaw)
-          );
-          this.facingYaw += angleDiff * (1 - Math.exp(-this.turnSpeed * dt));
+          if (steerAxis !== 0) this._reverseTargetYaw += steerAxis * this.steerSpeed * dt;
+          this._turnTowards(this._reverseTargetYaw, this.turnSpeed, dt);
         } else {
           this._wasBackward = false;
-          if (steerAxis !== 0) {
-            this.facingYaw += steerAxis * this.steerSpeed * dt;
-          }
+          if (steerAxis !== 0) this.facingYaw = wrapAngle(this.facingYaw + steerAxis * this.steerSpeed * dt);
         }
-
-        this.facingYaw = Math.atan2(Math.sin(this.facingYaw), Math.cos(this.facingYaw));
-        this.group.rotation.y = this.facingYaw;
         this._moveDir.set(Math.sin(this.facingYaw), 0, Math.cos(this.facingYaw));
       }
+      this.group.rotation.y = this.facingYaw;
 
       const targetSpeed = (sprinting ? this.sprintSpeed : this.runSpeed) * this._getWaterSpeedFactor();
       this.isMoving = true;

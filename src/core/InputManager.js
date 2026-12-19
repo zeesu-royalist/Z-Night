@@ -211,19 +211,6 @@ export class InputManager {
   }
 
   /**
-   * True when virtual mobile forward/back movement is active.
-   * @returns {boolean}
-   */
-  hasVirtualMovement() {
-    return (
-      this.virtualKeys.has('KeyW') ||
-      this.virtualKeys.has('KeyS') ||
-      this.virtualKeys.has('KeyA') ||
-      this.virtualKeys.has('KeyD')
-    );
-  }
-
-  /**
    * Consume a single-frame key press (edge-triggered, e.g. KeyE).
    * @param {string} code
    * @returns {boolean}

@@ -241,7 +241,72 @@ export class MapSystem {
     }
 
     this.atlasCtx.putImageData(img, 0, 0);
+
+    // Reuse prio (384x384) in-place as inward road-depth grid (0 = off-road, 1..255 = distance inside road)
+    for (let i = 0; i < total; i++) {
+      const x = i % S, y = (i - x) / S;
+      prio[i] = (x > 0 && y > 0 && x < S - 1 && y < S - 1 && prio[i] >= 2)
+        ? Math.min(255, Math.min(prio[i - 1], prio[i - S]) + 1)
+        : 0;
+    }
+    for (let i = total - S - 2; i > S; i--) {
+      if (prio[i]) prio[i] = Math.min(prio[i], Math.min(prio[i + 1], prio[i + S]) + 1);
+    }
+    this._roadGrid = prio;
+
     console.log(`[MapSystem] Baked ${S}x${S} road atlas in ${(performance.now() - t0).toFixed(1)}ms`);
+  }
+
+  /** O(1) lookup: inward road pixel depth (0 if off-road). */
+  getRoadDepthAt(wx, wz) {
+    const g = this._roadGrid;
+    if (!g) return 0;
+    const px = Math.floor(((wx - this.worldMinX) / this.worldSize) * ATLAS_SIZE);
+    const py = Math.floor(((wz - this.worldMinZ) / this.worldSize) * ATLAS_SIZE);
+    return (px >= 0 && px < ATLAS_SIZE && py >= 0 && py < ATLAS_SIZE) ? g[py * ATLAS_SIZE + px] : 0;
+  }
+
+  /**
+   * Nearest valid real-road XZ using expanding atlas rings; prunes by bestScore before invoking validateFn.
+   */
+  findNearestRoadPoint(originX, originZ, validateFn, outSpot) {
+    const g = this._roadGrid;
+    if (!g) return null;
+    const S = ATLAS_SIZE, pxScale = this.worldSize / S, depthBonus = pxScale * pxScale * 0.55;
+    const px0 = Math.max(0, Math.min(S - 1, Math.floor(((originX - this.worldMinX) / this.worldSize) * S)));
+    const py0 = Math.max(0, Math.min(S - 1, Math.floor(((originZ - this.worldMinZ) / this.worldSize) * S)));
+
+    let bestScore = Infinity, found = false, firstHitR = -1;
+    const tryWorld = (wx, wz, depth) => {
+      const dx = wx - originX, dz = wz - originZ;
+      const score = dx * dx + dz * dz - (depth - 1) * depthBonus;
+      if (score >= bestScore) return;
+      const gy = validateFn(wx, wz);
+      if (gy === null) return;
+      bestScore = score;
+      outSpot.x = wx; outSpot.y = gy; outSpot.z = wz;
+      found = true;
+    };
+    const tryCell = (px, py) => {
+      const depth = (px >= 0 && px < S && py >= 0 && py < S) ? g[py * S + px] : 0;
+      if (depth) tryWorld(this.worldMinX + (px + 0.5) * pxScale, this.worldMinZ + (py + 0.5) * pxScale, depth);
+    };
+
+    const d0 = g[py0 * S + px0];
+    if (d0) tryWorld(originX, originZ, d0);
+    if (found) firstHitR = 0;
+
+    for (let r = 0; r < S && (firstHitR < 0 || r <= firstHitR + 1); r++) {
+      if (r === 0) {
+        tryCell(px0, py0);
+      } else {
+        const x0 = px0 - r, x1 = px0 + r, y0 = py0 - r, y1 = py0 + r;
+        for (let px = x0; px <= x1; px++) { tryCell(px, y0); tryCell(px, y1); }
+        for (let py = y0 + 1; py < y1; py++) { tryCell(x0, py); tryCell(x1, py); }
+      }
+      if (found && firstHitR < 0) firstHitR = r;
+    }
+    return found ? outSpot : null;
   }
 
   toggle() { this.isOpen ? this.close() : this.open(); }

@@ -1,5 +1,13 @@
 import * as THREE from 'three';
 
+const TAU = Math.PI * 2;
+const wrapAngle = (a) => {
+  let d = a % TAU;
+  if (d > Math.PI) d -= TAU;
+  else if (d < -Math.PI) d += TAU;
+  return d;
+};
+
 /**
  * Camera
  * Third-person follow & orbit camera:
@@ -58,6 +66,7 @@ export class Camera {
     this._cachedSafeDist = this.distance;
     this._cachedCamGroundY = null;
     this._lastCamHash = '';
+    this.manualAim = false;
 
     this.instance.position.set(7.0, 8.7, 3.8);
     this.instance.lookAt(this.currentPivot);
@@ -76,6 +85,7 @@ export class Camera {
     this.currentPivot.copy(targetPosition).add(this.targetOffset);
     this._lWorld = null;
     this._cachedCamGroundY = null;
+    this.manualAim = false;
     this.applySphericalTransform(this.distance);
   }
 
@@ -213,7 +223,7 @@ export class Camera {
    * @param {import('../world/City.js').City} city
    * @param {object|null} [activeCar=null]
    */
-  update(dt, hero, input, city, activeCar = null, useCameraHeading = false) {
+  update(dt, hero, input, city, activeCar = null) {
     if (this.fpsMode && !activeCar && hero) {
       this._updateFirstPerson(dt, hero, input);
       return;
@@ -237,6 +247,9 @@ export class Camera {
       if (input.isDragging) {
         this.yaw -= this._mouseDelta.x;
         this.pitch = THREE.MathUtils.clamp(this.pitch + this._mouseDelta.y, -0.18, 1.12);
+        if (!activeCar && Math.abs(this._mouseDelta.x) > 1e-4) {
+          this.manualAim = true;
+        }
       }
 
       const wheel = input.consumeWheelDelta();
@@ -255,19 +268,11 @@ export class Camera {
       ? (Math.abs(activeCar.speed) > 0.12 || Math.abs(activeCar.verticalSpeed || 0) > 0.12)
       : Boolean(hero && hero.isMoving);
 
-    // 2. Smoothly swing camera behind hero/car back whenever moving/turning
-    //    (yields while dragging or while using mobile camera-steered on-foot controls)
-    if (isMoving && (!input || !input.isDragging) && (activeCar || !useCameraHeading)) {
-      const yawDiff = Math.atan2(
-        Math.sin(followYaw - this.yaw),
-        Math.cos(followYaw - this.yaw)
-      );
-      const alignAlpha = 1 - Math.exp(-this.autoAlignSpeed * dt);
-      this.yaw += yawDiff * alignAlpha;
-
-      // Gently restore comfortable chase pitch while moving
-      const pitchAlpha = 1 - Math.exp(-2.5 * dt);
-      this.pitch = THREE.MathUtils.lerp(this.pitch, this.defaultPitch, pitchAlpha);
+    // 2. Auto-follow moving vehicle or keyboard-steered hero; hold yaw after manual mouse/touch camera aim
+    if (activeCar) this.manualAim = false;
+    if (isMoving && (!input || !input.isDragging) && (activeCar || !this.manualAim)) {
+      this.yaw += wrapAngle(followYaw - this.yaw) * (1 - Math.exp(-this.autoAlignSpeed * dt));
+      this.pitch = THREE.MathUtils.lerp(this.pitch, this.defaultPitch, 1 - Math.exp(-2.5 * dt));
     }
 
     // 3. Keep hero or active car centered at camera pivot (smooth vertical suspension tracking in vehicle mode)
@@ -283,16 +288,14 @@ export class Camera {
     }
 
     // 4. Smooth zoom distance
-    const distAlpha = 1 - Math.exp(-12 * dt);
-    this.distance = THREE.MathUtils.lerp(this.distance, this.targetDistance, distAlpha);
+    this.distance = THREE.MathUtils.lerp(this.distance, this.targetDistance, 1 - Math.exp(-12 * dt));
 
-    // 5. Compute unobstructed camera position (only re-raycast when pivot/orbit/distance changed)
+    // 5. Compute unobstructed camera position (single trig evaluation reused across raycast & transform)
+    const sinY = Math.sin(this.yaw);
+    const cosY = Math.cos(this.yaw);
+    const sinP = Math.sin(this.pitch);
     const cosP = Math.cos(this.pitch);
-    this._rayDir.set(
-      -Math.sin(this.yaw) * cosP,
-      Math.sin(this.pitch),
-      -Math.cos(this.yaw) * cosP
-    ).normalize();
+    this._rayDir.set(-sinY * cosP, sinP, -cosY * cosP);
 
     let safeDistance = this.distance;
     if (city) {
@@ -317,35 +320,31 @@ export class Camera {
 
         // Sample ground height at the camera XY position to prevent sinking beneath slopes/roads
         const probeDist = Math.min(this.distance, this._cachedSafeDist);
-        const camX = this.currentPivot.x - Math.sin(this.yaw) * cosP * probeDist;
-        const camZ = this.currentPivot.z - Math.cos(this.yaw) * cosP * probeDist;
+        const camX = this.currentPivot.x - sinY * cosP * probeDist;
+        const camZ = this.currentPivot.z - cosY * cosP * probeDist;
         const gy = city.getGroundHeight(camX, camZ, this.currentPivot.y + (this._isInterior ? 0.22 : 1.3), true);
         const validGround = gy !== null && Number.isFinite(gy) && gy <= this.currentPivot.y + (this._isInterior ? 0.25 : 1.2);
         const oceanCamFloor = this.currentPivot.y < 0.05 ? 0.56 : 0.62;
-        if (validGround) {
-          this._cachedCamGroundY = this._isInterior ? gy : Math.max(gy, oceanCamFloor);
-        } else {
-          this._cachedCamGroundY = this._isInterior ? null : oceanCamFloor;
-        }
+        this._cachedCamGroundY = validGround
+          ? (this._isInterior ? gy : Math.max(gy, oceanCamFloor))
+          : (this._isInterior ? null : oceanCamFloor);
       }
       safeDistance = Math.min(this.distance, this._cachedSafeDist);
     } else {
       this._cachedCamGroundY = null;
     }
 
-    this.applySphericalTransform(safeDistance);
+    this.applySphericalTransform(safeDistance, sinY, cosY, sinP, cosP);
   }
 
   /**
    * Position camera around centered hero pivot and clamp cleanly above terrain/floor.
-   * @param {number} dist
    */
-  applySphericalTransform(dist) {
-    const cosP = Math.cos(this.pitch);
+  applySphericalTransform(dist, sinY = Math.sin(this.yaw), cosY = Math.cos(this.yaw), sinP = Math.sin(this.pitch), cosP = Math.cos(this.pitch)) {
     this._desiredCamPos.set(
-      this.currentPivot.x - Math.sin(this.yaw) * cosP * dist,
-      this.currentPivot.y + Math.sin(this.pitch) * dist,
-      this.currentPivot.z - Math.cos(this.yaw) * cosP * dist
+      this.currentPivot.x - sinY * cosP * dist,
+      this.currentPivot.y + sinP * dist,
+      this.currentPivot.z - cosY * cosP * dist
     );
 
     if (this._cachedCamGroundY !== null) {
@@ -358,8 +357,8 @@ export class Camera {
     this.instance.position.copy(this._desiredCamPos);
     if (Math.abs(this._bankAngle) > 0.0008) {
       const sinB = Math.sin(this._bankAngle);
-      this.instance.up.set(-sinB * Math.cos(this.yaw), Math.cos(this._bankAngle), sinB * Math.sin(this.yaw));
-    } else {
+      this.instance.up.set(-sinB * cosY, Math.cos(this._bankAngle), sinB * sinY);
+    } else if (this.instance.up.x !== 0 || this.instance.up.z !== 0) {
       this.instance.up.set(0, 1, 0);
     }
     this.instance.lookAt(this.currentPivot);

@@ -7,8 +7,9 @@ const CARDINAL_Z = [0, 0, 1, -1];
 const ORIGINS_3 = [0, 1, -1];
 const PROBE_HEIGHTS = [0.24, 0.45, 0.65, 0.95];
 const GUARD_HEIGHTS = [0.30, 0.72, 1.05];
-const RING8_X = [1, -1, 0, 0, 0.7071, -0.7071, 0.7071, -0.7071];
-const RING8_Z = [0, 0, 1, -1, 0.7071, 0.7071, -0.7071, -0.7071];
+// Indices 0..3 form 4 unique 45-deg axes (0/45/90/135 deg); 0..7 form the full 8-direction ring
+const RING8_X = [1, 0.70710678, 0, -0.70710678, -1, -0.70710678, 0, 0.70710678];
+const RING8_Z = [0, 0.70710678, 1, 0.70710678, 0, -0.70710678, -1, -0.70710678];
 const ROAD_SCAN_RADII = [0, 3, 6, 11, 18, 28, 42];
 const FALLBACK_RADII = [1.45, 2.75];
 const FALLBACK_OFFS_X = [1, -1, 0, 0, 1, -1, 1, -1];
@@ -45,9 +46,11 @@ export class City {
     this._isExteriorSeaFn = null;
     this._isIslandFn = null;
     this._isExpansionFn = null;
+    this._mapSystem = null;
 
     // Reusable hit struct & scratch vectors (zero per-frame allocations)
     this._hit = { distance: 0, x: 0, y: 0, z: 0, nx: 0, ny: 1, nz: 0 };
+    this._roadSpot = { x: 0, y: 0, z: 0 };
     this._pushDelta = new THREE.Vector3();
     this._stepResult = { wallBlocked: false, vehiclePushed: false };
 
@@ -221,6 +224,10 @@ export class City {
 
   setExpansionTester(fn) {
     this._isExpansionFn = fn;
+  }
+
+  setRoadQuery(mapSystem) {
+    this._mapSystem = mapSystem || null;
   }
 
   /**
@@ -684,6 +691,105 @@ export class City {
       if (this.obstacleBVH.raycast(x, py, z, RING8_X[i], 0, RING8_Z[i], 0, clearRadius, this._hit)) return false;
     }
     return true;
+  }
+
+  /** Coarse 1m ray-step + 0.5m midpoint bisect to find nearest curb/wall/drop edge. */
+  _measureRoadEdge(ox, oy, oz, dx, dz, maxD = 18.0, oceanSystem = null) {
+    let wallD = maxD;
+    if (this.obstacleBVH?.raycast(ox, oy + 0.45, oz, dx, 0, dz, 0, maxD, this._hit)) {
+      wallD = Math.min(wallD, this._hit.distance);
+    }
+    const sea = Boolean(oceanSystem?.mesh?.visible);
+    const isEdge = (d) => {
+      const px = ox + dx * d, pz = oz + dz * d;
+      if (sea && oceanSystem.isExteriorSeaPoint(px, pz)) return true;
+      return Boolean(this.groundBVH && (!this.groundBVH.raycast(px, oy + 1.5, pz, 0, -1, 0, 0, 4.0, this._hit) || Math.abs(this._hit.y - oy) > 0.065));
+    };
+    for (let d = 1.0; d <= wallD; d += 1.0) {
+      if (isEdge(d)) return isEdge(d - 0.5) ? d - 0.75 : d - 0.25;
+    }
+    return wallD;
+  }
+
+  /** Step off any sidewalk lip, center across narrowest bounded axis, and clear parked cars along tangent. */
+  _snapToRoadCenter(spot, clearRadius, seaLevel, oceanSystem, isVehicleClearFn) {
+    let { x: cx, y: cy, z: cz } = spot;
+    const ms = this._mapSystem;
+    if (ms) {
+      for (let d = 1.6; d <= 3.2; d += 1.6) {
+        for (let i = 0; i < 8; i++) {
+          const sx = cx + RING8_X[i] * d, sz = cz + RING8_Z[i] * d;
+          if (!ms.getRoadDepthAt(sx, sz)) continue;
+          const sy = this.getGroundHeight(sx, sz, cy + 0.5, false);
+          if (sy !== null && sy >= seaLevel + 0.12 && sy <= cy - 0.06 && sy >= cy - 0.40 &&
+              this.isOpenExteriorSpot(sx, sy, sz, clearRadius * 0.85, oceanSystem)) {
+            cx = sx; cy = sy; cz = sz; d = 99; break;
+          }
+        }
+      }
+    }
+
+    let tangX = 1, tangZ = 0, bestSpan = Infinity, bestDx = 0, bestDz = 0, bestShift = 0;
+    const minW = Math.max(1.8, clearRadius * 1.6);
+    for (let k = 0; k < 4; k++) {
+      const dx = RING8_X[k], dz = RING8_Z[k];
+      const dPos = this._measureRoadEdge(cx, cy, cz, dx, dz, 18.0, oceanSystem);
+      const dNeg = this._measureRoadEdge(cx, cy, cz, -dx, -dz, 18.0, oceanSystem);
+      const span = dPos + dNeg;
+      if (dPos < 17.5 && dNeg < 17.5 && span >= minW && span < bestSpan) {
+        bestSpan = span; bestDx = dx; bestDz = dz; bestShift = (dPos - dNeg) * 0.5;
+      }
+    }
+    if (bestSpan < Infinity) {
+      tangX = -bestDz; tangZ = bestDx;
+      if (Math.abs(bestShift) > 0.08) {
+        const nx = cx + bestDx * bestShift, nz = cz + bestDz * bestShift;
+        const ny = this.getGroundHeight(nx, nz, cy + 1.5, false);
+        if (ny !== null && ny >= seaLevel + 0.08 && Math.abs(ny - cy) <= 0.14 &&
+            this.isOpenExteriorSpot(nx, ny, nz, clearRadius, oceanSystem)) {
+          cx = nx; cy = ny; cz = nz;
+        }
+      }
+    }
+
+    if (!isVehicleClearFn || isVehicleClearFn(cx, cy, cz)) {
+      spot.x = cx; spot.y = cy; spot.z = cz;
+      return spot;
+    }
+    for (let i = 0; i < 10; i++) {
+      const off = ((i & 1) ? -2.2 : 2.2) * ((i >> 1) + 1);
+      const tx = cx + tangX * off, tz = cz + tangZ * off;
+      const ty = this.getGroundHeight(tx, tz, cy + 1.5, false);
+      if (ty !== null && ty >= seaLevel + 0.08 && Math.abs(ty - cy) <= 0.45 &&
+          (!ms || ms.getRoadDepthAt(tx, tz) > 0) &&
+          this.isOpenExteriorSpot(tx, ty, tz, clearRadius, oceanSystem) && isVehicleClearFn(tx, ty, tz)) {
+        spot.x = tx; spot.y = ty; spot.z = tz;
+        return spot;
+      }
+    }
+    return null;
+  }
+
+  /** Find the exact center of the nearest real road from (originX, originY, originZ). */
+  findNearestRoadCenter(originX, originY, originZ, clearRadius = 1.25, oceanSystem = null, isVehicleClearFn = null) {
+    if (this._mapSystem?._roadGrid) {
+      const seaLevel = oceanSystem?.mesh?.visible ? oceanSystem.seaLevel : -999;
+      for (let pass = 0; pass < 2; pass++) {
+        const maxDy = pass === 0 ? 18 : Infinity;
+        const reqClear = pass === 0 ? Math.max(clearRadius, 1.35) : clearRadius;
+        const cand = this._mapSystem.findNearestRoadPoint(originX, originZ, (wx, wz) => {
+          const gy = this.getGroundHeight(wx, wz, 60, false);
+          return (gy !== null && gy >= seaLevel + 0.08 && Math.abs(gy - originY) <= maxDy &&
+            this.isOpenExteriorSpot(wx, gy, wz, reqClear, oceanSystem)) ? gy : null;
+        }, this._roadSpot);
+        if (cand) {
+          const centered = this._snapToRoadCenter(cand, clearRadius, seaLevel, oceanSystem, isVehicleClearFn);
+          if (centered) return centered;
+          if (!isVehicleClearFn || isVehicleClearFn(cand.x, cand.y, cand.z)) return cand;
+        }
+      }
+    }
+    return this.findNearestOpenRoad(originX, originY, originZ, clearRadius, oceanSystem, isVehicleClearFn);
   }
 
   /**
