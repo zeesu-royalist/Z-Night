@@ -569,6 +569,7 @@ export class Game {
     this.onResize = this.onResize.bind(this);
     this.onKeyDown = this.onKeyDown.bind(this);
     this.onPointerPrewarm = this.onPointerPrewarm.bind(this);
+    this.onVisibilityChange = this.onVisibilityChange.bind(this);
   }
 
   /**
@@ -583,6 +584,17 @@ export class Game {
       this.renderer = new Renderer(this.canvas);
       this.sceneManager = new SceneManager();
       this.sceneManager.initEnvironment(this.renderer.instance);
+      this.renderer.onContextLost = () => {
+        this.input?.onBlur?.();
+        this.mobileControls?.clearHeldInputs?.();
+      };
+      this.renderer.onContextRestored = () => {
+        if (!this.isRunning) return;
+        this._compiledZones.clear();
+        this.sceneManager.initEnvironment(this.renderer.instance);
+        this._compileZoneOnce(this.activeZone);
+        this.lastTime = performance.now();
+      };
       this.camera = new Camera(this.canvas);
       this.onResize();
       this.input = new InputManager(this.canvas);
@@ -611,6 +623,7 @@ export class Game {
       window.addEventListener('orientationchange', this.onResize);
       window.addEventListener('keydown', this.onKeyDown);
       window.addEventListener('pointerdown', this.onPointerPrewarm, { passive: true });
+      document.addEventListener('visibilitychange', this.onVisibilityChange);
 
       // 3. Load only instant Safe House boot assets (~2.6 MB / 3 GLBs)
       const assets = await this.loadAssets();
@@ -740,23 +753,29 @@ export class Game {
 
     const bgYield = async () => {
       await yieldToFrame();
-      // Give mobile Safe House controls/rendering an extra breather while player is still inside Home
+      // Give mobile Safe House rendering a gentle 24ms breather between background slices until player exits
       if (!this._cityProgressCb) {
-        await new Promise((r) => setTimeout(r, 12));
+        const ms = MobileControls.isMobileScreen() ? 24 : 8;
+        await new Promise((r) => setTimeout(r, ms));
       }
     };
 
     this._cityPromise = (async () => {
-      const assets = await this.assetLoader.loadManifest(
-        CITY_MANIFEST,
-        (pct) => report(Math.min(82, Math.round(pct * 0.82))),
-        bgYield
-      );
-      if (!this.isRunning) return;
-      report(84);
-      await this.setupCityWorld(assets, report, yieldToFrame);
-      this._cityReady = true;
-      report(100);
+      try {
+        const assets = await this.assetLoader.loadManifest(
+          CITY_MANIFEST,
+          (pct) => report(Math.min(82, Math.round(pct * 0.82))),
+          bgYield
+        );
+        if (!this.isRunning) return;
+        report(84);
+        await this.setupCityWorld(assets, report, bgYield);
+        this._cityReady = true;
+        report(100);
+      } catch (err) {
+        if (!this._cityReady) this._disposeCityWorld();
+        throw err;
+      }
     })();
 
     return this._cityPromise;
@@ -770,16 +789,21 @@ export class Game {
   async setupCityWorld(assets, onProgress, yieldFn) {
     const nextFrame = yieldFn || (() => new Promise((r) => requestAnimationFrame(r)));
     const scene = this.sceneManager.getScene();
+    const take = (key) => {
+      const v = assets.get(key);
+      assets.delete(key);
+      return v;
+    };
 
     // 1. Casa Loft SafeHouse
-    const casaHomeGLTF = assets.get('casa_home');
+    const casaHomeGLTF = take('casa_home');
     this.casaSafeHouse = casaHomeGLTF ? new SafeHouse(scene, casaHomeGLTF, this.renderer.maxAnisotropy, 'cobalt') : null;
     this.casaSafeHouse?.setActive(false);
 
     // 2. City + adjacent West Airport (kept hidden until Safe House exit)
-    this.city = new City(scene, assets.get('city'), this.renderer.maxAnisotropy, false);
+    this.city = new City(scene, take('city'), this.renderer.maxAnisotropy, false);
     this.city.setActive(false);
-    this.airport = new Airport(scene, assets.get('airport'), this.renderer.maxAnisotropy);
+    this.airport = new Airport(scene, take('airport'), this.renderer.maxAnisotropy);
     this.airport.setActive(false);
     this.city.attachExternalEnvironment(
       this.airport.groundMeshes,
@@ -791,18 +815,19 @@ export class Game {
     await nextFrame();
 
     // 3. District Expansions + Forest Island + async BVH build
-    this.cityExpansion = new CityExpansion(
+    this.cityExpansion = await CityExpansion.createAsync(
       scene,
       {
-        industrial: assets.get('industrial_map'),
-        lakeside: assets.get('lakeside_map'),
-        persian: assets.get('persian_map'),
-        casa: assets.get('casa_map'),
-        casaBugatti: assets.get('casa_bugatti'),
-        bridge1: assets.get('bridge_1'),
-        bridge2: assets.get('bridge_2'),
+        industrial: take('industrial_map'),
+        lakeside: take('lakeside_map'),
+        persian: take('persian_map'),
+        casa: take('casa_map'),
+        casaBugatti: take('casa_bugatti'),
+        bridge1: take('bridge_1'),
+        bridge2: take('bridge_2'),
       },
-      this.renderer.maxAnisotropy
+      this.renderer.maxAnisotropy,
+      nextFrame
     );
     this.cityExpansion.setActive(false);
     this.city.attachExternalEnvironment(
@@ -820,9 +845,9 @@ export class Game {
     this.islandManager = new IslandManager(
       scene,
       {
-        d1: assets.get('island_d1'),
-        d2: assets.get('island_d2'),
-        d3: assets.get('island_d3')
+        d1: take('island_d1'),
+        d2: take('island_d2'),
+        d3: take('island_d3')
       },
       this.renderer.maxAnisotropy
     );
@@ -835,7 +860,7 @@ export class Game {
     );
     await this.city.rebuildBVHAsync(nextFrame);
     this.city.setIslandTester((x, z) => Boolean(this.islandManager?.containsPoint({ x, z })));
-    this.islandManager.attachResident(assets.get('island_girl'), this.city);
+    this.islandManager.attachResident(take('island_girl'), this.city);
     this.islandManager.setActive(false);
     onProgress?.(92);
     await nextFrame();
@@ -844,26 +869,30 @@ export class Game {
     this.carManager = new CarManager(scene, this.city, this.renderer.maxAnisotropy);
     this.carManager.init(assets);
     this.carManager.setSuspended(true);
+    assets.delete('cars_asphalt');
+    assets.delete('cars_lada');
+    assets.delete('cars_passenger');
 
     this.bikeManager = new BikeManager(scene, this.city, this.renderer.maxAnisotropy, this.carManager);
     this.bikeManager.init(assets);
     this.bikeManager.setSuspended(true);
     this.carManager.setBikeManager(this.bikeManager);
+    assets.delete('bike_ducati');
     onProgress?.(93);
     await nextFrame();
 
     this.helicopterManager = new HelicopterManager(scene, this.city, this.airport, this.renderer.maxAnisotropy);
     this.helicopterManager.init({
-      civilian: assets.get('helicopter'),
-      bell: assets.get('helicopter_bell')
+      civilian: take('helicopter'),
+      bell: take('helicopter_bell')
     });
     this.helicopterManager.setSuspended(true);
 
     this.planeManager = new PlaneManager(scene, this.city, this.airport, this.renderer.maxAnisotropy);
     this.planeManager.init({
-      su27: assets.get('plane_su27'),
-      a330: assets.get('plane_a330'),
-      n219: assets.get('plane_n219')
+      su27: take('plane_su27'),
+      a330: take('plane_a330'),
+      n219: take('plane_n219')
     });
     this.planeManager.setSuspended(true);
     onProgress?.(94);
@@ -871,30 +900,33 @@ export class Game {
 
     // 5. Supplies, Corpses & Night Zombies (suspended until exit)
     this.foodManager = new FoodManager(scene, this.city, this.carManager, this.renderer.maxAnisotropy);
-    this.foodManager.init(assets.get('foods'));
+    this.foodManager.init(take('foods'));
     this.foodManager.onCollect((detail) => this._onFoodCollected(detail));
     this.foodManager.setSuspended(true);
 
     this.medicineManager = new MedicineManager(scene, this.city, this.carManager, this.renderer.maxAnisotropy);
-    this.medicineManager.init(assets.get('medicine'));
+    this.medicineManager.init(take('medicine'));
     this.medicineManager.onCollect((detail) => this._onMedicineCollected(detail));
     this.medicineManager.setSuspended(true);
 
     this.corpseManager = new CorpseManager(scene, this.city, this.carManager, this.renderer.maxAnisotropy);
     this.corpseManager.init(assets);
     this.corpseManager.setSuspended(true);
+    assets.delete('corpse_hl2');
+    assets.delete('corpse_mummy');
+    assets.delete('corpse_zombie');
 
     this.zombieManager = new ZombieManager(scene, this.city, this.renderer.maxAnisotropy);
     this.zombieManager.init({
-      zombies_pack: assets.get('zombies_pack'),
-      zombie_walker: assets.get('zombie_walker')
+      zombies_pack: take('zombies_pack'),
+      zombie_walker: take('zombie_walker')
     });
     this.zombieManager.setSuspended(true);
     onProgress?.(96);
     await nextFrame();
 
     // 6. Coastal Beaches, Ocean & Underground Lab
-    this.oceanSystem = new OceanSystem(scene, this.city);
+    this.oceanSystem = await OceanSystem.createAsync(scene, this.city, this.renderer.maxAnisotropy, nextFrame);
     this.oceanSystem.setActive(false);
     if (this.oceanSystem.coastalSkirt?.geometry?.boundingBox) {
       this.city.boundingBox.union(this.oceanSystem.coastalSkirt.geometry.boundingBox);
@@ -907,6 +939,7 @@ export class Game {
       this.renderer.maxAnisotropy,
       this.assetLoader
     );
+    assets.delete('basement_entrance');
     this.spiderMonsterManager = new SpiderMonsterManager(
       this.undergroundLab,
       this.assetLoader,
@@ -957,7 +990,7 @@ export class Game {
     await nextFrame();
 
     // 7. Companion, Wildlife, Mission Boxes, Ships & Minimap
-    const heroineGLTF = assets.get('heroine');
+    const heroineGLTF = take('heroine');
     if (heroineGLTF) {
       this.heroineManager = new HeroineManager(
         scene,
@@ -981,11 +1014,11 @@ export class Game {
       }
     }
 
-    const deerLowpoly = assets.get('animal_deer_lowpoly');
-    const deerWalk = assets.get('animal_deer_walk');
-    const foxRun = assets.get('animal_fox_run');
-    const tiger = assets.get('animal_tiger');
-    const bear = assets.get('animal_bear');
+    const deerLowpoly = take('animal_deer_lowpoly');
+    const deerWalk = take('animal_deer_walk');
+    const foxRun = take('animal_fox_run');
+    const tiger = take('animal_tiger');
+    const bear = take('animal_bear');
     if (deerLowpoly || deerWalk || foxRun || tiger || bear) {
       this.animalManager = new AnimalManager(
         scene,
@@ -1000,7 +1033,7 @@ export class Game {
       this.animalManager.onHarvest((animal) => this._onAnimalHarvested(animal));
     }
 
-    const medBoxGLTF = assets.get('medicine_box');
+    const medBoxGLTF = take('medicine_box');
     if (medBoxGLTF) {
       this.medicineBoxMission = new MedicineBoxMission(scene, this.city, this.carManager, this.oceanSystem, this.renderer.maxAnisotropy);
       this.medicineBoxMission.init(medBoxGLTF);
@@ -1009,6 +1042,7 @@ export class Game {
     }
 
     this.boatManager = new BoatManager(scene, this.city, assets, this.oceanSystem);
+    assets.clear();
     this.boatManager.setSuspended(true);
     if (this.boatManager?.carrierBoat) {
       this.city.setDynamicSurfaceSampler(this.boatManager.sampleCarrierDeckBound);
@@ -1071,9 +1105,15 @@ export class Game {
     if (!force && dx * dx + dz * dz < 144) return;
     this._cullLastX = pos.x;
     this._cullLastZ = pos.z;
-    const maxDist = MobileControls.isMobileScreen() ? 560 : 780;
+    const isMob = MobileControls.isMobileScreen();
+    const maxDist = isMob ? 360 : 780;
     this.cityExpansion?.updateVisibility(pos, maxDist);
     this.islandManager?.updateVisibility(pos, maxDist);
+    if (this.airport && isMob) {
+      const adx = pos.x + 308;
+      const adz = pos.z - 78;
+      this.airport.setActive(adx * adx + adz * adz <= 460 * 460);
+    }
   }
 
   _compileZoneOnce(zone) {
@@ -1106,6 +1146,26 @@ export class Game {
     } else {
       this.renderer.instance.compile(scene, this.camera.instance);
     }
+  }
+
+  _setCitySystemsActive(active) {
+    const suspended = !active;
+    this.city?.setActive(active);
+    this.airport?.setActive(active);
+    this.cityExpansion?.setActive(active);
+    this.islandManager?.setActive(active);
+    this.oceanSystem?.setActive(active);
+    this.carManager?.setSuspended(suspended);
+    this.bikeManager?.setSuspended(suspended);
+    this.helicopterManager?.setSuspended(suspended);
+    this.planeManager?.setSuspended(suspended);
+    this.boatManager?.setSuspended(suspended);
+    this.foodManager?.setSuspended(suspended);
+    this.medicineManager?.setSuspended(suspended);
+    this.medicineBoxMission?.setSuspended(suspended);
+    this.corpseManager?.setSuspended(suspended);
+    this.zombieManager?.setSuspended(suspended);
+    this.animalManager?.setSuspended(suspended);
   }
 
   /**
@@ -1159,13 +1219,28 @@ export class Game {
         this._cityProgressCb = null;
       }
       if (targetZone === 'basement' && this.undergroundLab) {
+        const wasCity = this.activeZone === 'city';
+        if (wasCity && loadingBasementAssets) {
+          // Suspend outdoor city & ocean draws before streaming Basement GLBs so mobile GPU headroom stays safe
+          this._setCitySystemsActive(false);
+        }
         try {
-          const roomsPromise = this.undergroundLab.ensureBasementRoomsLoaded();
-          await Promise.all([
-            roomsPromise.then(() => this.undergroundLab.ensureBasementCharactersLoaded()),
-            this.spiderMonsterManager.ensureLoaded()
-          ]);
+          if (MobileControls.isMobileScreen()) {
+            const yieldFrame = () => new Promise((r) => requestAnimationFrame(r));
+            await this.undergroundLab.ensureBasementRoomsLoaded();
+            await yieldFrame();
+            await this.spiderMonsterManager.ensureLoaded();
+            await yieldFrame();
+            await this.undergroundLab.ensureBasementCharactersLoaded();
+          } else {
+            const roomsPromise = this.undergroundLab.ensureBasementRoomsLoaded();
+            await Promise.all([
+              roomsPromise.then(() => this.undergroundLab.ensureBasementCharactersLoaded()),
+              this.spiderMonsterManager.ensureLoaded()
+            ]);
+          }
         } catch (error) {
+          if (wasCity && loadingBasementAssets) this._setCitySystemsActive(true);
           console.error('[Game] Failed to load basement assets:', error);
           this._showSurvivalToast('Basement assets failed to load. Try again.', true, 3000);
           if (fadeEl) fadeEl.classList.remove('active', 'loading');
@@ -1180,22 +1255,7 @@ export class Game {
         this.casaSafeHouse?.setActive(false);
         this.undergroundLab?.setActiveStage(null);
         this.undergroundLab?.setEntranceVisible(true);
-        this.city.setActive(true);
-        if (this.airport) this.airport.setActive(true);
-        this.cityExpansion?.setActive(true);
-        this.islandManager?.setActive(true);
-        if (this.oceanSystem) this.oceanSystem.setActive(true);
-        this.carManager.setSuspended(false);
-        if (this.bikeManager) this.bikeManager.setSuspended(false);
-        if (this.helicopterManager) this.helicopterManager.setSuspended(false);
-        if (this.planeManager) this.planeManager.setSuspended(false);
-        if (this.boatManager) this.boatManager.setSuspended(false);
-        this.foodManager.setSuspended(false);
-        this.medicineManager.setSuspended(false);
-        this.medicineBoxMission?.setSuspended(false);
-        this.corpseManager.setSuspended(false);
-        if (this.zombieManager) this.zombieManager.setSuspended(false);
-        this.animalManager?.setSuspended(false);
+        this._setCitySystemsActive(true);
         this.activeZone = 'city';
         const atmo = this.dayNight.state;
         this.sceneManager.setZone('city', atmo);
@@ -1227,22 +1287,7 @@ export class Game {
         const isLab = targetZone === 'lab' && this.undergroundLab;
         const isUnderground = isBasement || isLab;
         if (!isBasement) this.spiderMonsterManager?.deactivateAll();
-        this.city.setActive(false);
-        if (this.airport) this.airport.setActive(false);
-        this.cityExpansion?.setActive(false);
-        this.islandManager?.setActive(false);
-        if (this.oceanSystem) this.oceanSystem.setActive(false);
-        this.carManager.setSuspended(true);
-        if (this.bikeManager) this.bikeManager.setSuspended(true);
-        if (this.helicopterManager) this.helicopterManager.setSuspended(true);
-        if (this.planeManager) this.planeManager.setSuspended(true);
-        if (this.boatManager) this.boatManager.setSuspended(true);
-        this.foodManager.setSuspended(true);
-        this.medicineManager.setSuspended(true);
-        this.medicineBoxMission?.setSuspended(true);
-        this.corpseManager.setSuspended(true);
-        if (this.zombieManager) this.zombieManager.setSuspended(true);
-        this.animalManager?.setSuspended(true);
+        this._setCitySystemsActive(false);
         this.undergroundLab?.setEntranceVisible(false);
         const homeTarget = (!isUnderground && opts?.house === 'casa' && this.casaSafeHouse) ? this.casaSafeHouse : this.safeHouse;
         this.activeHome = homeTarget;
@@ -1251,7 +1296,7 @@ export class Game {
         this.undergroundLab?.setActiveStage(isBasement ? 'basement' : (isLab ? 'lab' : null));
         this.activeZone = isBasement ? 'basement' : (isLab ? 'lab' : 'home');
         this.sceneManager.setZone('home', this.dayNight.state);
-        this.lighting.setZone('home', this.dayNight.state);
+        this.lighting.setZone(isUnderground ? 'underground' : 'home', this.dayNight.state);
         this.renderer.instance.toneMappingExposure = 1.04;
 
         let indoorEntry;
@@ -1322,6 +1367,17 @@ export class Game {
     this.animationFrameId = requestAnimationFrame(this.tick);
   }
 
+  onVisibilityChange() {
+    if (document.hidden) {
+      this.input?.onBlur?.();
+      this.mobileControls?.clearHeldInputs?.();
+      const ctx = this.weaponSystem?._audioCtx;
+      if (ctx?.state === 'running') ctx.suspend?.().catch?.(() => {});
+    } else {
+      this.lastTime = performance.now();
+    }
+  }
+
   /**
    * Main game & render tick.
    * @param {DOMHighResTimeStamp} timestamp
@@ -1330,6 +1386,10 @@ export class Game {
     if (!this.isRunning) return;
 
     this.animationFrameId = requestAnimationFrame(this.tick);
+    if ((typeof document !== 'undefined' && document.hidden) || this.renderer?.isContextLost) {
+      this.lastTime = timestamp;
+      return;
+    }
 
     // Clamped delta time avoids negative spikes or huge jumps after tab switch
     const dt = Math.max(0, Math.min((timestamp - this.lastTime) / 1000, 0.05));
@@ -2465,36 +2525,43 @@ export class Game {
     window.removeEventListener('orientationchange', this.onResize);
     window.removeEventListener('keydown', this.onKeyDown);
     window.removeEventListener('pointerdown', this.onPointerPrewarm);
+    document.removeEventListener('visibilitychange', this.onVisibilityChange);
 
     if (this.mobileControls) this.mobileControls.dispose();
-    if (this.mapSystem) this.mapSystem.dispose();
-
     if (this.hero) this.hero.dispose();
-    if (this.heroineManager) this.heroineManager.dispose();
     if (this.weaponSystem) this.weaponSystem.dispose();
-    if (this.zombieManager) this.zombieManager.dispose();
-    if (this.spiderMonsterManager) this.spiderMonsterManager.dispose();
-    if (this.animalManager) this.animalManager.dispose();
-    if (this.corpseManager) this.corpseManager.dispose();
-    if (this.foodManager) this.foodManager.dispose();
-    if (this.medicineManager) this.medicineManager.dispose();
-    if (this.carManager) this.carManager.dispose();
-    if (this.bikeManager) this.bikeManager.dispose();
-    if (this.helicopterManager) this.helicopterManager.dispose();
-    if (this.planeManager) this.planeManager.dispose();
-    if (this.boatManager) this.boatManager.dispose();
     if (this.safeHouse) this.safeHouse.dispose();
-    if (this.casaSafeHouse) this.casaSafeHouse.dispose();
-    if (this.islandManager) this.islandManager.dispose();
-    if (this.cityExpansion) this.cityExpansion.dispose();
-    if (this.airport) this.airport.dispose();
-    if (this.oceanSystem) this.oceanSystem.dispose();
-    if (this.city) this.city.dispose();
+    this._disposeCityWorld();
     if (this.lighting) this.lighting.dispose();
     if (this.input) this.input.dispose();
     if (this.camera) this.camera.dispose();
     if (this.sceneManager) this.sceneManager.dispose();
     if (this.renderer) this.renderer.dispose();
     if (this.assetLoader) this.assetLoader.dispose();
+  }
+
+  _disposeCityWorld() {
+    this.mapSystem?.dispose(); this.mapSystem = null;
+    this.heroineManager?.dispose(); this.heroineManager = null;
+    this.zombieManager?.dispose(); this.zombieManager = null;
+    this.spiderMonsterManager?.dispose(); this.spiderMonsterManager = null;
+    this.animalManager?.dispose(); this.animalManager = null;
+    this.corpseManager?.dispose(); this.corpseManager = null;
+    this.foodManager?.dispose(); this.foodManager = null;
+    this.medicineManager?.dispose(); this.medicineManager = null;
+    this.medicineBoxMission?.dispose?.(); this.medicineBoxMission = null;
+    this.carManager?.dispose(); this.carManager = null;
+    this.bikeManager?.dispose(); this.bikeManager = null;
+    this.helicopterManager?.dispose(); this.helicopterManager = null;
+    this.planeManager?.dispose(); this.planeManager = null;
+    this.boatManager?.dispose(); this.boatManager = null;
+    this.casaSafeHouse?.dispose(); this.casaSafeHouse = null;
+    this.undergroundLab?.dispose(); this.undergroundLab = null;
+    this.islandManager?.dispose(); this.islandManager = null;
+    this.cityExpansion?.dispose(); this.cityExpansion = null;
+    this.airport?.dispose(); this.airport = null;
+    this.oceanSystem?.dispose(); this.oceanSystem = null;
+    this.city?.dispose(); this.city = null;
+    this._vehicleManagers = [];
   }
 }

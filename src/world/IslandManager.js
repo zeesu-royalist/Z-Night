@@ -287,9 +287,9 @@ export class IslandManager {
         }
         mat.metalness = isPlane || isMetalProp ? 0.22 : 0.0;
         mat.roughness = isGlass ? 0.14 : (isPlane ? 0.56 : 0.90);
-        if (mat.map && mat.map.anisotropy > 2) mat.map.anisotropy = 2;
-        else if (mat.map && mat.map.anisotropy < Math.min(2, this.maxAnisotropy)) {
-          mat.map.anisotropy = Math.min(2, this.maxAnisotropy);
+        const aniso = Math.min(8, this.maxAnisotropy);
+        if (mat.map && mat.map.anisotropy !== aniso) {
+          mat.map.anisotropy = aniso;
         }
         mat.needsUpdate = true;
       }
@@ -437,7 +437,8 @@ export class IslandManager {
         m.side = isHairCutout ? THREE.DoubleSide : THREE.FrontSide;
         m.roughness = 0.80;
         m.metalness = 0.0;
-        if (m.map && m.map.anisotropy > 2) m.map.anisotropy = 2;
+        const aniso = Math.min(8, this.maxAnisotropy);
+        if (m.map && m.map.anisotropy !== aniso) m.map.anisotropy = aniso;
         m.needsUpdate = true;
       }
     });

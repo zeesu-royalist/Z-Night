@@ -240,7 +240,6 @@ export class AssetLoader {
         bufRef,
         resourcePath,
         (gltf) => {
-          this._optimizeForMobile(gltf, url);
           if (cacheResult) this.cache.set(url, gltf);
           if (onProgress) onProgress(100);
           resolve(gltf);
@@ -251,58 +250,6 @@ export class AssetLoader {
         }
       );
     });
-  }
-
-  _optimizeForMobile(gltf, url) {
-    const isMobile = typeof window !== 'undefined' && (window.matchMedia?.('(pointer: coarse)')?.matches || navigator.maxTouchPoints > 0);
-    if (!isMobile || !gltf?.scene || url.includes('m4_fps')) return;
-
-    const texLimits = new Map();
-    const markTex = (tex, limit) => {
-      if (!tex?.image) return;
-      const prev = texLimits.get(tex) || 0;
-      if (limit > prev) texLimits.set(tex, limit);
-    };
-
-    gltf.scene.traverse((node) => {
-      if (!node.isMesh || !node.material) return;
-      const mats = Array.isArray(node.material) ? node.material : [node.material];
-      for (let i = 0; i < mats.length; i++) {
-        const m = mats[i];
-        if (!m) continue;
-        markTex(m.map, 512);
-        markTex(m.emissiveMap, 512);
-        markTex(m.alphaMap, 512);
-        markTex(m.normalMap, 256);
-        markTex(m.roughnessMap, 256);
-        markTex(m.metalnessMap, 256);
-        markTex(m.aoMap, 256);
-        markTex(m.bumpMap, 256);
-      }
-    });
-
-    for (const [tex, maxDim] of texLimits) {
-      const img = tex.image;
-      const w = img?.width || img?.naturalWidth || 0;
-      const h = img?.height || img?.naturalHeight || 0;
-      if (w <= maxDim && h <= maxDim) continue;
-      if (!w || !h || typeof document === 'undefined') continue;
-
-      const scale = maxDim / Math.max(w, h);
-      const nw = Math.max(16, Math.round(w * scale));
-      const nh = Math.max(16, Math.round(h * scale));
-      const cvs = document.createElement('canvas');
-      cvs.width = nw;
-      cvs.height = nh;
-      const ctx = cvs.getContext('2d');
-      if (!ctx) continue;
-      ctx.drawImage(img, 0, 0, nw, nh);
-      tex.image = cvs;
-      tex.needsUpdate = true;
-      if (typeof img.close === 'function') {
-        try { img.close(); } catch { /* ignore */ }
-      }
-    }
   }
 
   /**

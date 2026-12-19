@@ -31,10 +31,11 @@ export class SceneManager {
    * directional sun scatter, soft drifting procedural clouds, Sun/Moon discs, and night stars.
    */
   _createSkyDome() {
-    const skyGeo = new THREE.SphereGeometry(740, 24, 16);
+    const skyGeo = new THREE.SphereGeometry(200, 24, 16);
     const skyMat = new THREE.ShaderMaterial({
       side: THREE.BackSide,
       depthWrite: false,
+      depthFunc: THREE.LessEqualDepth,
       fog: false,
       toneMapped: false,
       uniforms: {
@@ -57,7 +58,8 @@ export class SceneManager {
         varying vec3 vWorldDir;
         void main() {
           vWorldDir = normalize(position);
-          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+          vec4 clipPos = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+          gl_Position = clipPos.xyww;
         }
       `,
       fragmentShader: `
@@ -216,7 +218,8 @@ export class SceneManager {
     this.skyDome = new THREE.Mesh(skyGeo, skyMat);
     this.skyDome.name = 'ProceduralSkyDome';
     this.skyDome.frustumCulled = false;
-    this.skyDome.renderOrder = -10;
+    // Draw at the end of opaque pass at far depth (z == w) so Early-Z skips all occluded pixels behind city & ocean
+    this.skyDome.renderOrder = 5;
     this.scene.add(this.skyDome);
   }
 
@@ -295,6 +298,8 @@ export class SceneManager {
    * @param {THREE.WebGLRenderer} webglRenderer
    */
   initEnvironment(webglRenderer) {
+    this.envRenderTarget?.dispose();
+    this.envRenderTarget = null;
     const pmrem = new THREE.PMREMGenerator(webglRenderer);
     pmrem.compileEquirectangularShader();
 

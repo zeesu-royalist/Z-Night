@@ -181,9 +181,9 @@ export class City {
     const t0 = performance.now();
     this.groundBVH?.dispose();
     this.obstacleBVH?.dispose();
-    this.groundBVH = new SpatialBVH(this._groundMeshes);
+    this.groundBVH = await SpatialBVH.createAsync(this._groundMeshes, 12, yieldFn);
     if (yieldFn) await yieldFn();
-    this.obstacleBVH = new SpatialBVH(this._obstacleMeshes);
+    this.obstacleBVH = await SpatialBVH.createAsync(this._obstacleMeshes, 12, yieldFn);
     const buildMs = (performance.now() - t0).toFixed(1);
     console.log(
       `[City] BVH rebuilt (${this._groundMeshes.length} ground, ${this._obstacleMeshes.length} obstacles) in ${buildMs}ms`

@@ -100,6 +100,8 @@ export class SafeHouse {
     const obstacleMeshes = [];
     const ceilingMeshes = [];
     const isCobalt = this.presetKey === 'cobalt';
+    const isMobile = typeof window !== 'undefined' && (window.matchMedia?.('(pointer: coarse)')?.matches || navigator.maxTouchPoints > 0);
+    const tmpBox = new THREE.Box3();
     if (isCobalt) {
       this.boundingBox.min.set(-3.22, 0, -1.16);
       this.boundingBox.max.set(3.50, 2.25, 3.18);
@@ -124,10 +126,10 @@ export class SafeHouse {
         isFloor = tag.includes('LoftFloor');
         isCeiling = tag.includes('LoftCeiling');
       } else {
-        const b = new THREE.Box3().setFromObject(mesh);
-        const sizeY = b.max.y - b.min.y;
-        isFloor = sizeY < 0.08 && b.max.y < 0.08 && b.min.y > -0.05;
-        isCeiling = b.min.y > 0.92 && sizeY < 0.08;
+        tmpBox.setFromObject(mesh);
+        const sizeY = tmpBox.max.y - tmpBox.min.y;
+        isFloor = sizeY < 0.08 && tmpBox.max.y < 0.08 && tmpBox.min.y > -0.05;
+        isCeiling = tmpBox.min.y > 0.92 && sizeY < 0.08;
       }
 
       if (isFloor) {
@@ -186,7 +188,7 @@ export class SafeHouse {
     this._batchStaticMeshes(floorMeshes, obstacleMeshes);
 
     this.group.add(this.model);
-    this._setupLighting();
+    this._setupLighting(isMobile);
     this._createExitDoorMarker();
     this.scene.add(this.group);
 
@@ -249,7 +251,7 @@ export class SafeHouse {
     this.group.add(batchedGroup);
   }
 
-  _setupLighting() {
+  _setupLighting(isMobile = false) {
     const p = this._preset;
     const hemi = new THREE.HemisphereLight(0xfff0db, 0x544535, 1.05);
     hemi.position.set(0, 2.5, 0);
@@ -267,10 +269,11 @@ export class SafeHouse {
     this.lights.push(warmLounge);
 
     // Afternoon sunlight streaming through floor-to-ceiling loft windows with soft indoor shadows
-    const windowSun = new THREE.DirectionalLight(0xeef6ff, 1.35);
+    const windowSun = new THREE.DirectionalLight(0xeef6ff, 1.45);
     windowSun.position.set(...p.sunPos);
     windowSun.castShadow = true;
-    windowSun.shadow.mapSize.set(1024, 1024);
+    const sm = isMobile ? 768 : 1024;
+    windowSun.shadow.mapSize.set(sm, sm);
     windowSun.shadow.camera.near = 0.5;
     windowSun.shadow.camera.far = 9;
     windowSun.shadow.camera.left = -2.5;
@@ -279,6 +282,7 @@ export class SafeHouse {
     windowSun.shadow.camera.bottom = -2.5;
     windowSun.shadow.bias = -0.0004;
     windowSun.shadow.normalBias = 0.02;
+    windowSun.shadow.radius = isMobile ? 1.4 : 2.0;
     this.group.add(windowSun);
     this.lights.push(windowSun);
   }

@@ -550,7 +550,7 @@ export class CityExpansion {
    * @param {object} assets - { industrial, lakeside, persian, bridges, casa }
    * @param {number} [maxAnisotropy=4]
    */
-  constructor(scene, assets, maxAnisotropy = 4) {
+  constructor(scene, assets, maxAnisotropy = 4, deferInit = false) {
     this.scene = scene;
     this.maxAnisotropy = maxAnisotropy;
     this.isMobile = typeof window !== 'undefined' && (window.matchMedia?.('(pointer: coarse)')?.matches || navigator.maxTouchPoints > 0);
@@ -572,52 +572,82 @@ export class CityExpansion {
     this.casaHomeDoor = null;
     this.casaShowcaseCar = null;
 
-    this._init(assets);
+    if (!deferInit) {
+      this._initSync(assets);
+    }
   }
 
-  _init(assets) {
+  static async createAsync(scene, assets, maxAnisotropy = 4, yieldFn = null) {
+    const exp = new CityExpansion(scene, assets, maxAnisotropy, true);
+    await exp._initAsync(assets, yieldFn);
+    return exp;
+  }
+
+  _initSync(assets) {
     const mountIn = (key, fn) => {
       const grp = new THREE.Group();
       grp.name = `District_${key}`;
       this.group.add(grp);
       this._mountGroup = grp;
       fn();
-      this._mountGroup = null;
-      grp.updateMatrixWorld(true);
-      const b = new THREE.Box3().setFromObject(grp);
-      if (!b.isEmpty()) {
-        const cx = (b.min.x + b.max.x) * 0.5;
-        const cz = (b.min.z + b.max.z) * 0.5;
-        this._districtGroups.push({
-          key,
-          group: grp,
-          cx,
-          cz,
-          radius: Math.hypot(b.max.x - cx, b.max.z - cz)
-        });
-      }
+      this._finalizeDistrictMount(key, grp);
     };
-    if (assets?.industrial?.scene) {
-      mountIn('industrial', () => this._mountIndustrial(assets.industrial.scene));
-    }
-    if (assets?.lakeside?.scene) {
-      mountIn('lakeside', () => this._mountLakeside(assets.lakeside.scene));
-    }
-    if (assets?.persian?.scene) {
-      mountIn('persian', () => this._mountPersianCity(assets.persian.scene));
-    }
+    if (assets?.industrial?.scene) mountIn('industrial', () => this._mountIndustrial(assets.industrial.scene));
+    if (assets?.lakeside?.scene) mountIn('lakeside', () => this._mountLakeside(assets.lakeside.scene));
+    if (assets?.persian?.scene) mountIn('persian', () => this._mountPersianCity(assets.persian.scene, null));
     this._mountStraitBridges(assets?.bridge1?.scene, assets?.bridge2?.scene);
     if (assets?.casa?.scene) {
       mountIn('casa', () => {
         this._mountCasaCity(assets.casa.scene);
-        if (assets?.casaBugatti?.scene && this.casaHomeDoor) {
-          this._mountCasaShowcaseCar(assets.casaBugatti.scene);
-        }
+        if (assets?.casaBugatti?.scene && this.casaHomeDoor) this._mountCasaShowcaseCar(assets.casaBugatti.scene);
       });
     }
-    // Natural sandy beach paths connecting districts are built directly into OceanSystem's 2m terrain skirt
-    // to eliminate saw-tooth intersections and texture seams.
+    this._finishInit();
+  }
 
+  async _initAsync(assets, yieldFn) {
+    const next = yieldFn || (() => Promise.resolve());
+    const mountInAsync = async (key, fn) => {
+      const grp = new THREE.Group();
+      grp.name = `District_${key}`;
+      this.group.add(grp);
+      this._mountGroup = grp;
+      await fn();
+      this._finalizeDistrictMount(key, grp);
+      await next();
+    };
+    if (assets?.industrial?.scene) await mountInAsync('industrial', () => this._mountIndustrial(assets.industrial.scene));
+    if (assets?.lakeside?.scene) await mountInAsync('lakeside', () => this._mountLakeside(assets.lakeside.scene));
+    if (assets?.persian?.scene) await mountInAsync('persian', () => this._mountPersianCity(assets.persian.scene, next));
+    this._mountStraitBridges(assets?.bridge1?.scene, assets?.bridge2?.scene);
+    await next();
+    if (assets?.casa?.scene) {
+      await mountInAsync('casa', () => {
+        this._mountCasaCity(assets.casa.scene);
+        if (assets?.casaBugatti?.scene && this.casaHomeDoor) this._mountCasaShowcaseCar(assets.casaBugatti.scene);
+      });
+    }
+    this._finishInit();
+  }
+
+  _finalizeDistrictMount(key, grp) {
+    this._mountGroup = null;
+    grp.updateMatrixWorld(true);
+    const b = new THREE.Box3().setFromObject(grp);
+    if (!b.isEmpty()) {
+      const cx = (b.min.x + b.max.x) * 0.5;
+      const cz = (b.min.z + b.max.z) * 0.5;
+      this._districtGroups.push({
+        key,
+        group: grp,
+        cx,
+        cz,
+        radius: Math.hypot(b.max.x - cx, b.max.z - cz)
+      });
+    }
+  }
+
+  _finishInit() {
     this.group.updateMatrixWorld(true);
     for (let i = 0; i < this.groundMeshes.length; i++) {
       this.groundMeshes[i].updateMatrixWorld(true);
@@ -890,7 +920,7 @@ export class CityExpansion {
     };
   }
 
-  _mountPersianCity(sceneObj) {
+  async _mountPersianCity(sceneObj, yieldFn = null) {
     const { scale, yaw, centerX, baseY, centerZ, rawCenterX, rawGroundTopY, rawCenterZ } = PERSIAN_SPEC;
     const cosY = Math.cos(yaw);
     const sinY = Math.sin(yaw);
@@ -978,7 +1008,8 @@ export class CityExpansion {
     }
 
     this._buildMergedDesertTerrain(desertMat, districtBounds, { uMin, uMax, vMin, vMax });
-    this._sealPersianHouseInteriors(cityMeshes, districtBounds);
+    if (yieldFn) await yieldFn();
+    await this._sealPersianHouseInteriors(cityMeshes, districtBounds, yieldFn);
 
     this._districtBoxes.persian = {
       minX: districtBounds.min.x,
@@ -988,7 +1019,7 @@ export class CityExpansion {
     };
   }
 
-  _sealPersianHouseInteriors(cityMeshes, bounds) {
+  async _sealPersianHouseInteriors(cityMeshes, bounds, yieldFn = null) {
     const step = 0.5, invStep = 2;
     const minX = Math.floor(bounds.min.x) - 2, minZ = Math.floor(bounds.min.z) - 2;
     const nx = Math.ceil((bounds.max.x + 2 - minX) * invStep) + 1;
@@ -1000,6 +1031,7 @@ export class CityExpansion {
     const baseY = PERSIAN_SPEC.baseY, beX = PERSIAN_BASEMENT_ENTRANCE.x, beZ = PERSIAN_BASEMENT_ENTRANCE.z;
     const vA = new THREE.Vector3(), vB = new THREE.Vector3(), vC = new THREE.Vector3();
 
+    let tSlice = performance.now();
     for (const { cls, geo } of cityMeshes) {
       if (cls.isVisualClutter || cls.isGround || !geo?.attributes?.position) continue;
       const pos = geo.attributes.position, idx = geo.index, count = idx ? idx.count : pos.count;
@@ -1036,6 +1068,14 @@ export class CityExpansion {
             }
           }
         }
+        if (yieldFn && (i % 6000) === 0 && performance.now() - tSlice >= 7) {
+          await yieldFn();
+          tSlice = performance.now();
+        }
+      }
+      if (yieldFn && performance.now() - tSlice >= 7) {
+        await yieldFn();
+        tSlice = performance.now();
       }
     }
 
@@ -1346,9 +1386,9 @@ export class CityExpansion {
     }
     mat.side = (cls.isThinSheet || cls.isDoubleSided) ? THREE.DoubleSide : THREE.FrontSide;
     mat.roughness = Math.max(mat.roughness ?? 0.85, 0.72);
-    if (mat.map && mat.map.anisotropy > 2) mat.map.anisotropy = 2;
-    else if (mat.map && mat.map.anisotropy < Math.min(2, this.maxAnisotropy)) {
-      mat.map.anisotropy = Math.min(2, this.maxAnisotropy);
+    const aniso = Math.min(8, this.maxAnisotropy);
+    if (mat.map && mat.map.anisotropy < aniso) {
+      mat.map.anisotropy = aniso;
     }
     mat.needsUpdate = true;
 
@@ -1454,7 +1494,7 @@ export class CityExpansion {
     tex.wrapS = THREE.RepeatWrapping;
     tex.wrapT = kind === 'highway' ? THREE.ClampToEdgeWrapping : THREE.RepeatWrapping;
     tex.colorSpace = THREE.SRGBColorSpace;
-    tex.anisotropy = 4;
+    tex.anisotropy = Math.min(8, this.maxAnisotropy);
     tex.needsUpdate = true;
     this._disposables.push(tex);
     this._citySurfaceTexCache[kind] = tex;

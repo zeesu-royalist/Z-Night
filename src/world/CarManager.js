@@ -1335,10 +1335,10 @@ export class CarManager {
     }
 
     this._lastLodPos.copy(focusPos);
-    const maxNearSq = this.isMobile ? 74 * 74 : 98 * 98;
-    const maxVisDistSq = this.isMobile ? 92 * 92 : 114 * 114;
-    const maxShadowDistSq = this.isMobile ? 20 * 20 : 32 * 32;
-    const maxContactDistSq = this.isMobile ? 38 * 38 : 52 * 52;
+    const maxNearSq = this.isMobile ? 60 * 60 : 98 * 98;
+    const maxVisDistSq = this.isMobile ? 78 * 78 : 114 * 114;
+    const maxShadowDistSq = this.isMobile ? 12 * 12 : 32 * 32;
+    const maxContactDistSq = this.isMobile ? 32 * 32 : 52 * 52;
 
     for (let i = 0; i < this.cars.length; i++) {
       const car = this.cars[i];

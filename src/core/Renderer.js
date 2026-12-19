@@ -17,7 +17,7 @@ export class Renderer {
 
     this.instance = new THREE.WebGLRenderer({
       canvas: this.canvas,
-      antialias: !isTouchDevice,
+      antialias: true,
       powerPreference: 'high-performance',
       stencil: false,
       depth: true,
@@ -25,11 +25,22 @@ export class Renderer {
     });
 
     this.maxAnisotropy = 4;
+    this.isContextLost = false;
+    this.onContextLost = null;
+    this.onContextRestored = null;
     this._onContextLost = (e) => {
       e.preventDefault();
+      this.isContextLost = true;
       console.warn('[Renderer] WebGL context lost under memory pressure.');
+      this.onContextLost?.();
+    };
+    this._onContextRestored = () => {
+      this.isContextLost = false;
+      console.info('[Renderer] WebGL context restored.');
+      this.onContextRestored?.();
     };
     this.canvas?.addEventListener('webglcontextlost', this._onContextLost, false);
+    this.canvas?.addEventListener('webglcontextrestored', this._onContextRestored, false);
 
     this.init();
   }
@@ -42,17 +53,12 @@ export class Renderer {
 
     this.instance.shadowMap.enabled = true;
     this.instance.shadowMap.type = THREE.PCFShadowMap;
-    if (this._isTouchDevice) {
-      this.instance.shadowMap.autoUpdate = false;
-      this.instance.shadowMap.needsUpdate = true;
-    }
 
-    // Cap pixel ratio conservatively on touch/mobile (1.0x mobile saves 40%+ fragment work, 1.5x desktop)
-    const maxDpr = this._isTouchDevice ? 1.0 : 1.5;
-    this.instance.setPixelRatio(Math.min(window.devicePixelRatio || 1, maxDpr));
+    // Cap pixel ratio at 1.5x (crisp Retina/AMOLED clarity on mobile while saving 44-75% fill-rate vs raw 2x-3x DPR)
+    this.instance.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
 
-    // Cache capped anisotropic filtering level (2x mobile saves texture bandwidth; up to 8x desktop)
-    this.maxAnisotropy = Math.min(this.instance.capabilities.getMaxAnisotropy(), this._isTouchDevice ? 2 : 8);
+    // Cache capped anisotropic filtering level (4x mobile keeps roads & walls sharp; 8x desktop)
+    this.maxAnisotropy = Math.min(this.instance.capabilities.getMaxAnisotropy(), this._isTouchDevice ? 4 : 8);
 
     this.resize(window.innerWidth, window.innerHeight);
   }
@@ -72,9 +78,7 @@ export class Renderer {
    * @param {THREE.Camera} camera
    */
   render(scene, camera) {
-    if (this._isTouchDevice && (++this._shadowFrame & 1) === 0) {
-      this.instance.shadowMap.needsUpdate = true;
-    }
+    if (this.isContextLost) return;
     this.instance.render(scene, camera);
   }
 
@@ -83,6 +87,7 @@ export class Renderer {
    */
   dispose() {
     this.canvas?.removeEventListener('webglcontextlost', this._onContextLost, false);
+    this.canvas?.removeEventListener('webglcontextrestored', this._onContextRestored, false);
     this.instance.dispose();
   }
 }

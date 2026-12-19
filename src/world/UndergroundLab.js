@@ -641,8 +641,11 @@ export class UndergroundLab {
 
     const isMobile = typeof window !== 'undefined' && (window.matchMedia?.('(pointer: coarse)')?.matches || navigator.maxTouchPoints > 0);
     if (isMobile) {
-      for (let i = 0; i < BASEMENT_CHARACTER_SPECS.length; i += 2) {
-        await Promise.all(BASEMENT_CHARACTER_SPECS.slice(i, i + 2).map(loadSpec));
+      for (let i = 0; i < BASEMENT_CHARACTER_SPECS.length; i++) {
+        await loadSpec(BASEMENT_CHARACTER_SPECS[i]);
+        if (typeof requestAnimationFrame === 'function') {
+          await new Promise((r) => requestAnimationFrame(r));
+        }
       }
       return;
     }
@@ -993,5 +996,46 @@ export class UndergroundLab {
       }
     }
     return moveDelta;
+  }
+
+  dispose() {
+    this.portalMixer?.stopAllAction?.();
+    this.prisonDancerMixer?.stopAllAction?.();
+    this.zariaDancerMixer?.stopAllAction?.();
+    this.cellDancerMixer?.stopAllAction?.();
+    this.prisonNecromorphMixer?.stopAllAction?.();
+    const disposeGroup = (grp) => {
+      if (!grp) return;
+      if (grp.parent) grp.parent.remove(grp);
+      grp.traverse((n) => {
+        if (!n.isMesh) return;
+        n.geometry?.dispose?.();
+        const mats = Array.isArray(n.material) ? n.material : [n.material];
+        for (const m of mats) {
+          if (!m) continue;
+          m.map?.dispose?.();
+          m.normalMap?.dispose?.();
+          m.roughnessMap?.dispose?.();
+          m.metalnessMap?.dispose?.();
+          m.emissiveMap?.dispose?.();
+          m.dispose?.();
+        }
+      });
+    };
+    disposeGroup(this.entranceGroup);
+    disposeGroup(this.basementGroup);
+    disposeGroup(this.labGroup);
+    for (const m of this.entranceGroundMeshes) m.geometry?.dispose?.();
+    this.entranceGroundMeshes.length = 0;
+    this.entranceColliders.length = 0;
+    this.closedJailGateBVH?.dispose?.();
+    this.basementFloorBVH?.dispose?.();
+    this.basementObstacleBVH?.dispose?.();
+    this.basementCamBVH?.dispose?.();
+    this.basementWeaponObstacleBVH?.dispose?.();
+    this.labFloorBVH?.dispose?.();
+    this.labObstacleBVH?.dispose?.();
+    this.labWeaponObstacleBVH?.dispose?.();
+    this._charLoadPromises.clear();
   }
 }

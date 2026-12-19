@@ -165,4 +165,19 @@ export class MedicineBoxMission {
     if (near && allowE && input?.consumeKeyPress('KeyE')) { this._collect(near); return null; }
     return near;
   }
+
+  dispose() {
+    if (this.group.parent) this.group.parent.remove(this.group);
+    const geos = new Set(), mats = new Set();
+    this.group.traverse((n) => {
+      if (!n.isMesh) return;
+      if (n.geometry && !geos.has(n.geometry)) { geos.add(n.geometry); n.geometry.dispose(); }
+      const ms = Array.isArray(n.material) ? n.material : [n.material];
+      for (const m of ms) {
+        if (m && !mats.has(m)) { mats.add(m); m.map?.dispose?.(); m.dispose?.(); }
+      }
+    });
+    this.boxes.length = 0;
+    this.nearestBox = null;
+  }
 }

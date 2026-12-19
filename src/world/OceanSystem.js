@@ -37,7 +37,7 @@ function sampleWaveOffset(x, z, t) {
  * Generates an isotropic tileable 256x256 RGB tangent-space wave normal map (zero directional striping).
  * @returns {THREE.CanvasTexture}
  */
-function createWaterNormalTexture() {
+function createWaterNormalTexture(maxAnisotropy = 4) {
   const size = 256;
   const canvas = document.createElement('canvas');
   canvas.width = size;
@@ -87,7 +87,7 @@ function createWaterNormalTexture() {
   const tex = new THREE.CanvasTexture(canvas);
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
-  tex.anisotropy = 4;
+  tex.anisotropy = Math.min(4, maxAnisotropy);
   tex.needsUpdate = true;
   return tex;
 }
@@ -96,7 +96,7 @@ function createWaterNormalTexture() {
  * Generates a tileable 256x256 organic sand, coastal rock strata & moss grain texture.
  * @returns {THREE.CanvasTexture}
  */
-function createCliffDetailTexture() {
+function createCliffDetailTexture(maxAnisotropy = 4) {
   const size = 256;
   const canvas = document.createElement('canvas');
   canvas.width = size;
@@ -128,6 +128,7 @@ function createCliffDetailTexture() {
   tex.wrapT = THREE.RepeatWrapping;
   tex.repeat.set(36, 36);
   tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = Math.min(4, maxAnisotropy);
   tex.needsUpdate = true;
   return tex;
 }
@@ -259,7 +260,7 @@ function sampleExpansionSandCorridor(x, z) {
  * @param {import('./City.js').City} city
  * @param {number} seaLevel
  */
-function buildCoastalEnvironment(city, seaLevel) {
+async function buildCoastalEnvironment(city, seaLevel, yieldFn = null, maxAnisotropy = 4) {
   if (!city?.boundingBox) return null;
 
   const step = COAST_STEP;
@@ -278,6 +279,7 @@ function buildCoastalEnvironment(city, seaLevel) {
   let hasObstacle = new Uint8Array(total);
   const isIslandCell = new Uint8Array(total);
 
+  let tSlice = performance.now();
   for (let iz = 0; iz < nz; iz++) {
     const z = minZ + iz * step;
     for (let ix = 0; ix < nx; ix++) {
@@ -293,6 +295,10 @@ function buildCoastalEnvironment(city, seaLevel) {
         hasObstacle[idx] = 1;
         groundY[idx] = city._hit.y;
       }
+    }
+    if (yieldFn && performance.now() - tSlice >= 7) {
+      await yieldFn();
+      tSlice = performance.now();
     }
   }
 
@@ -808,6 +814,7 @@ function buildCoastalEnvironment(city, seaLevel) {
     const desertCol = new THREE.Color();
     const tmpCol = new THREE.Color();
 
+    if (yieldFn) await yieldFn();
     for (let v = 0; v < vCount; v++) {
       const gIdx = vertGridIdx[v];
       const x = positions[v * 3];
@@ -963,7 +970,7 @@ function buildCoastalEnvironment(city, seaLevel) {
     geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
     geo.computeBoundingBox();
 
-    detailTex = createCliffDetailTexture();
+    detailTex = createCliffDetailTexture(maxAnisotropy);
     const mat = new THREE.MeshStandardMaterial({
       vertexColors: true,
       map: detailTex,
@@ -979,6 +986,7 @@ function buildCoastalEnvironment(city, seaLevel) {
     mesh.updateMatrix();
   }
   vertIndex = null;
+  if (yieldFn) await yieldFn();
 
   // Bake crisp 512x512 (~2m) GPU coast depth & shoreline mask so water never leaks under terrain
   const mapRes = 512;
@@ -986,6 +994,7 @@ function buildCoastalEnvironment(city, seaLevel) {
   const spanX = maxX - minX || 1;
   const spanZ = maxZ - minZ || 1;
 
+  let mapSlice = performance.now();
   for (let py = 0; py < mapRes; py++) {
     const gz = (py / (mapRes - 1)) * (nz - 1);
     const iz0 = Math.min(nz - 2, Math.floor(gz));
@@ -1022,6 +1031,10 @@ function buildCoastalEnvironment(city, seaLevel) {
       coastData[pIdx + 1] = Math.round(shoreBand * 255);
       coastData[pIdx + 2] = Math.round(Math.min(1, landVal) * 255);
       coastData[pIdx + 3] = 255;
+    }
+    if (yieldFn && performance.now() - mapSlice >= 7) {
+      await yieldFn();
+      mapSlice = performance.now();
     }
   }
 
@@ -1065,9 +1078,10 @@ export class OceanSystem {
    * @param {THREE.Scene} scene
    * @param {import('./City.js').City|null} [city=null]
    */
-  constructor(scene, city = null) {
+  constructor(scene, city = null, deferInit = false, maxAnisotropy = 4) {
     this.scene = scene;
     this.city = city;
+    this.maxAnisotropy = maxAnisotropy;
     this.seaLevel = SEA_LEVEL;
     this.seaFloorY = SEA_FLOOR_Y;
     this.time = 0;
@@ -1087,15 +1101,23 @@ export class OceanSystem {
     this._dayDeep = new THREE.Color(0x093b5c);
     this._nightDeep = new THREE.Color(0x05182c);
 
-    this._init();
+    if (!deferInit) {
+      this.initAsync(null);
+    }
   }
 
-  _init() {
-    this.waterNormalTex = createWaterNormalTexture();
+  static async createAsync(scene, city = null, maxAnisotropy = 4, yieldFn = null) {
+    const os = new OceanSystem(scene, city, true, maxAnisotropy);
+    await os.initAsync(yieldFn);
+    return os;
+  }
+
+  async initAsync(yieldFn = null) {
+    this.waterNormalTex = createWaterNormalTexture(this.maxAnisotropy);
 
     let coastBoundsVec = new THREE.Vector4(-400, -400, 1 / 800, 1 / 800);
     if (this.city) {
-      const built = buildCoastalEnvironment(this.city, this.seaLevel);
+      const built = await buildCoastalEnvironment(this.city, this.seaLevel, yieldFn, this.maxAnisotropy);
       if (built) {
         this.coastalSkirt = built.mesh;
         this.cliffTex = built.detailTex;
@@ -1272,7 +1294,9 @@ export class OceanSystem {
     this.mesh.name = 'ZNightOcean';
     this.mesh.position.set(0, this.seaLevel, 0);
     this.mesh.frustumCulled = false;
-    this.mesh.renderOrder = -2;
+    // Draw AFTER opaque city land/buildings/skirt (renderOrder = 0) so GPU Early-Z skips ocean behind terrain,
+    // while still rendering before SkyDome (renderOrder = 5) and all transparent meshes
+    this.mesh.renderOrder = 1;
     this.mesh.visible = false;
     this.scene.add(this.mesh);
   }

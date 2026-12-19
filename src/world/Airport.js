@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { prepareCleanGeometry, mergeCleanGeometries } from '../systems/AssetLoader.js';
 
 const AIRPORT_SCALE = 4.2;
 const TARGET_GROUND_Y = 0.88;
@@ -82,7 +83,10 @@ export class Airport {
     this.model.updateMatrixWorld(true);
     this.group.add(this.model);
 
-    // 2. Classify static meshes for rendering & unified SpatialBVH collision (skip light-bulb spheres in BVH)
+    const isMobile = typeof window !== 'undefined' && (window.matchMedia?.('(pointer: coarse)')?.matches || navigator.maxTouchPoints > 0);
+    const aniso = Math.min(8, this.maxAnisotropy);
+
+    // 2. Classify static meshes & disable static building shadows on mobile for 60 FPS
     let meshCount = 0;
     this.model.traverse((child) => {
       child.matrixAutoUpdate = false;
@@ -92,28 +96,17 @@ export class Airport {
       meshCount++;
       child.frustumCulled = true;
       const label = (child.name + ' ' + (child.parent?.name || '')).toLowerCase();
-
-      const isGround =
-        label.includes('ground') ||
-        label.includes('runway') ||
-        label.includes('base');
-
-      const isLightOrSign =
-        label.includes('light') ||
-        label.includes('sign') ||
-        label.includes('arrow') ||
-        label.includes('curve');
+      const isGround = label.includes('ground') || label.includes('runway') || label.includes('base');
+      const isLightOrSign = label.includes('light') || label.includes('sign') || label.includes('arrow') || label.includes('curve');
 
       if (isGround) {
         child.castShadow = false;
         child.receiveShadow = true;
         this.groundMeshes.push(child);
       } else {
-        child.castShadow = !isLightOrSign;
+        child.castShadow = !isMobile && !isLightOrSign;
         child.receiveShadow = true;
-        if (!isLightOrSign) {
-          this.obstacleMeshes.push(child);
-        }
+        if (!isLightOrSign) this.obstacleMeshes.push(child);
       }
 
       if (child.material) {
@@ -128,8 +121,8 @@ export class Airport {
             mat.polygonOffsetFactor = isRunwayOverlay ? -2 : 2;
             mat.polygonOffsetUnits = isRunwayOverlay ? -2 : 2;
           }
-          if (mat.map && mat.map.anisotropy < this.maxAnisotropy) {
-            mat.map.anisotropy = Math.min(4, this.maxAnisotropy);
+          if (mat.map && mat.map.anisotropy < aniso) {
+            mat.map.anisotropy = aniso;
           }
         }
       }
@@ -140,6 +133,9 @@ export class Airport {
     this._buildApronAndConnector(airportBounds);
     this._buildRunwayAndHelipads(airportBounds);
     this._buildTowerBeacon(airportBounds);
+
+    this.group.updateMatrixWorld(true);
+    this._batchStaticMeshes();
 
     this.group.traverse((n) => {
       n.matrixAutoUpdate = false;
@@ -152,6 +148,60 @@ export class Airport {
     console.log(
       `[Airport] Placed adjacent to City West Avenue | Meshes: ${meshCount} | Ground: ${this.groundMeshes.length} | Obstacles: ${this.obstacleMeshes.length} | Bounds X[${this.boundingBox.min.x.toFixed(1)}, ${this.boundingBox.max.x.toFixed(1)}] Z[${this.boundingBox.min.z.toFixed(1)}, ${this.boundingBox.max.z.toFixed(1)}]`
     );
+  }
+
+  /**
+   * Merge Airport static meshes sharing materials & roles (slashes ~85 draw calls down to ~10)
+   * while preserving runway/ground/obstacle classifications for BVH and MapSystem.
+   */
+  _batchStaticMeshes() {
+    const groundSet = new Set(this.groundMeshes);
+    const obsSet = new Set(this.obstacleMeshes);
+    const buckets = new Map();
+    const removed = [];
+
+    this.group.traverse((child) => {
+      if (!child.isMesh || !child.geometry || Array.isArray(child.material)) return;
+      // Leave single-orb blinking beacon untouched so tower beacon stays small
+      if (child.material === this._towerBeaconMat) return;
+      const mat = child.material;
+      const label = (child.name + ' ' + (child.parent?.name || '')).toLowerCase();
+      const isGround = groundSet.has(child);
+      const isRunway = isGround && (label.includes('runway') || !child.name);
+      const isObs = obsSet.has(child);
+      const role = isGround ? (isRunway ? 'R' : 'G') : (isObs ? 'O' : 'V');
+      const key = `${mat.uuid}_${role}_${child.castShadow ? 1 : 0}`;
+      let b = buckets.get(key);
+      if (!b) {
+        b = { mat, role, castShadow: child.castShadow, receiveShadow: child.receiveShadow, geos: [] };
+        buckets.set(key, b);
+      }
+      b.geos.push(prepareCleanGeometry(child.geometry, child.matrixWorld));
+      removed.push(child);
+    });
+
+    if (removed.length <= buckets.size) return;
+    for (const m of removed) m.parent?.remove(m);
+
+    this.groundMeshes = [];
+    this.obstacleMeshes = [];
+    let idx = 0;
+    for (const b of buckets.values()) {
+      const merged = mergeCleanGeometries(b.geos);
+      if (!merged) continue;
+      const mesh = new THREE.Mesh(merged, b.mat);
+      mesh.name = b.role === 'R' ? `Airport_runway_${idx}` : `Airport_${b.role}_${idx}`;
+      idx++;
+      mesh.castShadow = b.castShadow;
+      mesh.receiveShadow = b.receiveShadow;
+      mesh.frustumCulled = true;
+      mesh.matrixAutoUpdate = false;
+      mesh.updateMatrix();
+      this.group.add(mesh);
+      this._disposables.push(merged);
+      if (b.role === 'R' || b.role === 'G') this.groundMeshes.push(mesh);
+      else if (b.role === 'O') this.obstacleMeshes.push(mesh);
+    }
   }
 
   _registerDisposable(geo, mat) {

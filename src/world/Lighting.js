@@ -12,8 +12,8 @@ export class Lighting {
     const isMobile = typeof window !== 'undefined' && (window.matchMedia?.('(pointer: coarse)')?.matches || navigator.maxTouchPoints > 0);
     this.sunOrbitRadius = 142;
     this.sunOffset = new THREE.Vector3(45, 120, 65);
-    this.shadowDist = isMobile ? 22 : 44;
-    this.shadowMapSize = isMobile ? 512 : 1536;
+    this.shadowDist = isMobile ? 18 : 44;
+    this.shadowMapSize = isMobile ? 1024 : 1536;
     this.shadowTexelSize = (this.shadowDist * 2) / this.shadowMapSize;
     this._snappedTarget = new THREE.Vector3();
     this._sunMoved = false;
@@ -42,22 +42,25 @@ export class Lighting {
     this.sunLight.shadow.camera.bottom = -this.shadowDist;
     this.sunLight.shadow.bias = -0.0003;
     this.sunLight.shadow.normalBias = 0.035;
-    this.sunLight.shadow.radius = isMobile ? 1.0 : 2.2;
+    this.sunLight.shadow.radius = isMobile ? 1.6 : 2.2;
     scene.add(this.sunLight, this.sunLight.target);
   }
 
   setZone(zone, atmo = null) {
     this.activeZone = zone;
-    if (zone === 'home') {
+    if (zone === 'home' || zone === 'underground') {
+      const hasWindowSun = zone === 'home';
       this.hemiLight.color.copy(this._homeHemiSky);
       this.hemiLight.groundColor.copy(this._homeHemiGround);
-      this.hemiLight.intensity = 0.32;
+      this.hemiLight.intensity = hasWindowSun ? 0.42 : 0.32;
       this.ambientLight.color.copy(this._homeAmbient);
       this.ambientLight.intensity = 0.22;
       this.sunLight.color.copy(this._homeSun);
-      this.sunLight.intensity = 0.35;
+      this.sunLight.intensity = hasWindowSun ? 0.0 : 0.35;
+      this.sunLight.visible = !hasWindowSun;
       this.sunLight.castShadow = false;
     } else {
+      this.sunLight.visible = true;
       this.sunLight.castShadow = true;
       if (atmo) this.applyDayNight(atmo);
     }

@@ -21,7 +21,16 @@ export class SpatialBVH {
     // Pre-allocated traversal stack (depth <= 64)
     this._stack = new Int32Array(64);
 
-    this._build(meshes);
+    if (meshes) this._build(meshes);
+  }
+
+  /**
+   * Build BVH asynchronously in <= 7ms main-thread slices so mobile frames stay fluid.
+   */
+  static async createAsync(meshes, maxLeafTris = 12, yieldFn = null) {
+    const bvh = new SpatialBVH(null, maxLeafTris);
+    await bvh._buildAsync(meshes, yieldFn);
+    return bvh;
   }
 
   _ensureNodeCap(needed) {
@@ -39,87 +48,77 @@ export class SpatialBVH {
     this._nodeCap = nextCap;
   }
 
-  _build(meshes) {
-    // 1. Count total world triangles
+  _initBuild(meshes) {
     let totalTris = 0;
     for (let m = 0; m < meshes.length; m++) {
       const geo = meshes[m].geometry;
       if (!geo || !geo.attributes.position) continue;
       totalTris += geo.index ? (geo.index.count / 3) | 0 : (geo.attributes.position.count / 3) | 0;
     }
-
-    if (totalTris === 0) return;
-
+    if (totalTris === 0) return null;
     const triVerts = new Float32Array(totalTris * 9);
     const triCentroids = new Float32Array(totalTris * 3);
     const triIndices = new Int32Array(totalTris);
-
-    // 2. Bake world-space vertices into contiguous typed array
-    let triOffset = 0;
-    for (let m = 0; m < meshes.length; m++) {
-      const mesh = meshes[m];
-      const geo = mesh.geometry;
-      const pos = geo.attributes.position;
-      if (!pos) continue;
-
-      const idx = geo.index;
-      const count = idx ? idx.count : pos.count;
-      const e = mesh.matrixWorld.elements;
-      const e0 = e[0], e1 = e[1], e2 = e[2];
-      const e4 = e[4], e5 = e[5], e6 = e[6];
-      const e8 = e[8], e9 = e[9], e10 = e[10];
-      const e12 = e[12], e13 = e[13], e14 = e[14];
-
-      for (let i = 0; i < count; i += 3) {
-        const i0 = idx ? idx.getX(i) : i;
-        const i1 = idx ? idx.getX(i + 1) : i + 1;
-        const i2 = idx ? idx.getX(i + 2) : i + 2;
-
-        const x0 = pos.getX(i0), y0 = pos.getY(i0), z0 = pos.getZ(i0);
-        const x1 = pos.getX(i1), y1 = pos.getY(i1), z1 = pos.getZ(i1);
-        const x2 = pos.getX(i2), y2 = pos.getY(i2), z2 = pos.getZ(i2);
-
-        const wx0 = e0 * x0 + e4 * y0 + e8 * z0 + e12;
-        const wy0 = e1 * x0 + e5 * y0 + e9 * z0 + e13;
-        const wz0 = e2 * x0 + e6 * y0 + e10 * z0 + e14;
-
-        const wx1 = e0 * x1 + e4 * y1 + e8 * z1 + e12;
-        const wy1 = e1 * x1 + e5 * y1 + e9 * z1 + e13;
-        const wz1 = e2 * x1 + e6 * y1 + e10 * z1 + e14;
-
-        const wx2 = e0 * x2 + e4 * y2 + e8 * z2 + e12;
-        const wy2 = e1 * x2 + e5 * y2 + e9 * z2 + e13;
-        const wz2 = e2 * x2 + e6 * y2 + e10 * z2 + e14;
-
-        const vBase = triOffset * 9;
-        triVerts[vBase] = wx0; triVerts[vBase + 1] = wy0; triVerts[vBase + 2] = wz0;
-        triVerts[vBase + 3] = wx1; triVerts[vBase + 4] = wy1; triVerts[vBase + 5] = wz1;
-        triVerts[vBase + 6] = wx2; triVerts[vBase + 7] = wy2; triVerts[vBase + 8] = wz2;
-
-        const cBase = triOffset * 3;
-        triCentroids[cBase] = (wx0 + wx1 + wx2) * 0.33333334;
-        triCentroids[cBase + 1] = (wy0 + wy1 + wy2) * 0.33333334;
-        triCentroids[cBase + 2] = (wz0 + wz1 + wz2) * 0.33333334;
-
-        triIndices[triOffset] = triOffset;
-        triOffset++;
-      }
-    }
-
-    this.triVerts = triVerts;
-    this.triIndices = triIndices;
-
     const initNodes = Math.max(64, Math.ceil(totalTris * 0.42) + 128);
     this._nodeCap = initNodes;
+    this.triVerts = triVerts;
+    this.triIndices = triIndices;
     this.nodeBounds = new Float32Array(initNodes * 6);
     this.nodeLeftOrFirst = new Int32Array(initNodes);
     this.nodeCount = new Int32Array(initNodes);
+    return { totalTris, triVerts, triCentroids, triIndices };
+  }
 
-    // 3. Top-down recursive midpoint-split BVH construction
-    this.nodeUsed = 1; // Node 0 = root
-    this._subdivide(0, 0, totalTris, triVerts, triCentroids, triIndices, 0);
+  _bakeMesh(mesh, triVerts, triCentroids, triIndices, triOffset) {
+    const geo = mesh.geometry;
+    const pos = geo?.attributes?.position;
+    if (!pos) return triOffset;
+    const idx = geo.index;
+    const count = idx ? idx.count : pos.count;
+    const e = mesh.matrixWorld.elements;
+    const e0 = e[0], e1 = e[1], e2 = e[2];
+    const e4 = e[4], e5 = e[5], e6 = e[6];
+    const e8 = e[8], e9 = e[9], e10 = e[10];
+    const e12 = e[12], e13 = e[13], e14 = e[14];
 
-    // Permute triVerts in-place into BVH leaf order so triIndices can be freed & raycasts stay cache-linear
+    for (let i = 0; i < count; i += 3) {
+      const i0 = idx ? idx.getX(i) : i;
+      const i1 = idx ? idx.getX(i + 1) : i + 1;
+      const i2 = idx ? idx.getX(i + 2) : i + 2;
+
+      const x0 = pos.getX(i0), y0 = pos.getY(i0), z0 = pos.getZ(i0);
+      const x1 = pos.getX(i1), y1 = pos.getY(i1), z1 = pos.getZ(i1);
+      const x2 = pos.getX(i2), y2 = pos.getY(i2), z2 = pos.getZ(i2);
+
+      const wx0 = e0 * x0 + e4 * y0 + e8 * z0 + e12;
+      const wy0 = e1 * x0 + e5 * y0 + e9 * z0 + e13;
+      const wz0 = e2 * x0 + e6 * y0 + e10 * z0 + e14;
+
+      const wx1 = e0 * x1 + e4 * y1 + e8 * z1 + e12;
+      const wy1 = e1 * x1 + e5 * y1 + e9 * z1 + e13;
+      const wz1 = e2 * x1 + e6 * y1 + e10 * z1 + e14;
+
+      const wx2 = e0 * x2 + e4 * y2 + e8 * z2 + e12;
+      const wy2 = e1 * x2 + e5 * y2 + e9 * z2 + e13;
+      const wz2 = e2 * x2 + e6 * y2 + e10 * z2 + e14;
+
+      const vBase = triOffset * 9;
+      triVerts[vBase] = wx0; triVerts[vBase + 1] = wy0; triVerts[vBase + 2] = wz0;
+      triVerts[vBase + 3] = wx1; triVerts[vBase + 4] = wy1; triVerts[vBase + 5] = wz1;
+      triVerts[vBase + 6] = wx2; triVerts[vBase + 7] = wy2; triVerts[vBase + 8] = wz2;
+
+      const cBase = triOffset * 3;
+      triCentroids[cBase] = (wx0 + wx1 + wx2) * 0.33333334;
+      triCentroids[cBase + 1] = (wy0 + wy1 + wy2) * 0.33333334;
+      triCentroids[cBase + 2] = (wz0 + wz1 + wz2) * 0.33333334;
+
+      triIndices[triOffset] = triOffset;
+      triOffset++;
+    }
+    return triOffset;
+  }
+
+  _finalizeBuild(totalTris, triVerts, triIndices) {
     const moved = new Uint8Array(totalTris);
     for (let i = 0; i < totalTris; i++) {
       if (moved[i] || triIndices[i] === i) {
@@ -147,13 +146,45 @@ export class SpatialBVH {
     }
     this.triIndices = null;
 
-    // Trim unused trailing node capacity only when slack exceeds 18%
     if (this._nodeCap - this.nodeUsed > this._nodeCap * 0.18) {
       this.nodeBounds = this.nodeBounds.slice(0, this.nodeUsed * 6);
       this.nodeLeftOrFirst = this.nodeLeftOrFirst.slice(0, this.nodeUsed);
       this.nodeCount = this.nodeCount.slice(0, this.nodeUsed);
       this._nodeCap = this.nodeUsed;
     }
+  }
+
+  _build(meshes) {
+    const state = this._initBuild(meshes);
+    if (!state) return;
+    const { totalTris, triVerts, triCentroids, triIndices } = state;
+    let triOffset = 0;
+    for (let m = 0; m < meshes.length; m++) {
+      triOffset = this._bakeMesh(meshes[m], triVerts, triCentroids, triIndices, triOffset);
+    }
+    this.nodeUsed = 1;
+    this._subdivide(0, 0, totalTris, triVerts, triCentroids, triIndices, 0);
+    this._finalizeBuild(totalTris, triVerts, triIndices);
+  }
+
+  async _buildAsync(meshes, yieldFn) {
+    const state = this._initBuild(meshes);
+    if (!state) return;
+    const { totalTris, triVerts, triCentroids, triIndices } = state;
+    let triOffset = 0;
+    let tSlice = performance.now();
+    for (let m = 0; m < meshes.length; m++) {
+      triOffset = this._bakeMesh(meshes[m], triVerts, triCentroids, triIndices, triOffset);
+      if (yieldFn && performance.now() - tSlice >= 7) {
+        await yieldFn();
+        tSlice = performance.now();
+      }
+    }
+    if (yieldFn) await yieldFn();
+    this.nodeUsed = 1;
+    this._subdivide(0, 0, totalTris, triVerts, triCentroids, triIndices, 0);
+    if (yieldFn) await yieldFn();
+    this._finalizeBuild(totalTris, triVerts, triIndices);
   }
 
   _updateBounds(nodeIdx, start, count, triVerts, triIndices) {
